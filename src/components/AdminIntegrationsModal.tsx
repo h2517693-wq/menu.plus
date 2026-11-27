@@ -1,0 +1,797 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BellRing,
+  CheckCircle2,
+  Circle,
+  DollarSign,
+  FileDown,
+  Globe,
+  KeyRound,
+  MessageCircle,
+  RefreshCw,
+  Search,
+  Share2,
+  Shield,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  adminClaim,
+  adminLogin,
+  adminUpdateRestaurant,
+  checkPayPalStatus,
+  fetchAdminOverview,
+  updateAdminSettings,
+} from '../lib/api';
+import { downloadAdminReportPdf } from '../lib/pdfExport';
+import { playSubscriptionAlertSound } from '../lib/soundAlerts';
+import type { AdminOverviewResponse, Language, PlanId, PublicPlatformConfig } from '../types';
+
+interface AdminIntegrationsModalProps {
+  open: boolean;
+  lang: Language;
+  config: PublicPlatformConfig;
+  onClose: () => void;
+  onConfigUpdated: () => Promise<void>;
+}
+
+type AdminTab = 'subscribers' | 'channels';
+type SubFilter = 'all' | 'active' | 'trial' | 'expiring_or_expired';
+
+function cleanWaDigits(phone?: string): string {
+  return (phone || '').replace(/[^\d]/g, '');
+}
+
+export function AdminIntegrationsModal({
+  open,
+  lang,
+  config,
+  onClose,
+  onConfigUpdated,
+}: AdminIntegrationsModalProps) {
+  const [adminToken, setAdminToken] = useState<string>('');
+  const [passcode, setPasscode] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [tab, setTab] = useState<AdminTab>('subscribers');
+  const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState('');
+  const [subFilter, setSubFilter] = useState<SubFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+
+  const [whatsappChannelUrl, setWhatsappChannelUrl] = useState(config.whatsappChannelUrl);
+  const [instagramUrl, setInstagramUrl] = useState(config.instagramUrl);
+  const [paypalMode, setPaypalMode] = useState<'sandbox' | 'live'>(config.paypalMode);
+  const [paypalLiveStatus, setPaypalLiveStatus] = useState<string>('');
+
+  const [saving, setSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+
+  const prevCountsRef = useRef<{ payments: number; users: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setWhatsappChannelUrl(config.whatsappChannelUrl);
+    setInstagramUrl(config.instagramUrl);
+    setPaypalMode(config.paypalMode);
+    setSaveError('');
+    setSaveMessage('');
+  }, [open, config]);
+
+  const loadOverview = useCallback(
+    async (tok: string, allowAlertSound = false) => {
+      try {
+        setOverviewError('');
+        const data = await fetchAdminOverview(tok);
+        const nextCounts = {
+          payments: data.summary.totalPaymentsCount,
+          users: data.summary.totalUsers,
+        };
+        if (
+          allowAlertSound &&
+          soundEnabled &&
+          prevCountsRef.current &&
+          (nextCounts.payments > prevCountsRef.current.payments ||
+            nextCounts.users > prevCountsRef.current.users)
+        ) {
+          playSubscriptionAlertSound();
+        }
+        prevCountsRef.current = nextCounts;
+        setOverview(data);
+      } catch (err) {
+        setOverviewError(err instanceof Error ? err.message : 'Failed to load admin overview.');
+      }
+    },
+    [soundEnabled]
+  );
+
+  // Initial load + 10-second polling for live new-subscription audio alerts
+  useEffect(() => {
+    if (!open || !adminToken) return;
+    setOverviewLoading(true);
+    loadOverview(adminToken, false).finally(() => setOverviewLoading(false));
+
+    const timer = setInterval(() => {
+      loadOverview(adminToken, true);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [open, adminToken, loadOverview]);
+
+  const filteredSubscribers = useMemo(() => {
+    if (!overview) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return overview.subscribers.filter((s) => {
+      if (subFilter === 'active' && s.effectiveStatus !== 'active') return false;
+      if (subFilter === 'trial' && s.effectiveStatus !== 'trial') return false;
+      if (
+        subFilter === 'expiring_or_expired' &&
+        !(s.effectiveStatus === 'expired' || s.daysRemaining <= 3)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.restaurantName.toLowerCase().includes(q) ||
+        s.ownerName.toLowerCase().includes(q) ||
+        s.ownerEmail.toLowerCase().includes(q) ||
+        s.phone.toLowerCase().includes(q) ||
+        s.whatsappNumber.toLowerCase().includes(q)
+      );
+    });
+  }, [overview, subFilter, searchQuery]);
+
+  if (!open) return null;
+
+  const isAr = lang === 'ar';
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'yourdomain.com';
+
+  const handleAdminAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const res = config.needsAdminClaim
+        ? await adminClaim(passcode)
+        : await adminLogin(passcode);
+      setAdminToken(res.token);
+      await onConfigUpdated();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'تعذر التحقق من رمز المسؤول.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setSaveError('');
+    setSaveMessage('');
+    try {
+      await updateAdminSettings(adminToken, {
+        whatsappChannelUrl,
+        instagramUrl,
+        paypalMode,
+      });
+      await onConfigUpdated();
+      setSaveMessage(isAr ? 'تم حفظ إعدادات المنصة بنجاح.' : 'Platform settings saved.');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAdminQuickAction = async (
+    restaurantId: string,
+    payload: { planId?: PlanId; subscriptionStatus?: 'active' | 'trial' | 'expired'; extendDays?: number }
+  ) => {
+    if (!adminToken) return;
+    setActionBusyId(restaurantId);
+    try {
+      await adminUpdateRestaurant(adminToken, restaurantId, payload);
+      await loadOverview(adminToken, false);
+    } catch (err) {
+      setOverviewError(err instanceof Error ? err.message : 'تعذر تحديث الاشتراك.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleVerifyPayPal = async () => {
+    setPaypalLiveStatus(isAr ? 'جاري الفحص...' : 'Checking...');
+    try {
+      const st = await checkPayPalStatus();
+      setPaypalLiveStatus(
+        st.verified
+          ? isAr
+            ? `متصل بنجاح (${st.mode.toUpperCase()})`
+            : `Connected (${st.mode.toUpperCase()})`
+          : isAr
+          ? 'غير مكتمل الربط'
+          : 'Not verified'
+      );
+    } catch {
+      setPaypalLiveStatus(isAr ? 'تعذر الفحص' : 'Check failed');
+    }
+  };
+
+  const readinessItems = [
+    {
+      done: config.firebaseConfigured,
+      labelAr: 'ربط Firebase Auth (مضبوط عبر الخادم)',
+      labelEn: 'Firebase Auth (Server Secrets)',
+    },
+    {
+      done: config.paypalSecretConfigured,
+      labelAr: 'بوابة PayPal API (Client ID & Secret محفوظة بأمان على الخادم)',
+      labelEn: 'PayPal REST API (Secured server-side)',
+    },
+    {
+      done: Boolean(whatsappChannelUrl.trim() && instagramUrl.trim()),
+      labelAr: 'قنوات التحديث الرسمية (واتساب + إنستغرام)',
+      labelEn: 'Official WhatsApp & Instagram Channels',
+    },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto no-print">
+      <div
+        className={`w-full ${
+          adminToken ? 'max-w-6xl' : 'max-w-xl'
+        } bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 sm:p-7 my-6 relative text-[#F5EFE6] shadow-2xl`}
+      >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={isAr ? 'إغلاق' : 'Close'}
+          className="absolute top-4 left-4 p-2 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612]"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 pe-10">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#D4AF6A]">
+              <Shield className="w-3.5 h-3.5" />
+              <span>{isAr ? 'لوحة تحكم مالك المنصة الخاصة (محجوبة عن العملاء)' : 'Private Platform Owner Console'}</span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-bold text-[#F5EFE6] mt-0.5">
+              {isAr ? 'إدارة المنصة والمشتركين وصافي الاشتراكات' : 'Platform Admin, Subscribers & Revenue'}
+            </h2>
+          </div>
+
+          {adminToken && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !soundEnabled;
+                  setSoundEnabled(next);
+                  if (next) playSubscriptionAlertSound();
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold ${
+                  soundEnabled
+                    ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                    : 'bg-[#090807] border-[#2D261E] text-[#A89D8D]'
+                }`}
+              >
+                {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span>{soundEnabled ? (isAr ? 'صوت الاشتراك مفعّل' : 'Alert Sound On') : isAr ? 'صامت' : 'Muted'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => playSubscriptionAlertSound()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-[11px] text-[#D4AF6A] hover:border-[#D4AF6A]"
+                title={isAr ? 'تجربة صوت الاشتراك القوي' : 'Test Alert Sound'}
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                <span>{isAr ? 'اختبار الصوت' : 'Test Sound'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadOverview(adminToken, false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-xs text-[#E6DCCB] hover:border-[#D4AF6A]"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${overviewLoading ? 'animate-spin' : ''}`} />
+                <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {!adminToken ? (
+          <form onSubmit={handleAdminAuth} className="space-y-4 max-w-md">
+            <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-xs text-[#E6DCCB] space-y-1.5">
+              <div className="flex items-center gap-2 font-semibold text-[#D4AF6A]">
+                <Shield className="w-4 h-4" />
+                <span>
+                  {config.needsAdminClaim
+                    ? isAr
+                      ? 'الإعداد الأول لمالك المنصة'
+                      : 'First-Run Admin Setup'
+                    : isAr
+                    ? 'تحقق مالك المنصة'
+                    : 'Platform Owner Verification'}
+                </span>
+              </div>
+              <p className="text-[#A89D8D]">
+                {config.needsAdminClaim
+                  ? isAr
+                    ? 'اختر رمز مرور خاصاً بك (6 أحرف فأكثر) لقفل لوحة تحكم المنصة والمشتركين.'
+                    : 'Set your owner passcode (6+ chars) to protect the platform console.'
+                  : isAr
+                  ? 'هذه اللوحة خاصة بمالك المنصة فقط ولا يمكن لأي عميل مطعم فتحها. أدخل رمز المسؤول للمتابعة.'
+                  : 'Restricted to the platform owner. Enter your passcode to continue.'}
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                {config.needsAdminClaim
+                  ? isAr
+                    ? 'تعيين رمز مالك المنصة'
+                    : 'New Owner Passcode'
+                  : isAr
+                  ? 'رمز مالك المنصة'
+                  : 'Owner Passcode'}
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  dir="ltr"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="••••••"
+                  className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                />
+              </div>
+            </div>
+
+            {authError && (
+              <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="px-6 py-2.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60"
+            >
+              {authLoading ? '...' : isAr ? 'فتح لوحة تحكم المنصة' : 'Unlock Platform Console'}
+            </button>
+          </form>
+        ) : (
+          <div className="space-y-5">
+            {/* Console Sub-tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#29231B] pb-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab('subscribers')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+                    tab === 'subscribers'
+                      ? 'bg-[#D4AF6A] text-[#090807]'
+                      : 'bg-[#090807] border border-[#29231B] text-[#A89D8D] hover:text-[#F5EFE6]'
+                  }`}
+                >
+                  {isAr ? 'المشتركون وصافي الاشتراكات' : 'Subscribers & Net Revenue'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('channels')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+                    tab === 'channels'
+                      ? 'bg-[#D4AF6A] text-[#090807]'
+                      : 'bg-[#090807] border border-[#29231B] text-[#A89D8D] hover:text-[#F5EFE6]'
+                  }`}
+                >
+                  {isAr ? 'إعدادات المنصة وPayPal والقنوات' : 'Channels & PayPal Config'}
+                </button>
+              </div>
+
+              {overview && (
+                <button
+                  type="button"
+                  onClick={() => downloadAdminReportPdf(overview, lang)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold"
+                >
+                  <FileDown className="w-4 h-4" />
+                  <span>{isAr ? 'تحميل تقرير المشتركين PDF' : 'Download Subscribers PDF'}</span>
+                </button>
+              )}
+            </div>
+
+            {overviewError && (
+              <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+                {overviewError}
+              </div>
+            )}
+
+            {tab === 'subscribers' && overview && (
+              <div className="space-y-5">
+                {/* KPI Cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#D4AF6A]/40">
+                    <div className="flex items-center justify-between text-xs text-[#A89D8D]">
+                      <span>{isAr ? 'صافي الاشتراكات' : 'Net Subscriptions'}</span>
+                      <DollarSign className="w-4 h-4 text-[#D4AF6A]" />
+                    </div>
+                    <div className="mt-2 text-2xl font-extrabold font-mono-tabular text-[#D4AF6A]">
+                      ${overview.summary.totalNetRevenue.toFixed(2)}
+                    </div>
+                    <div className="mt-1 text-[11px] font-mono-tabular text-emerald-400">
+                      {isAr
+                        ? `PayPal حقيقي: $${overview.summary.livePayPalRevenue.toFixed(2)}`
+                        : `PayPal Verified: $${overview.summary.livePayPalRevenue.toFixed(2)}`}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B]">
+                    <div className="flex items-center justify-between text-xs text-[#A89D8D]">
+                      <span>{isAr ? 'المشتركون النشطون' : 'Active Paid'}</span>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    </div>
+                    <div className="mt-2 text-2xl font-extrabold font-mono-tabular text-emerald-400">
+                      {overview.summary.activePaidCount}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#A89D8D]">
+                      {isAr ? `إجمالي العملاء: ${overview.summary.totalUsers}` : `Users: ${overview.summary.totalUsers}`}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B]">
+                    <div className="flex items-center justify-between text-xs text-[#A89D8D]">
+                      <span>{isAr ? 'فترة التجربة المجانية' : 'Free Trial'}</span>
+                      <Users className="w-4 h-4 text-amber-400" />
+                    </div>
+                    <div className="mt-2 text-2xl font-extrabold font-mono-tabular text-amber-400">
+                      {overview.summary.trialCount}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#A89D8D]">
+                      {isAr
+                        ? `إجمالي المطاعم: ${overview.summary.totalRestaurants}`
+                        : `Restaurants: ${overview.summary.totalRestaurants}`}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B]">
+                    <div className="flex items-center justify-between text-xs text-[#A89D8D]">
+                      <span>{isAr ? 'قريب التجديد / منتهي' : 'Expiring / Expired'}</span>
+                      <BellRing className="w-4 h-4 text-rose-400" />
+                    </div>
+                    <div className="mt-2 text-2xl font-extrabold font-mono-tabular text-rose-400">
+                      {overview.summary.expiringSoonCount + overview.summary.expiredCount}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#A89D8D]">
+                      {isAr
+                        ? `منتهي: ${overview.summary.expiredCount} · قريب: ${overview.summary.expiringSoonCount}`
+                        : `Expired: ${overview.summary.expiredCount}`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter & Search Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', ar: 'الكل', en: 'All' },
+                        { id: 'active', ar: 'مشترك مدفوع', en: 'Active Paid' },
+                        { id: 'trial', ar: 'تجربة مجانية', en: 'Free Trial' },
+                        { id: 'expiring_or_expired', ar: 'قريب التجديد / منتهي', en: 'Expiring / Expired' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSubFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                          subFilter === f.id
+                            ? 'bg-[#D4AF6A] text-[#090807]'
+                            : 'bg-[#090807] border border-[#29231B] text-[#A89D8D] hover:text-[#F5EFE6]'
+                        }`}
+                      >
+                        {isAr ? f.ar : f.en}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 text-[#A89D8D] absolute top-2.5 right-3" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={isAr ? 'ابحث باسم المطعم أو الهاتف...' : 'Search client or phone...'}
+                      className="w-full bg-[#090807] border border-[#2D261E] rounded-xl pr-9 pl-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                  </div>
+                </div>
+
+                {/* Subscribers Table */}
+                <div className="border border-[#29231B] rounded-xl bg-[#090807] overflow-hidden">
+                  <div className="overflow-x-auto max-h-[38vh]">
+                    <table className="w-full text-start border-collapse text-xs">
+                      <thead className="sticky top-0 bg-[#191612] text-[#A89D8D] border-b border-[#29231B]">
+                        <tr>
+                          <th className="py-3 px-3 text-start">{isAr ? 'المطعم والعميل' : 'Restaurant & Owner'}</th>
+                          <th className="py-3 px-3 text-start">{isAr ? 'رقم الهاتف / الواتساب' : 'Phone / WhatsApp'}</th>
+                          <th className="py-3 px-3 text-start">{isAr ? 'الباقة والحالة' : 'Plan & Status'}</th>
+                          <th className="py-3 px-3 text-start">{isAr ? 'المتبقي' : 'Days Left'}</th>
+                          <th className="py-3 px-3 text-start">{isAr ? 'المدفوع' : 'Paid'}</th>
+                          <th className="py-3 px-3 text-end">{isAr ? 'تذكير وإدارة' : 'Reminder & Control'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#29231B]">
+                        {filteredSubscribers.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-8 text-center text-[#A89D8D]">
+                              {isAr ? 'لا توجد حسابات مطابقة للبحث.' : 'No matching subscribers.'}
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredSubscribers.map((sub) => {
+                            const contactPhone = sub.whatsappNumber || sub.phone;
+                            const waDigits = cleanWaDigits(contactPhone);
+                            const waMsg = isAr
+                              ? `مرحباً ${sub.ownerName}، معك إدارة منصة Menu Plus. نذكّرك باشتراك مطعم «${sub.restaurantName}» (${
+                                  sub.effectiveStatus === 'expired'
+                                    ? 'انتهى الاشتراك'
+                                    : `متبقي ${sub.daysRemaining} أيام`
+                                }). يمكنك التجديد مباشرة من لوحة التحكم.`
+                              : `Hello ${sub.ownerName} from Menu Plus! Reminder for "${sub.restaurantName}" subscription (${sub.daysRemaining} days remaining).`;
+                            const isBusy = actionBusyId === sub.restaurantId;
+
+                            return (
+                              <tr key={sub.restaurantId} className="hover:bg-[#14110E]">
+                                <td className="py-3 px-3">
+                                  <div className="font-bold text-[#F5EFE6]">{sub.restaurantName}</div>
+                                  <div className="text-[11px] text-[#A89D8D]">
+                                    {sub.ownerName} · <span dir="ltr">{sub.ownerEmail}</span>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 font-mono-tabular" dir="ltr">
+                                  {contactPhone || <span className="text-[#6B7280]">—</span>}
+                                </td>
+                                <td className="py-3 px-3">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                                      sub.effectiveStatus === 'active'
+                                        ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-700/40'
+                                        : sub.effectiveStatus === 'trial'
+                                        ? 'bg-amber-950/70 text-amber-300 border border-amber-700/40'
+                                        : 'bg-red-950/70 text-red-300 border border-red-700/40'
+                                    }`}
+                                  >
+                                    {sub.effectiveStatus === 'active'
+                                      ? `${sub.planId.toUpperCase()} (${sub.billingCycle})`
+                                      : sub.effectiveStatus === 'trial'
+                                      ? isAr
+                                        ? 'تجربة مجانية'
+                                        : 'Free Trial'
+                                      : isAr
+                                      ? 'منتهي'
+                                      : 'Expired'}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 font-mono-tabular font-bold">
+                                  <span
+                                    className={
+                                      sub.daysRemaining <= 3 ? 'text-rose-400' : 'text-emerald-400'
+                                    }
+                                  >
+                                    {sub.daysRemaining} {isAr ? 'يوم' : 'd'}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 font-mono-tabular font-bold text-[#D4AF6A]">
+                                  ${sub.totalPaid.toFixed(2)}
+                                </td>
+                                <td className="py-3 px-3 text-end">
+                                  <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                    {waDigits && (
+                                      <a
+                                        href={`https://wa.me/${waDigits}?text=${encodeURIComponent(waMsg)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] text-white text-[11px] font-bold hover:bg-[#15803D] whitespace-nowrap"
+                                      >
+                                        <MessageCircle className="w-3 h-3" />
+                                        <span>{isAr ? 'تذكير واتساب' : 'WhatsApp'}</span>
+                                      </a>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleAdminQuickAction(sub.restaurantId, {
+                                          subscriptionStatus: 'active',
+                                          extendDays: 30,
+                                        })
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-[#191612] border border-[#2D261E] text-[#D4AF6A] hover:border-[#D4AF6A] text-[11px] font-bold whitespace-nowrap disabled:opacity-50"
+                                    >
+                                      +30d
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleAdminQuickAction(sub.restaurantId, {
+                                          subscriptionStatus:
+                                            sub.effectiveStatus === 'expired' ? 'active' : 'expired',
+                                          extendDays: sub.effectiveStatus === 'expired' ? 7 : undefined,
+                                        })
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-[#191612] border border-[#2D261E] text-[#A89D8D] hover:text-white text-[11px] whitespace-nowrap disabled:opacity-50"
+                                    >
+                                      {sub.effectiveStatus === 'expired'
+                                        ? isAr
+                                          ? 'تفعيل'
+                                          : 'Activate'
+                                        : isAr
+                                        ? 'إيقاف'
+                                        : 'Pause'}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Recent Payments Ledger */}
+                {overview.payments.length > 0 && (
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] space-y-2.5">
+                    <div className="text-xs font-bold text-[#D4AF6A]">
+                      {isAr ? 'أحدث عمليات دفع الاشتراكات' : 'Latest Subscription Payments'}
+                    </div>
+                    <div className="max-h-36 overflow-y-auto divide-y divide-[#29231B] text-[11px] font-mono-tabular">
+                      {overview.payments.slice(0, 12).map((p) => (
+                        <div key={p.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[#E6DCCB]">
+                            {p.restaurantName} · {p.planId.toUpperCase()} ({p.billingCycle})
+                          </span>
+                          <span className="text-[#A89D8D]">{p.paypalOrderId}</span>
+                          <span className="font-bold text-emerald-400">
+                            ${p.amount.toFixed(2)} ({p.provider})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'channels' && (
+              <form onSubmit={handleSave} className="space-y-5 max-w-2xl">
+                <section className="p-5 rounded-xl bg-[#090807] border border-[#D4AF6A]/35 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
+                      <Globe className="w-4 h-4" />
+                      <span>{isAr ? 'حالة متغيرات الخادم وبوابة PayPal' : 'Server & PayPal Status'}</span>
+                    </div>
+                    <span className="text-[11px] font-mono-tabular text-[#A89D8D]" dir="ltr">
+                      {currentHost}
+                    </span>
+                  </div>
+                  <div className="space-y-2 text-xs">
+                    {readinessItems.map((item) => (
+                      <div key={item.labelEn} className="flex items-center gap-2 text-[#E6DCCB]">
+                        {item.done ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : (
+                          <Circle className="w-4 h-4 text-[#A89D8D] shrink-0" />
+                        )}
+                        <span>{isAr ? item.labelAr : item.labelEn}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="pt-2 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleVerifyPayPal}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#191612] border border-[#D4AF6A]/45 text-xs font-bold text-[#D4AF6A] hover:bg-[#231E18]"
+                    >
+                      {isAr ? 'اختبار اتصال PayPal الفوري' : 'Test PayPal Connection'}
+                    </button>
+                    {paypalLiveStatus && (
+                      <span className="text-xs text-emerald-400 font-semibold">{paypalLiveStatus}</span>
+                    )}
+                  </div>
+                </section>
+
+                <section className="p-5 rounded-xl bg-[#090807] border border-[#29231B] space-y-4">
+                  <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
+                    <Share2 className="w-4 h-4" />
+                    <span>{isAr ? 'روابط القنوات الرسمية لمنصة Menu Plus' : 'Official Social Channels'}</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4">
+                    <div>
+                      <label className="block text-xs text-[#E6DCCB] mb-1">
+                        {isAr ? 'رابط قناة واتساب' : 'WhatsApp Channel URL'}
+                      </label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={whatsappChannelUrl}
+                        onChange={(e) => setWhatsappChannelUrl(e.target.value)}
+                        placeholder="https://whatsapp.com/channel/..."
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#E6DCCB] mb-1">
+                        {isAr ? 'رابط إنستغرام (Instagram)' : 'Instagram URL'}
+                      </label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={instagramUrl}
+                        onChange={(e) => setInstagramUrl(e.target.value)}
+                        placeholder="https://www.instagram.com/..."
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#E6DCCB] mb-1">
+                        {isAr ? 'وضع تشغيل PayPal' : 'PayPal Mode'}
+                      </label>
+                      <select
+                        value={paypalMode}
+                        onChange={(e) => setPaypalMode(e.target.value === 'live' ? 'live' : 'sandbox')}
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      >
+                        <option value="sandbox">Sandbox (تجريبي)</option>
+                        <option value="live">Live (حقيقي)</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+
+                {saveError && (
+                  <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+                    {saveError}
+                  </div>
+                )}
+                {saveMessage && (
+                  <div className="p-3 rounded-lg bg-emerald-950/60 border border-emerald-700/60 text-xs text-emerald-200">
+                    {saveMessage}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-3">
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-6 py-2.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60"
+                  >
+                    {saving ? '...' : isAr ? 'حفظ التغييرات' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

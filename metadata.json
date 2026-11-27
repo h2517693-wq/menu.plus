@@ -1,0 +1,6 @@
+{
+  "name": "Menu Plus",
+  "description": "منصة Menu Plus الرقمية لإنشاء قوائم الطعام الذكية وباركود QR للمطاعم والمقاهي مع إدارة الأصناف والخصومات وباقات الاشتراك.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

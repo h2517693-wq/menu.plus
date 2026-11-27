@@ -1,0 +1,523 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type {
+  AccentTheme,
+  BillingCycle,
+  CustomerOrder,
+  MenuCategory,
+  MenuItem,
+  OrderAcceptanceMode,
+  PaymentRecord,
+  PlanId,
+  PrinterConfig,
+  Restaurant,
+  RestaurantNotification,
+  RestaurantTable,
+  TableReservation,
+  TableType,
+} from '../types.ts';
+
+export function createDefaultPrinterConfig(): PrinterConfig {
+  return {
+    registered: false,
+    printerName: '',
+    connectionType: 'system',
+    paperWidth: '80mm',
+    autoPrintNewOrders: false,
+    autoCut: true,
+    copies: 1,
+    headerNote: '',
+    footerNote: '',
+    serialBaudRate: 9600,
+  };
+}
+
+export interface StoredUser {
+  id: string;
+  email: string;
+  name: string;
+  phone?: string;
+  passwordHash: string;
+  salt: string;
+  provider: 'email' | 'google';
+  role: 'restaurant_owner' | 'platform_admin';
+  createdAt: string;
+}
+
+export interface FirebaseWebConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  measurementId: string;
+}
+
+export interface PlatformSettings {
+  whatsappChannelUrl: string;
+  instagramUrl: string;
+  paypalClientId: string;
+  paypalMode: 'sandbox' | 'live';
+  googleClientId: string;
+  firebaseConfig: FirebaseWebConfig | null;
+  adminPasscodeHash: string;
+  adminSalt: string;
+  updatedAt: string;
+}
+
+export interface DatabaseSchema {
+  users: StoredUser[];
+  restaurants: Restaurant[];
+  categories: MenuCategory[];
+  menuItems: MenuItem[];
+  payments: PaymentRecord[];
+  tables: RestaurantTable[];
+  orders: CustomerOrder[];
+  reservations: TableReservation[];
+  notifications: RestaurantNotification[];
+  platformSettings: PlatformSettings;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_FILE = path.join(DATA_DIR, 'menuplus.json');
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+export function getDefaultTableImage(tableType: TableType): string {
+  switch (tableType) {
+    case 'vip':
+      return '/src/assets/images/table_vip_royal_1795740924586.jpg';
+    case 'outdoor':
+      return '/src/assets/images/table_outdoor_terrace_1795740924377.jpg';
+    case 'family':
+      return '/src/assets/images/table_family_dining_1795740924036.jpg';
+    case 'indoor':
+    default:
+      return '/src/assets/images/table_indoor_lounge_1795740923553.jpg';
+  }
+}
+
+export function createStarterTablesForRestaurant(restaurantId: string): RestaurantTable[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: `tbl_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId,
+      tableNumber: '01',
+      chairs: 2,
+      tableType: 'indoor',
+      status: 'available',
+      notes: 'قرب النافذة بإطلالة هادئة',
+      imageUrl: getDefaultTableImage('indoor'),
+      createdAt: now,
+    },
+    {
+      id: `tbl_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId,
+      tableNumber: '02',
+      chairs: 4,
+      tableType: 'family',
+      status: 'available',
+      notes: 'صالة العائلات الهادئة',
+      imageUrl: getDefaultTableImage('family'),
+      createdAt: now,
+    },
+    {
+      id: `tbl_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId,
+      tableNumber: '03',
+      chairs: 6,
+      tableType: 'outdoor',
+      status: 'available',
+      notes: 'الجلسة الخارجية المفتوحة',
+      imageUrl: getDefaultTableImage('outdoor'),
+      createdAt: now,
+    },
+    {
+      id: `tbl_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId,
+      tableNumber: 'VIP-1',
+      chairs: 8,
+      tableType: 'vip',
+      status: 'available',
+      notes: 'غرفة كبار الشخصيات الخاصة',
+      imageUrl: getDefaultTableImage('vip'),
+      createdAt: now,
+    },
+  ];
+}
+
+function buildInitialSeed(): DatabaseSchema {
+  const now = new Date().toISOString();
+  const expires = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+  const showcaseRestaurantId = 'rest_diwan_royal';
+
+  const categories: MenuCategory[] = [
+    {
+      id: 'cat_mains',
+      restaurantId: showcaseRestaurantId,
+      name: 'الأطباق الرئيسية الفاخرة',
+      nameEn: 'Signature Mains',
+      sortOrder: 1,
+      createdAt: now,
+    },
+    {
+      id: 'cat_pasta',
+      restaurantId: showcaseRestaurantId,
+      name: 'الباستا والريزوتو',
+      nameEn: 'Artisanal Pasta',
+      sortOrder: 2,
+      createdAt: now,
+    },
+    {
+      id: 'cat_desserts',
+      restaurantId: showcaseRestaurantId,
+      name: 'الحلويات الشرقية والضيافة',
+      nameEn: 'Royal Desserts',
+      sortOrder: 3,
+      createdAt: now,
+    },
+  ];
+
+  const menuItems: MenuItem[] = [
+    {
+      id: 'item_wagyu',
+      restaurantId: showcaseRestaurantId,
+      categoryId: 'cat_mains',
+      name: 'ستيك واغيو ريب آي بالزبدة والأعشاب',
+      nameEn: 'Herb-Butter Wagyu Ribeye',
+      description:
+        'شريحة واغيو مشوية على الفحم مع زبدة إكليل الجبل، ثوم مشوي، وملح البحر الفاخر.',
+      price: 48,
+      discountPercent: 15,
+      discountedPrice: 40.8,
+      imageUrl: '/src/assets/images/dish_wagyu_steak_1795615468930.jpg',
+      available: true,
+      featured: true,
+      spicy: false,
+      vegetarian: false,
+      isNew: true,
+      createdAt: now,
+    },
+    {
+      id: 'item_lamb',
+      restaurantId: showcaseRestaurantId,
+      categoryId: 'cat_mains',
+      name: 'موزة ضأن بالزعفران والصنوبر المحمص',
+      nameEn: 'Saffron Braised Lamb Shank',
+      description:
+        'موزة غنم مطهوة ببطء لمدة 6 ساعات مع أرز الزعفران الإيراني، الصنوبر المحمص، وحبوب الرمان.',
+      price: 36,
+      discountPercent: 10,
+      discountedPrice: 32.4,
+      imageUrl: '/src/assets/images/dish_saffron_lamb_1795615468550.jpg',
+      available: true,
+      featured: true,
+      spicy: false,
+      vegetarian: false,
+      isNew: false,
+      createdAt: now,
+    },
+    {
+      id: 'item_truffle',
+      restaurantId: showcaseRestaurantId,
+      categoryId: 'cat_pasta',
+      name: 'تالياتيلي الكمأة السوداء والبارميزان',
+      nameEn: 'Black Truffle Tagliatelle',
+      description:
+        'باستا إيطالية طازجة محضرة يدوياً بصلصة الكريمة المعتقة وشرائح الكمأة السوداء الفاخرة.',
+      price: 29,
+      discountPercent: 0,
+      discountedPrice: 29,
+      imageUrl: '/src/assets/images/dish_truffle_pasta_1795615469452.jpg',
+      available: true,
+      featured: false,
+      spicy: false,
+      vegetarian: true,
+      isNew: true,
+      createdAt: now,
+    },
+    {
+      id: 'item_kunafa',
+      restaurantId: showcaseRestaurantId,
+      categoryId: 'cat_desserts',
+      name: 'كنافة ملكية بالفستق الحلبي والورد',
+      nameEn: 'Royal Pistachio Kunafa',
+      description:
+        'كنافة ذهبية مقرمشة محشوة بالقشطة الطازجة ومزينة بالفستق الحلبي المجروش وبتلات الورد.',
+      price: 16,
+      discountPercent: 20,
+      discountedPrice: 12.8,
+      imageUrl: '/src/assets/images/dish_pistachio_kunafa_1795615469624.jpg',
+      available: true,
+      featured: true,
+      spicy: false,
+      vegetarian: true,
+      isNew: false,
+      createdAt: now,
+    },
+  ];
+
+  const showcaseRestaurant: Restaurant = {
+    id: showcaseRestaurantId,
+    ownerId: 'system_showcase',
+    slug: 'al-diwan-royal',
+    name: 'مطعم الديوان الملكي',
+    nameEn: 'Al Diwan Royal Dining',
+    tagline: 'كل ما تشتهي... بلمسة فاخرة في قلب المدينة',
+    phone: '+966500000000',
+    email: 'reservations@aldiwan-royal.example',
+    whatsappNumber: '+966500000000',
+    currency: '$',
+    accentTheme: 'gold',
+    menuBgColor: '#090807',
+    menuTextColor: '',
+    menuPriceColor: '',
+    menuDescColor: '',
+    logoUrl: '/assets/aistudio/1795612252867_04bc7e00.jpg',
+    coverImageUrl: '/src/assets/images/hero_royal_dining_1795740416255.jpg',
+    socialLinks: {
+      instagram: 'https://instagram.com',
+      x: 'https://x.com',
+      snapchat: 'https://snapchat.com',
+      telegram: 'https://t.me',
+      facebook: 'https://facebook.com',
+    },
+    workingHours: 'يومياً من 12:00 ظهراً حتى 1:00 بعد منتصف الليل',
+    aboutText: 'وجهتك المثالية لتذوق أرقى الأطباق الشرقية والعالمية المحضرة يومياً بأجود المكونات.',
+    address: 'الرياض — حي العليا، طريق التحلية',
+    locationLat: 24.7136,
+    locationLng: 46.6753,
+    googleMapsUrl: 'https://www.google.com/maps?q=24.7136,46.6753',
+    defaultDriverName: 'فهد الدوسري',
+    defaultDriverPhone: '+966550123456',
+    allowDelivery: true,
+    allowPickup: true,
+    allowDineIn: true,
+    orderAcceptanceMode: 'manual',
+    printerConfig: createDefaultPrinterConfig(),
+    planId: 'pro',
+    billingCycle: 'annual',
+    subscriptionStatus: 'active',
+    subscriptionExpiresAt: expires,
+    viewsCount: 1420,
+    createdAt: now,
+  };
+
+  return {
+    users: [],
+    restaurants: [showcaseRestaurant],
+    categories,
+    menuItems,
+    payments: [],
+    tables: createStarterTablesForRestaurant(showcaseRestaurantId),
+    orders: [],
+    reservations: [],
+    notifications: [],
+    platformSettings: {
+      whatsappChannelUrl: 'https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46',
+      instagramUrl: 'https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr',
+      paypalClientId: '',
+      paypalMode: 'sandbox',
+      googleClientId: '',
+      firebaseConfig: null,
+      adminPasscodeHash: '',
+      adminSalt: '',
+      updatedAt: now,
+    },
+  };
+}
+
+let cachedDb: DatabaseSchema | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
+
+function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
+  const seed = buildInitialSeed();
+  const rawTables = Array.isArray(parsed.tables) ? parsed.tables : seed.tables;
+  const tables = rawTables.map((t) => ({
+    ...t,
+    imageUrl: t.imageUrl || getDefaultTableImage(t.tableType || 'indoor'),
+  }));
+  const rawRestaurants = Array.isArray(parsed.restaurants) ? parsed.restaurants : seed.restaurants;
+  const restaurants = rawRestaurants.map((r) => ({
+    ...r,
+    email: r.email || '',
+    menuBgColor: r.menuBgColor || '#090807',
+    menuTextColor: r.menuTextColor || '',
+    menuPriceColor: r.menuPriceColor || '',
+    menuDescColor: r.menuDescColor || '',
+    coverImageUrl: r.coverImageUrl || '',
+    whatsappNumber: r.whatsappNumber ?? r.phone ?? '',
+    socialLinks: r.socialLinks || {},
+    workingHours: r.workingHours || '',
+    aboutText: r.aboutText || '',
+    address: r.address || '',
+    locationLat: typeof r.locationLat === 'number' ? r.locationLat : null,
+    locationLng: typeof r.locationLng === 'number' ? r.locationLng : null,
+    googleMapsUrl: r.googleMapsUrl || '',
+    defaultDriverName: r.defaultDriverName || '',
+    defaultDriverPhone: r.defaultDriverPhone || '',
+    allowDelivery: r.allowDelivery !== false,
+    allowPickup: r.allowPickup !== false,
+    allowDineIn: r.allowDineIn !== false,
+    orderAcceptanceMode: (r.orderAcceptanceMode === 'auto' ? 'auto' : 'manual') as OrderAcceptanceMode,
+    printerConfig: {
+      ...createDefaultPrinterConfig(),
+      ...(r.printerConfig || {}),
+    },
+  }));
+  const rawItems = Array.isArray(parsed.menuItems) ? parsed.menuItems : seed.menuItems;
+  const menuItems = rawItems.map((it) => {
+    const cleanUrls = Array.isArray(it.imageUrls)
+      ? it.imageUrls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0).slice(0, 8)
+      : [];
+    const primary = cleanUrls[0] || it.imageUrl || '/src/assets/images/dish_wagyu_steak_1795615468930.jpg';
+    return {
+      ...it,
+      imageUrl: primary,
+      imageUrls: cleanUrls.length > 0 ? cleanUrls : [primary],
+      calories: typeof it.calories === 'number' ? it.calories : null,
+      cookingMethod: it.cookingMethod || '',
+    };
+  });
+  return {
+    users: Array.isArray(parsed.users) ? parsed.users : [],
+    restaurants,
+    categories: Array.isArray(parsed.categories) ? parsed.categories : seed.categories,
+    menuItems,
+    payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+    tables,
+    orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+    reservations: Array.isArray(parsed.reservations) ? parsed.reservations : [],
+    notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+    platformSettings: {
+      ...seed.platformSettings,
+      ...(parsed.platformSettings || {}),
+      firebaseConfig: parsed.platformSettings?.firebaseConfig
+        ? {
+            apiKey: parsed.platformSettings.firebaseConfig.apiKey || '',
+            authDomain: parsed.platformSettings.firebaseConfig.authDomain || '',
+            projectId: parsed.platformSettings.firebaseConfig.projectId || '',
+            storageBucket: parsed.platformSettings.firebaseConfig.storageBucket || '',
+            messagingSenderId: parsed.platformSettings.firebaseConfig.messagingSenderId || '',
+            appId: parsed.platformSettings.firebaseConfig.appId || '',
+            measurementId: parsed.platformSettings.firebaseConfig.measurementId || '',
+          }
+        : null,
+    },
+  };
+}
+
+export function readDb(): DatabaseSchema {
+  if (cachedDb) {
+    return cachedDb;
+  }
+  ensureDataDir();
+  if (!fs.existsSync(DB_FILE)) {
+    const initial = buildInitialSeed();
+    writeDbSync(initial);
+    cachedDb = initial;
+    return cachedDb;
+  }
+  try {
+    const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const parsed = normalizeSchema(JSON.parse(raw) as Partial<DatabaseSchema>);
+    cachedDb = parsed;
+    return cachedDb;
+  } catch {
+    const initial = buildInitialSeed();
+    writeDbSync(initial);
+    cachedDb = initial;
+    return cachedDb;
+  }
+}
+
+function writeDbSync(data: DatabaseSchema): void {
+  ensureDataDir();
+  const tmpFile = `${DB_FILE}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tmpFile, DB_FILE);
+}
+
+export async function mutateDb<T>(mutator: (db: DatabaseSchema) => T | Promise<T>): Promise<T> {
+  let result!: T;
+  const task = writeQueue.then(async () => {
+    const db = readDb();
+    result = await mutator(db);
+    writeDbSync(db);
+  });
+  writeQueue = task.then(
+    () => undefined,
+    () => undefined
+  );
+  await task;
+  return result;
+}
+
+export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { hash: derived, salt };
+}
+
+export function verifyPassword(password: string, expectedHash: string, salt: string): boolean {
+  if (!expectedHash || !salt) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  if (derived.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, expectedBuf);
+}
+
+export function slugifyRestaurant(name: string): string {
+  const cleaned = name
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  const ascii = cleaned.replace(/[^\x00-\x7F]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  const base = ascii.length >= 3 ? ascii.slice(0, 32) : 'menu';
+  const suffix = crypto.randomBytes(2).toString('hex');
+  return `${base}-${suffix}`;
+}
+
+export function isValidPlanAndCycle(
+  planId: string,
+  billingCycle: string
+): { planId: PlanId; billingCycle: BillingCycle; amount: number } | null {
+  const priceTable: Record<PlanId, Record<BillingCycle, number>> = {
+    starter: { monthly: 9.99, annual: 99.99 },
+    pro: { monthly: 14.99, annual: 149.99 },
+    enterprise: { monthly: 19.99, annual: 199.99 },
+  };
+  if (
+    (planId === 'starter' || planId === 'pro' || planId === 'enterprise') &&
+    (billingCycle === 'monthly' || billingCycle === 'annual')
+  ) {
+    return {
+      planId,
+      billingCycle,
+      amount: priceTable[planId][billingCycle],
+    };
+  }
+  return null;
+}
+
+export function isValidAccentTheme(val: unknown): val is AccentTheme {
+  return val === 'gold' || val === 'emerald' || val === 'ruby' || val === 'ivory';
+}
+
+export function isValidTableType(val: unknown): val is TableType {
+  return val === 'indoor' || val === 'family' || val === 'outdoor' || val === 'vip';
+}
+
+export function isValidHexColor(val: unknown): val is string {
+  return typeof val === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val.trim());
+}
