@@ -15,10 +15,18 @@ export interface SubscriptionPlan {
   maxItems: number; // -1 means unlimited
   maxCategories: number; // -1 means unlimited
   maxBranches: number;
+  maxTables: number; // 0 means tables/reservations disabled, -1 means unlimited
   featured?: boolean;
   featuresAr: string[];
   featuresEn: string[];
 }
+
+export const FREE_TRIAL_LIMITS = {
+  maxItems: 15,
+  maxCategories: 5,
+  maxBranches: 1,
+  maxTables: 5,
+} as const;
 
 export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   {
@@ -32,21 +40,22 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     maxItems: 30,
     maxCategories: 5,
     maxBranches: 1,
+    maxTables: 0,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
-      'حتى 30 صنفاً في المنيو الرقمي',
-      '5 تصنيفات منظمة للأطباق',
-      'باركود QR فوري قابل للطباعة',
-      'إدارة الأسعار والخصومات الموسمية',
-      'تخصيص لون الخلفية، الخريطة، وروابط التواصل الاجتماعي',
+      'حتى 30 صنفاً في المنيو الرقمي و5 تصنيفات منظمة (إمكانيات محدودة)',
+      'فتح قفل الطابعات: ربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة',
+      'باركود QR فوري قابل للطباعة وإدارة الأسعار والخصومات',
+      'طلبات التوصيل والاستلام المباشر عبر لوحة التحكم (فرع واحد، بدون طاولات)',
+      'المساعد الذكي لإرشاد مطعمك وتخصيص الألوان والخريطة',
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
-      'Up to 30 digital menu dishes',
-      '5 organized menu categories',
-      'Instant printable QR table code',
-      'Dynamic pricing & seasonal discounts',
-      'Custom menu background color & social links',
+      'Up to 30 digital menu dishes & 5 categories (limited starter features)',
+      'Unlocks POS Printing: 1 cashier printer (80mm/58mm) + Print Bridge',
+      'Instant printable QR code, dynamic pricing & discounts',
+      'Delivery & pickup orders directly in your dashboard (1 branch, no tables)',
+      'Built-in Smart Assistant, custom colors & delivery map pin',
     ],
   },
   {
@@ -57,25 +66,26 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     audienceEn: 'For growing restaurants & lounges',
     monthlyPrice: 14.99,
     annualPrice: 149.99,
-    maxItems: 150,
+    maxItems: 75,
     maxCategories: -1,
     maxBranches: 3,
+    maxTables: 20,
     featured: true,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
-      'حتى 150 صنفاً مع صور عالية الدقة',
-      'تصنيفات غير محدودة للأطباق',
-      'خصومات ذكية وتنبيهات أطباق الشيف',
-      'اختيار لون خلفية المنيو بالكامل وتنسيق الثيم',
-      'حجز الطاولات وإشعارات الطلبات وفاتورة 80mm',
+      'حتى 75 صنفاً مع صور متعددة وتصنيفات غير محدودة',
+      'إدارة حتى 20 طاولة مع شبكة الحجز التفاعلي بالصور والمؤقت',
+      'ربط عدة طابعات حرارية 80mm / 58mm وتوجيه الأقسام + محطة أندرويد QR',
+      'خصومات ذكية، تنبيهات أطباق الشيف، وحتى 3 فروع',
+      'المساعد الذكي لإرشاد مطعمك ورابط التتبع المباشر للدلفري',
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
-      'Up to 150 dishes with high-res photography',
-      'Unlimited menu categories',
-      'Smart discounts & Chef’s Special highlights',
-      'Full custom menu background color & themes',
-      'Table reservations, live alerts & 80mm receipts',
+      'Up to 75 dishes with multi-photo galleries & unlimited categories',
+      'Manage up to 20 interactive tables & timed reservations',
+      'Multi-printer POS (80mm/58mm), category routing & Android QR station',
+      'Chef’s Special badges, smart discounts & up to 3 branches',
+      'Smart Assistant + live courier GPS delivery portal',
     ],
   },
   {
@@ -89,19 +99,20 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     maxItems: -1,
     maxCategories: -1,
     maxBranches: 15,
+    maxTables: -1,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
-      'أصناف وتصنيفات غير محدودة بالكامل',
-      'إضافة وإدارة حتى 15 مطعماً أو فرعاً من لوحة واحدة',
-      'إحصائيات زيارات المنيو والطلبات والأصناف الأكثر طلباً',
-      'أولوية قصوى في الدعم الفني وتجهيز المنيو',
+      'أصناف، تصنيفات، وطاولات وحجوزات غير محدودة بالكامل',
+      'تعدد الطابعات الحرارية وتوزيع تلقائي حسب كل قسم (مطبخ / مشروبات)',
+      'إضافة وإدارة حتى 15 مطعماً أو فرعاً مع مشرفين وويتر متعددين',
+      'إحصائيات الزيارات، المبيعات اليومية، المساعد الذكي، وأولوية دعم قصوى',
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
-      'Unlimited dishes & categories',
-      'Add & manage up to 15 restaurants or branches',
-      'Menu visits, orders & top-dish analytics',
-      'Priority onboarding & technical support',
+      'Unlimited dishes, categories & interactive tables',
+      'Multi-printer routing across kitchen, bar & cashier departments',
+      'Up to 15 branches with multi-admin supervisors & waiter codes',
+      'Full analytics, Smart Assistant & priority onboarding',
     ],
   },
 ];
@@ -125,10 +136,12 @@ export interface RestaurantSocialLinks {
   snapchat?: string;
 }
 
-export type PrinterConnectionType = 'system' | 'usb' | 'serial';
+export type PrinterConnectionType = 'system' | 'network' | 'bridge' | 'usb' | 'serial';
 export type PrinterPaperWidth = '80mm' | '58mm';
+export type PrinterTriggerMode = 'on_create' | 'on_accept' | 'manual';
 
 export interface PrinterConfig {
+  id?: string;
   registered: boolean;
   printerName: string;
   connectionType: PrinterConnectionType;
@@ -136,11 +149,37 @@ export interface PrinterConfig {
   autoPrintNewOrders: boolean;
   autoCut: boolean;
   copies: number;
+  isPrimary?: boolean;
+  categoryIds?: string[];
+  orderTypes?: Array<'delivery' | 'pickup' | 'dine_in'>;
+  printTrigger?: PrinterTriggerMode;
   headerNote?: string;
   footerNote?: string;
+  ipAddress?: string;
+  port?: number;
+  useLocalBridge?: boolean;
+  bridgeUrl?: string;
   usbVendorId?: number;
   usbProductId?: number;
   serialBaudRate?: number;
+}
+
+export interface CloudPrintJob {
+  id: string;
+  restaurantId: string;
+  printerId: string;
+  printerName: string;
+  ipAddress?: string;
+  port?: number;
+  paperWidth: PrinterPaperWidth;
+  copies: number;
+  orderId: string;
+  orderNumber: string;
+  receiptText: string;
+  escposBase64: string;
+  status: 'pending' | 'printed';
+  createdAt: string;
+  printedAt?: string;
 }
 
 export type OrderAcceptanceMode = 'manual' | 'auto';
@@ -177,6 +216,9 @@ export interface Restaurant {
   allowDineIn?: boolean;
   orderAcceptanceMode?: OrderAcceptanceMode;
   printerConfig?: PrinterConfig;
+  printers?: PrinterConfig[];
+  printerPairingToken?: string;
+  nextOrderSeq?: number;
   planId: PlanId;
   billingCycle: BillingCycle;
   subscriptionStatus: 'active' | 'trial' | 'expired';
@@ -236,6 +278,8 @@ export interface PublicPlatformConfig {
   paypalClientId: string;
   paypalMode: 'sandbox' | 'live';
   paypalSecretConfigured: boolean;
+  paypalDetached?: boolean;
+  mapsDetached?: boolean;
   googleClientId: string;
   googleMapsApiKey?: string;
   firebaseConfigured: boolean;
@@ -264,6 +308,9 @@ export interface RestaurantTable {
   status: TableStatus;
   notes: string;
   imageUrl?: string;
+  activeReservationEndsAt?: string;
+  activeReservationTime?: string;
+  activeReservationEndTime?: string;
   createdAt: string;
 }
 
@@ -280,6 +327,7 @@ export type OrderStatus =
 
 export interface OrderItemSnapshot {
   itemId: string;
+  categoryId?: string;
   name: string;
   nameEn: string;
   quantity: number;
@@ -318,6 +366,9 @@ export interface CustomerOrder {
   reminderCount?: number;
   driverName?: string;
   driverPhone?: string;
+  driverLat?: number;
+  driverLng?: number;
+  driverUpdatedAt?: string;
   estimatedMinutes?: number;
 }
 
@@ -335,8 +386,35 @@ export interface TableReservation {
   customerPhone: string;
   date: string;
   time: string;
+  endTime?: string;
+  durationMinutes?: number;
+  endsAt?: string;
+  cancelReason?: string;
   notes: string;
   status: ReservationStatus;
+  createdAt: string;
+}
+
+export interface RestaurantSupervisor {
+  id: string;
+  restaurantId: string;
+  ownerId: string;
+  userId?: string;
+  name: string;
+  email: string;
+  inviteCode: string;
+  status: 'pending' | 'active';
+  createdAt: string;
+  acceptedAt?: string;
+}
+
+export interface RestaurantWaiter {
+  id: string;
+  restaurantId: string;
+  name: string;
+  phone: string;
+  waiterCode: string;
+  active: boolean;
   createdAt: string;
 }
 
@@ -389,6 +467,11 @@ export interface AdminOverviewResponse {
     totalNetRevenue: number;
     livePayPalRevenue: number;
     totalPaymentsCount: number;
+  };
+  settings?: {
+    orderCancellationCode?: string;
+    paypalDetached?: boolean;
+    mapsDetached?: boolean;
   };
   subscribers: AdminSubscriberRow[];
   payments: AdminPaymentRow[];

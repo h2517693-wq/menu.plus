@@ -1,5 +1,7 @@
 /// <reference types="google.maps" />
 import { useCallback, useEffect, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   APILoadingStatus,
   APIProvider,
@@ -21,7 +23,7 @@ import {
   Navigation,
   Search,
 } from 'lucide-react';
-import { reverseGeocodeCoords, searchAddressText } from '../lib/api';
+import { ipLocateFallback, reverseGeocodeCoords, searchAddressText } from '../lib/api';
 import type { Language } from '../types';
 
 export interface DeliveryMapSelection {
@@ -39,7 +41,7 @@ interface DeliveryMapPickerProps {
   onGpsError: (msg: string) => void;
 }
 
-const DEFAULT_CENTER = { lat: 24.7136, lng: 46.6753 };
+const DEFAULT_CENTER = { lat: 25.2048, lng: 55.2708 };
 
 interface SearchCandidate {
   id: string;
@@ -49,6 +51,32 @@ interface SearchCandidate {
   lat?: number;
   lng?: number;
   placePrediction?: google.maps.places.PlacePrediction;
+}
+
+function createGoldPinIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'menuplus-leaflet-pin',
+    html: `<div style="position:relative;width:30px;height:38px;display:flex;flex-direction:column;align-items:center;">
+      <div style="width:26px;height:26px;border-radius:9999px;background:#D4AF6A;border:3px solid #090807;box-shadow:0 4px 14px rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;color:#090807;font-weight:900;font-size:13px;">★</div>
+      <div style="width:3px;height:10px;background:#D4AF6A;border-radius:9999px;margin-top:-2px;box-shadow:0 2px 6px rgba(0,0,0,0.6);"></div>
+    </div>`,
+    iconSize: [30, 38],
+    iconAnchor: [15, 36],
+  });
+}
+
+function getBrowserCoordinates(timeoutMs = 7000): Promise<{ lat: number; lng: number }> {
+  return new Promise((resolve, reject) => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      reject(new Error('UNSUPPORTED'));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      (err) => reject(err),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 30000 }
+    );
+  });
 }
 
 function InteractiveGoogleMapInner({
@@ -98,7 +126,13 @@ function InteractiveGoogleMapInner({
         center: { lat, lng },
         zoom: Math.max(prev.zoom, 15),
       }));
+      return;
     }
+    getBrowserCoordinates(4500)
+      .then((coords) => {
+        setCamera({ center: coords, zoom: 14 });
+      })
+      .catch(() => undefined);
   }, [lat, lng]);
 
   const applyCoordinates = useCallback(
@@ -125,43 +159,31 @@ function InteractiveGoogleMapInner({
     [lang, onSelectLocation]
   );
 
-  const handleDetectGps = () => {
+  const handleDetectGps = async () => {
     onGpsError('');
-    if (!('geolocation' in navigator)) {
-      onGpsError(
-        isAr
-          ? 'متصفحك لا يدعم تحديد الموقع تلقائياً. يمكنك النقر مباشرة على الخريطة أو البحث بالحي.'
-          : 'Geolocation is unsupported. Tap anywhere on the map or search your street.'
-      );
-      return;
-    }
     setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          await applyCoordinates(pos.coords.latitude, pos.coords.longitude);
-        } finally {
-          setLocatingGps(false);
-        }
-      },
-      (geoErr) => {
-        setLocatingGps(false);
-        if (geoErr.code === geoErr.PERMISSION_DENIED) {
-          onGpsError(
-            isAr
-              ? 'تم رفض إذن الموقع من المتصفح. يمكنك تحريك الدبوس يدوياً على الخريطة أو البحث باسم الشارع.'
-              : 'Location permission denied. Drag the pin on the map or search your street.'
-          );
-        } else {
-          onGpsError(
-            isAr
-              ? 'تعذر قفل إشارة GPS الآن؛ حرّك الدبوس مباشرة على الخريطة لتحديد موقع التوصيل بدقة.'
-              : 'GPS signal unavailable; tap or drag the pin on the map.'
-          );
-        }
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    );
+    try {
+      const gpsCoords = await getBrowserCoordinates(7000);
+      await applyCoordinates(gpsCoords.lat, gpsCoords.lng);
+    } catch {
+      try {
+        const ipCoords = await ipLocateFallback(lang);
+        await applyCoordinates(ipCoords.lat, ipCoords.lng, ipCoords.address);
+        onGpsError(
+          isAr
+            ? 'تم تحديد موقعك التقريبي تلقائياً؛ يمكنك سحب الدبوس الذهبي فوق المبنى بدقة.'
+            : 'Approximate location detected; drag the gold pin to fine-tune your building.'
+        );
+      } catch {
+        onGpsError(
+          isAr
+            ? 'انقر مباشرة على الخريطة أو ابحث باسم الحي والشارع لتحديد موقعك.'
+            : 'Tap anywhere on the map or search your street.'
+        );
+      }
+    } finally {
+      setLocatingGps(false);
+    }
   };
 
   useEffect(() => {
@@ -304,7 +326,6 @@ function InteractiveGoogleMapInner({
 
   return (
     <div className="rounded-xl border border-[#D4AF6A]/45 bg-[#12100E] overflow-hidden space-y-2.5 p-3">
-      {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-[#D4AF6A]">
           <MapPin className="w-4 h-4 shrink-0" />
@@ -319,7 +340,7 @@ function InteractiveGoogleMapInner({
           <button
             type="button"
             disabled={locatingGps}
-            onClick={handleDetectGps}
+            onClick={() => void handleDetectGps()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-60 transition-colors"
           >
             {locatingGps ? (
@@ -349,7 +370,6 @@ function InteractiveGoogleMapInner({
         </div>
       </div>
 
-      {/* Live Address Search Box */}
       <div className="relative">
         <div className="flex items-center gap-1.5 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-1.5 focus-within:border-[#D4AF6A]">
           <Search className="w-3.5 h-3.5 text-[#A89D8D] shrink-0" />
@@ -405,11 +425,10 @@ function InteractiveGoogleMapInner({
         )}
       </div>
 
-      {/* Interactive Google Map Canvas */}
       <div className="relative rounded-lg overflow-hidden border border-[#2D261E] bg-[#090807]">
         {apiStatus === APILoadingStatus.LOADING || apiStatus === APILoadingStatus.NOT_LOADED ? (
           <div
-            style={{ height: expanded ? 320 : 220 }}
+            style={{ height: expanded ? 320 : 230 }}
             className="w-full flex flex-col items-center justify-center gap-2 text-xs text-[#A89D8D]"
           >
             <Loader2 className="w-5 h-5 text-[#D4AF6A] animate-spin" />
@@ -429,7 +448,7 @@ function InteractiveGoogleMapInner({
             streetViewControl={false}
             mapTypeControl={false}
             internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-            style={{ width: '100%', height: expanded ? 320 : 220 }}
+            style={{ width: '100%', height: expanded ? 320 : 230 }}
           >
             <AdvancedMarker
               position={markerPosition}
@@ -452,7 +471,6 @@ function InteractiveGoogleMapInner({
         </button>
       </div>
 
-      {/* Coordinates & Status Readout */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-2">
           {lat !== null && lng !== null ? (
@@ -485,7 +503,7 @@ function InteractiveGoogleMapInner({
   );
 }
 
-function FallbackDeliveryMap({
+function LeafletDeliveryMap({
   lang,
   lat,
   lng,
@@ -506,71 +524,166 @@ function FallbackDeliveryMap({
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
+  const [resolvingAddress, setResolvingAddress] = useState(false);
+
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const markerRef = useRef<L.Marker | null>(null);
 
   const centerLat = lat ?? DEFAULT_CENTER.lat;
   const centerLng = lng ?? DEFAULT_CENTER.lng;
 
-  const pickPoint = async (nextLat: number, nextLng: number, address?: string) => {
-    const fixedLat = Number(nextLat.toFixed(6));
-    const fixedLng = Number(nextLng.toFixed(6));
-    onSelectLocation({ lat: fixedLat, lng: fixedLng, address });
-    if (!address) {
-      try {
-        const rev = await reverseGeocodeCoords(fixedLat, fixedLng, lang);
-        if (rev.address) {
-          onSelectLocation({ lat: fixedLat, lng: fixedLng, address: rev.address });
-        }
-      } catch {
-        // Ignore fallback reverse lookup error
+  const pickPoint = useCallback(
+    async (nextLat: number, nextLng: number, presetAddress?: string) => {
+      const fixedLat = Number(nextLat.toFixed(6));
+      const fixedLng = Number(nextLng.toFixed(6));
+      if (markerRef.current) {
+        markerRef.current.setLatLng([fixedLat, fixedLng]);
       }
-    }
-  };
-
-  const handleDetectGps = () => {
-    onGpsError('');
-    if (!('geolocation' in navigator)) {
-      onGpsError(
-        isAr
-          ? 'متصفحك لا يدعم GPS التلقائي. ابحث باسم الحي أو الشارع في الحقل أعلاه.'
-          : 'Geolocation unavailable. Search your street above.'
-      );
-      return;
-    }
-    setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.setView([fixedLat, fixedLng], Math.max(mapInstanceRef.current.getZoom(), 15), {
+          animate: true,
+        });
+      }
+      onSelectLocation({ lat: fixedLat, lng: fixedLng, address: presetAddress });
+      if (!presetAddress) {
+        setResolvingAddress(true);
         try {
-          await pickPoint(pos.coords.latitude, pos.coords.longitude);
+          const rev = await reverseGeocodeCoords(fixedLat, fixedLng, lang);
+          if (rev.address) {
+            onSelectLocation({ lat: fixedLat, lng: fixedLng, address: rev.address });
+          }
+        } catch {
+          // Keep coords even if reverse lookup fails
         } finally {
-          setLocatingGps(false);
+          setResolvingAddress(false);
         }
-      },
-      () => {
-        setLocatingGps(false);
+      }
+    },
+    [lang, onSelectLocation]
+  );
+
+  // Initialize interactive Leaflet map once
+  useEffect(() => {
+    if (!mapContainerRef.current || mapInstanceRef.current) return;
+
+    const map = L.map(mapContainerRef.current, {
+      center: [centerLat, centerLng],
+      zoom: lat !== null && lng !== null ? 15 : 13,
+      zoomControl: true,
+      attributionControl: false,
+    });
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+    }).addTo(map);
+
+    const marker = L.marker([centerLat, centerLng], {
+      draggable: true,
+      icon: createGoldPinIcon(),
+    }).addTo(map);
+
+    marker.on('dragend', () => {
+      const pos = marker.getLatLng();
+      void pickPoint(pos.lat, pos.lng);
+    });
+
+    map.on('click', (ev: L.LeafletMouseEvent) => {
+      void pickPoint(ev.latlng.lat, ev.latlng.lng);
+    });
+
+    mapInstanceRef.current = map;
+    markerRef.current = marker;
+
+    return () => {
+      map.remove();
+      mapInstanceRef.current = null;
+      markerRef.current = null;
+    };
+  }, []);
+
+  // Sync external lat/lng updates
+  useEffect(() => {
+    if (lat === null || lng === null) return;
+    if (markerRef.current) {
+      markerRef.current.setLatLng([lat, lng]);
+    }
+    if (mapInstanceRef.current) {
+      mapInstanceRef.current.setView([lat, lng], Math.max(mapInstanceRef.current.getZoom(), 15), {
+        animate: true,
+      });
+    }
+  }, [lat, lng]);
+
+  // Reflow Leaflet size when container height toggles
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      mapInstanceRef.current?.invalidateSize();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [expanded]);
+
+  const handleDetectGps = async () => {
+    onGpsError('');
+    setLocatingGps(true);
+    try {
+      const gpsCoords = await getBrowserCoordinates(7000);
+      await pickPoint(gpsCoords.lat, gpsCoords.lng);
+    } catch {
+      try {
+        const ipCoords = await ipLocateFallback(lang);
+        await pickPoint(ipCoords.lat, ipCoords.lng, ipCoords.address);
         onGpsError(
           isAr
-            ? 'تعذر تفعيل GPS من المتصفح، ابحث باسم الحي أو الشارع وسنحدد الخريطة تلقائياً.'
-            : 'GPS permission blocked; search your district or street below.'
+            ? 'تم تحديد منطقتك تلقائياً؛ انقر أو اسحب الدبوس الذهبي فوق موقعك بدقة.'
+            : 'Approximate area detected; click or drag the gold pin to adjust accurately.'
         );
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    );
+      } catch {
+        onGpsError(
+          isAr
+            ? 'انقر مباشرة على الخريطة أو ابحث باسم الحي والشارع لتحديد موقعك.'
+            : 'Click anywhere on the map or search your street.'
+        );
+      }
+    } finally {
+      setLocatingGps(false);
+    }
   };
 
   const handleSearch = async () => {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
+    onGpsError('');
     setSearching(true);
     try {
       const res = await searchAddressText(trimmed, lang);
       if (res) {
-        onSelectLocation({ lat: res.lat, lng: res.lng, address: res.address });
+        await pickPoint(res.lat, res.lng, res.address);
+      } else {
+        onGpsError(
+          isAr
+            ? 'لم نجد هذه التسمية؛ جرّب كتابة اسم المدينة والحي أو انقر مباشرة على الخريطة.'
+            : 'Address not found; try adding city name or tap the map.'
+        );
       }
-    } catch {
-      // Ignore search error
+    } catch (err) {
+      onGpsError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'لم نجد العنوان، انقر على الخريطة لتثبيت موقعك.'
+          : 'Could not find address; tap directly on the map.'
+      );
     } finally {
       setSearching(false);
     }
+  };
+
+  const handlePinMapCenter = () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const c = map.getCenter();
+    void pickPoint(c.lat, c.lng);
   };
 
   return (
@@ -578,33 +691,46 @@ function FallbackDeliveryMap({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-[#D4AF6A]">
           <MapPin className="w-4 h-4 shrink-0" />
-          <span>{isAr ? 'خريطة تحديد عنوان التوصيل' : 'Delivery Map Picker'}</span>
+          <span>
+            {isAr
+              ? 'انقر على الخريطة أو اسحب الدبوس لتحديد موقع التوصيل بدقة'
+              : 'Tap map or drag gold pin to set delivery spot'}
+          </span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             disabled={locatingGps}
-            onClick={handleDetectGps}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-60"
+            onClick={() => void handleDetectGps()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-60 transition-colors"
           >
             {locatingGps ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Navigation className="w-3.5 h-3.5" />
             )}
-            <span>{isAr ? 'تحديد موقعي الحالي' : 'Use My GPS'}</span>
+            <span>
+              {locatingGps
+                ? isAr
+                  ? 'جاري تحديد موقعك...'
+                  : 'Locating...'
+                : isAr
+                ? 'تحديد موقعي الحالي'
+                : 'Use My GPS'}
+            </span>
           </button>
           <button
             type="button"
             onClick={onToggleExpand}
-            className="p-1.5 rounded-lg border border-[#2D261E] bg-[#090807] text-[#E6DCCB]"
+            aria-label={isAr ? 'تكبير أو تصغير الخريطة' : 'Toggle map size'}
+            className="p-1.5 rounded-lg border border-[#2D261E] bg-[#090807] text-[#E6DCCB] hover:border-[#D4AF6A]"
           >
             {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-1.5">
+      <div className="flex items-center gap-1.5 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-1.5 focus-within:border-[#D4AF6A]">
         <Search className="w-3.5 h-3.5 text-[#A89D8D] shrink-0" />
         <input
           type="text"
@@ -616,41 +742,57 @@ function FallbackDeliveryMap({
               void handleSearch();
             }
           }}
-          placeholder={isAr ? 'اكتب الحي والشارع لتحديد الموقع...' : 'Search district & street...'}
+          placeholder={isAr ? 'اكتب الحي والشارع والمدينة لتحديد الموقع...' : 'Search city, district & street...'}
           className="w-full bg-transparent text-xs text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none"
         />
         <button
           type="button"
           onClick={() => void handleSearch()}
           disabled={searching}
-          className="px-2.5 py-1 rounded bg-[#D4AF6A] text-[#090807] text-[11px] font-bold shrink-0"
+          className="px-2.5 py-1 rounded bg-[#D4AF6A] text-[#090807] text-[11px] font-bold shrink-0 hover:bg-[#E2C285] disabled:opacity-50"
         >
-          {searching ? '...' : isAr ? 'تحديد' : 'Find'}
+          {searching ? '...' : isAr ? 'بحث' : 'Find'}
         </button>
       </div>
 
-      <iframe
-        title={isAr ? 'خريطة موقع التوصيل' : 'Delivery Location Map'}
-        src={`https://www.openstreetmap.org/export/embed.html?bbox=${centerLng - 0.008}%2C${centerLat - 0.005}%2C${centerLng + 0.008}%2C${centerLat + 0.005}&layer=mapnik&marker=${centerLat}%2C${centerLng}`}
-        style={{ height: expanded ? 300 : 200 }}
-        className="w-full rounded-lg border border-[#2D261E]"
-      />
+      <div className="relative rounded-lg overflow-hidden border border-[#2D261E] bg-[#090807]">
+        <div
+          ref={mapContainerRef}
+          style={{ height: expanded ? 320 : 230, width: '100%' }}
+          className="z-0"
+        />
+        <button
+          type="button"
+          onClick={handlePinMapCenter}
+          className="absolute bottom-2.5 left-2.5 z-[400] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090807]/90 border border-[#D4AF6A]/65 text-[11px] font-semibold text-[#D4AF6A] hover:bg-[#12100E] shadow-lg"
+        >
+          <Crosshair className="w-3.5 h-3.5" />
+          <span>{isAr ? 'تثبيت وسط الخريطة' : 'Pin Map Center'}</span>
+        </button>
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <span className="text-emerald-400 font-semibold font-mono-tabular" dir="ltr">
-          {lat !== null && lng !== null
-            ? `GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}`
-            : isAr
-            ? `المركز: ${centerLat.toFixed(4)}, ${centerLng.toFixed(4)}`
-            : `Center: ${centerLat.toFixed(4)}, ${centerLng.toFixed(4)}`}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-emerald-400 font-semibold font-mono-tabular" dir="ltr">
+            {lat !== null && lng !== null
+              ? `GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}`
+              : isAr
+              ? `المركز: ${centerLat.toFixed(4)}, ${centerLng.toFixed(4)}`
+              : `Center: ${centerLat.toFixed(4)}, ${centerLng.toFixed(4)}`}
+          </span>
+          {resolvingAddress && (
+            <span className="text-[#D4AF6A]">
+              {isAr ? 'جاري قراءة العنوان...' : 'Resolving street...'}
+            </span>
+          )}
+        </div>
         <a
           href={`https://www.google.com/maps?q=${centerLat},${centerLng}`}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-[#D4AF6A] font-semibold hover:underline"
         >
-          <span>{isAr ? 'فتح في Google Maps' : 'Open in Google Maps'}</span>
+          <span>{isAr ? 'فتح في خرائط Google' : 'Open in Google Maps'}</span>
           <ExternalLink className="w-3 h-3" />
         </a>
       </div>
@@ -669,10 +811,17 @@ export function DeliveryMapPicker({
   const [expanded, setExpanded] = useState(false);
   const [forceFallback, setForceFallback] = useState(false);
 
+  useEffect(() => {
+    const onQuotaExceeded = () => setForceFallback(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
+  // Respect explicit empty string from server (mapsDetached=true) instead of forcing build-time env var
   const effectiveKey =
-    (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) ||
-    apiKey ||
-    '';
+    apiKey !== undefined
+      ? apiKey
+      : ((import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '');
 
   const handleFallback = useCallback(() => {
     setForceFallback(true);
@@ -680,7 +829,7 @@ export function DeliveryMapPicker({
 
   if (!effectiveKey || forceFallback) {
     return (
-      <FallbackDeliveryMap
+      <LeafletDeliveryMap
         lang={lang}
         lat={lat}
         lng={lng}
@@ -696,7 +845,6 @@ export function DeliveryMapPicker({
     <APIProvider
       apiKey={effectiveKey}
       language={lang === 'ar' ? 'ar' : 'en'}
-      region="SA"
     >
       <InteractiveGoogleMapInner
         lang={lang}

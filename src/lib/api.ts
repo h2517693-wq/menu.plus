@@ -2,6 +2,7 @@ import type {
   AccentTheme,
   AdminOverviewResponse,
   BillingCycle,
+  CloudPrintJob,
   CustomerOrder,
   FulfillmentType,
   MenuCategory,
@@ -10,12 +11,16 @@ import type {
   OrderStatus,
   PaymentRecord,
   PlanId,
+  PrinterConfig,
+  PrinterPaperWidth,
   PublicPlatformConfig,
   PublicUser,
   ReservationStatus,
   Restaurant,
   RestaurantNotification,
+  RestaurantSupervisor,
   RestaurantTable,
+  RestaurantWaiter,
   TableReservation,
   TableStatus,
   TableType,
@@ -105,13 +110,72 @@ export function fetchPublicOrderStatus(
 export function lookupPublicOrder(
   slug: string,
   orderNumber: string,
-  phone: string
+  phone = ''
 ): Promise<{ order: CustomerOrder }> {
-  const qs = new URLSearchParams({
+  const params = new URLSearchParams({
     orderNumber: orderNumber.trim(),
-    phone: phone.trim(),
-  }).toString();
-  return apiRequest(`/api/public/menu/${encodeURIComponent(slug)}/orders-lookup?${qs}`);
+  });
+  if (phone.trim()) {
+    params.set('phone', phone.trim());
+  }
+  return apiRequest(`/api/public/menu/${encodeURIComponent(slug)}/orders-lookup?${params.toString()}`);
+}
+
+export interface DriverPortalRestaurantMeta {
+  id: string;
+  slug: string;
+  name: string;
+  nameEn: string;
+  phone: string;
+  address: string;
+  locationLat: number | null;
+  locationLng: number | null;
+  googleMapsUrl: string;
+  defaultDriverName?: string;
+  defaultDriverPhone?: string;
+}
+
+export function fetchDriverPortalOrders(slug: string): Promise<{
+  restaurant: DriverPortalRestaurantMeta;
+  orders: CustomerOrder[];
+}> {
+  return apiRequest(`/api/public/driver/${encodeURIComponent(slug)}/orders`);
+}
+
+export function pushDriverGpsLocation(
+  slug: string,
+  payload: {
+    orderId?: string;
+    driverName?: string;
+    driverPhone?: string;
+    lat: number;
+    lng: number;
+  }
+): Promise<{ ok: boolean; updatedCount: number; lat: number; lng: number; updatedAt: string }> {
+  return apiRequest(`/api/public/driver/${encodeURIComponent(slug)}/location`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateDriverOrderStatus(
+  slug: string,
+  orderId: string,
+  payload: {
+    status: 'out_for_delivery' | 'completed';
+    driverName?: string;
+    driverPhone?: string;
+    lat?: number;
+    lng?: number;
+  }
+): Promise<{ order: CustomerOrder }> {
+  return apiRequest(
+    `/api/public/driver/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderId)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export function remindPublicOrder(
@@ -136,6 +200,8 @@ export function submitTableReservation(
     customerPhone: string;
     date: string;
     time: string;
+    endTime?: string;
+    durationMinutes?: number;
     notes?: string;
   }
 ): Promise<{ reservation: TableReservation }> {
@@ -194,6 +260,7 @@ export function fetchMyWorkspace(
   user: PublicUser;
   restaurants: Restaurant[];
   activeRestaurant: Restaurant | null;
+  isOwner?: boolean;
   categories: MenuCategory[];
   items: MenuItem[];
   payments: PaymentRecord[];
@@ -201,6 +268,8 @@ export function fetchMyWorkspace(
   orders: CustomerOrder[];
   reservations: TableReservation[];
   notifications: RestaurantNotification[];
+  supervisors?: RestaurantSupervisor[];
+  waiters?: RestaurantWaiter[];
   trialDaysRemaining?: number;
   isSubscriptionExpired?: boolean;
 }> {
@@ -259,7 +328,8 @@ export function updateRestaurant(
     allowPickup: boolean;
     allowDineIn: boolean;
     orderAcceptanceMode: OrderAcceptanceMode;
-    printerConfig: import('../types').PrinterConfig;
+    printerConfig: PrinterConfig;
+    printers: PrinterConfig[];
     socialLinks: {
       telegram?: string;
       facebook?: string;
@@ -411,11 +481,109 @@ export function deleteTable(token: string, id: string): Promise<{ deleted: boole
   return apiRequest(`/api/tables/${encodeURIComponent(id)}`, { method: 'DELETE' }, token);
 }
 
+export function releaseTableEarly(token: string, id: string): Promise<{ table: RestaurantTable }> {
+  return apiRequest(`/api/tables/${encodeURIComponent(id)}/release`, { method: 'POST' }, token);
+}
+
+export function testNetworkPrinter(
+  token: string,
+  payload: { ipAddress: string; port: number }
+): Promise<{ ok: boolean; ip: string; port: number; latencyMs: number }> {
+  return apiRequest(
+    '/api/printers/tcp-test',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function printNetworkEscPos(
+  token: string,
+  payload: { ipAddress: string; port: number; escposBase64: string }
+): Promise<{ ok: boolean; ip: string; port: number; bytes?: number }> {
+  return apiRequest(
+    '/api/printers/tcp-print',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function generatePrinterPairingToken(
+  token: string,
+  restaurantId: string,
+  rotate = false
+): Promise<{ pairingToken: string }> {
+  return apiRequest(
+    '/api/printers/pairing-token',
+    {
+      method: 'POST',
+      body: JSON.stringify({ restaurantId, rotate }),
+    },
+    token
+  );
+}
+
+export function queueCloudPrintJob(
+  token: string,
+  payload: {
+    restaurantId: string;
+    printerId?: string;
+    printerName?: string;
+    ipAddress?: string;
+    port?: number;
+    paperWidth?: PrinterPaperWidth;
+    copies?: number;
+    orderId?: string;
+    orderNumber?: string;
+    receiptText?: string;
+    escposBase64?: string;
+  }
+): Promise<{ job: CloudPrintJob }> {
+  return apiRequest(
+    '/api/printers/queue',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function pollPrinterBridge(pairingToken: string): Promise<{
+  restaurant: Pick<Restaurant, 'id' | 'name' | 'nameEn' | 'currency'>;
+  printers: PrinterConfig[];
+  jobs: CloudPrintJob[];
+  recentJobs: CloudPrintJob[];
+  serverTime: string;
+}> {
+  return apiRequest(`/api/printers/bridge/poll?token=${encodeURIComponent(pairingToken)}`);
+}
+
+export function ackPrinterBridgeJob(
+  pairingToken: string,
+  jobId: string
+): Promise<{ ok: boolean; jobId: string }> {
+  return apiRequest('/api/printers/bridge/ack', {
+    method: 'POST',
+    body: JSON.stringify({ token: pairingToken, jobId }),
+  });
+}
+
 export function updateOrderStatus(
   token: string,
   id: string,
   status: OrderStatus,
-  extras?: { driverName?: string; driverPhone?: string; estimatedMinutes?: number }
+  extras?: {
+    driverName?: string;
+    driverPhone?: string;
+    estimatedMinutes?: number;
+    cancellationCode?: string;
+  }
 ): Promise<{ order: CustomerOrder }> {
   return apiRequest(
     `/api/orders/${encodeURIComponent(id)}`,
@@ -435,6 +603,7 @@ export function updateOrderTracking(
     driverName?: string;
     driverPhone?: string;
     estimatedMinutes?: number;
+    cancellationCode?: string;
   }
 ): Promise<{ order: CustomerOrder }> {
   return apiRequest(
@@ -450,16 +619,67 @@ export function updateOrderTracking(
 export function updateReservationStatus(
   token: string,
   id: string,
-  status: ReservationStatus
+  status: ReservationStatus,
+  cancelReason?: string
 ): Promise<{ reservation: TableReservation }> {
   return apiRequest(
     `/api/reservations/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...(cancelReason ? { cancelReason } : {}) }),
     },
     token
   );
+}
+
+export function inviteSupervisor(
+  token: string,
+  payload: { restaurantId: string; name: string; email: string }
+): Promise<{ supervisor: RestaurantSupervisor }> {
+  return apiRequest(
+    '/api/supervisors',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function removeSupervisor(token: string, id: string): Promise<{ deleted: boolean }> {
+  return apiRequest(`/api/supervisors/${encodeURIComponent(id)}`, { method: 'DELETE' }, token);
+}
+
+export function acceptSupervisorInvite(
+  token: string,
+  inviteCode?: string
+): Promise<{ supervisor: RestaurantSupervisor }> {
+  return apiRequest(
+    '/api/supervisors/accept-invite',
+    {
+      method: 'POST',
+      body: JSON.stringify({ inviteCode: inviteCode || '' }),
+    },
+    token
+  );
+}
+
+export function createWaiter(
+  token: string,
+  payload: { restaurantId: string; name: string; phone: string }
+): Promise<{ waiter: RestaurantWaiter }> {
+  return apiRequest(
+    '/api/waiters',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function deleteWaiter(token: string, id: string): Promise<{ deleted: boolean }> {
+  return apiRequest(`/api/waiters/${encodeURIComponent(id)}`, { method: 'DELETE' }, token);
 }
 
 export function markNotificationsRead(token: string, restaurantId: string): Promise<{ ok: boolean }> {
@@ -519,20 +739,6 @@ export function capturePayPalOrder(
   );
 }
 
-export function activatePreviewPlan(
-  token: string,
-  payload: { restaurantId: string; planId: PlanId; billingCycle: BillingCycle }
-): Promise<{ restaurant: Restaurant; payment: PaymentRecord }> {
-  return apiRequest(
-    '/api/subscriptions/activate-preview',
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    },
-    token
-  );
-}
-
 export function adminClaim(passcode: string): Promise<{ token: string }> {
   return apiRequest('/api/admin/claim', {
     method: 'POST',
@@ -561,8 +767,16 @@ export function updateAdminSettings(
     whatsappChannelUrl?: string;
     instagramUrl?: string;
     paypalMode?: 'sandbox' | 'live';
+    paypalDetached?: boolean;
+    mapsDetached?: boolean;
+    orderCancellationCode?: string;
   }
-): Promise<{ updatedAt: string }> {
+): Promise<{
+  updatedAt: string;
+  orderCancellationCode?: string;
+  paypalDetached?: boolean;
+  mapsDetached?: boolean;
+}> {
   return apiRequest(
     '/api/admin/settings',
     {
@@ -657,6 +871,41 @@ export async function searchAddressText(
     lat: data.lat,
     lng: data.lng,
     address: data.address || query,
+  };
+}
+
+export async function ipLocateFallback(lang: 'ar' | 'en'): Promise<{
+  lat: number;
+  lng: number;
+  address: string;
+  approximate: boolean;
+}> {
+  try {
+    const res = await fetch(`/api/public/maps/ip-locate?lang=${encodeURIComponent(lang)}`);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        lat?: number;
+        lng?: number;
+        address?: string;
+        approximate?: boolean;
+      };
+      if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+        return {
+          lat: data.lat,
+          lng: data.lng,
+          address: data.address || (lang === 'en' ? 'Dubai, UAE' : 'دبي، الإمارات العربية المتحدة'),
+          approximate: Boolean(data.approximate ?? true),
+        };
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return {
+    lat: 25.2048,
+    lng: 55.2708,
+    address: lang === 'en' ? 'Dubai, UAE' : 'دبي، الإمارات العربية المتحدة',
+    approximate: true,
   };
 }
 

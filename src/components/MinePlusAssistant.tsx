@@ -125,34 +125,34 @@ export function MinePlusAssistant({
     if (surface === 'landing') {
       return isAr
         ? [
+            'كيفك؟ شو فيك تساعدني؟',
             'كيف أسجّل مطعمي مجاناً؟',
-            'كيف تصلني طلبات الزبائن؟',
             'ما هي أسعار الباقات والمزايا؟',
             'هل يدعم باركود QR والطاولات؟',
           ]
         : [
+            'Hi! How can you help me?',
             'How do I register my restaurant?',
-            'How do customer orders arrive?',
             'What are the plans & pricing?',
             'Tell me about QR codes & tables',
           ];
     }
     return isAr
       ? [
+          'كيفك؟ شو فيك تساعدني؟',
           'كيف أضيف صنف وسعرات وصور متعددة؟',
-          'كيف أغيّر ألوان المنيو والغلاف؟',
+          'كيف أربط الطابعة الحرارية عبر IP؟',
+          'كيف يعمل حجز الطاولات من ساعة لساعة؟',
           'كيف تصل الطلبات للوحة التحكم؟',
-          'كيف أربط الطابعة الحرارية؟',
-          'كيف أحدد موقع المطعم ورقم المندوب؟',
-          'تفاصيل الباقات وإزالة عبارة المنصة',
+          'تفاصيل الباقات والمشرفين',
         ]
       : [
+          'Hi! How are you doing?',
           'How to add dishes & calories?',
-          'Customize menu colors & cover',
+          'Connect thermal printer via IP',
+          'How do timed table bookings work?',
           'How do dashboard orders work?',
-          'Connect 80mm thermal printer',
-          'Set restaurant map & courier',
-          'Subscription plans & billing',
+          'Subscription plans & team',
         ];
   }, [isAr, surface]);
 
@@ -226,21 +226,22 @@ export function MinePlusAssistant({
 
   return (
     <div className="no-print">
-      {/* Floating Prominent Launcher */}
+      {/* Floating Ultra-Compact Circular Launcher */}
       {!open && (
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#12100E] text-[#F5EFE6] shadow-2xl border-2 border-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] transition-all text-xs font-extrabold whitespace-nowrap group"
+          title={isAr ? 'مساعد Menu Plus الذكي' : 'Menu Plus Smart Assistant'}
+          aria-label={isAr ? 'فتح المساعد الذكي' : 'Open Smart Assistant'}
+          className="fixed bottom-4 right-4 z-40 w-9 h-9 rounded-full bg-[#12100E]/95 text-[#D4AF6A] shadow-lg border border-[#D4AF6A]/75 hover:bg-[#D4AF6A] hover:text-[#090807] transition-all flex items-center justify-center"
         >
-          <Sparkles className="w-4 h-4 text-[#D4AF6A] group-hover:text-[#090807] shrink-0" />
-          <span>{isAr ? 'المساعد الذكي · Menu Plus' : 'Menu Plus AI Guide'}</span>
+          <Sparkles className="w-4 h-4" />
         </button>
       )}
 
       {/* Assistant Drawer/Card */}
       {open && (
-        <div className="fixed bottom-5 right-5 z-50 w-[370px] max-w-[calc(100vw-2rem)] bg-[#12100E] border border-[#D4AF6A]/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
+        <div className="fixed bottom-4 right-4 z-50 w-[360px] max-w-[calc(100vw-2rem)] bg-[#12100E] border border-[#D4AF6A]/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
           <div className="bg-[#191612] text-[#F5EFE6] border-b border-[#2D261E] px-4 py-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/45 flex items-center justify-center shrink-0">

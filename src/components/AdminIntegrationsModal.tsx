@@ -68,6 +68,10 @@ export function AdminIntegrationsModal({
   const [whatsappChannelUrl, setWhatsappChannelUrl] = useState(config.whatsappChannelUrl);
   const [instagramUrl, setInstagramUrl] = useState(config.instagramUrl);
   const [paypalMode, setPaypalMode] = useState<'sandbox' | 'live'>(config.paypalMode);
+  const [paypalDetached, setPaypalDetached] = useState<boolean>(Boolean(config.paypalDetached));
+  const [mapsDetached, setMapsDetached] = useState<boolean>(Boolean(config.mapsDetached));
+  const [orderCancellationCode, setOrderCancellationCode] = useState<string>('0000');
+  const [paypalRefFilter, setPaypalRefFilter] = useState<string>('');
   const [paypalLiveStatus, setPaypalLiveStatus] = useState<string>('');
 
   const [saving, setSaving] = useState(false);
@@ -81,6 +85,8 @@ export function AdminIntegrationsModal({
     setWhatsappChannelUrl(config.whatsappChannelUrl);
     setInstagramUrl(config.instagramUrl);
     setPaypalMode(config.paypalMode);
+    setPaypalDetached(Boolean(config.paypalDetached));
+    setMapsDetached(Boolean(config.mapsDetached));
     setSaveError('');
     setSaveMessage('');
   }, [open, config]);
@@ -105,6 +111,11 @@ export function AdminIntegrationsModal({
         }
         prevCountsRef.current = nextCounts;
         setOverview(data);
+        if (data.settings) {
+          setOrderCancellationCode(data.settings.orderCancellationCode || '0000');
+          setPaypalDetached(Boolean(data.settings.paypalDetached));
+          setMapsDetached(Boolean(data.settings.mapsDetached));
+        }
       } catch (err) {
         setOverviewError(err instanceof Error ? err.message : 'Failed to load admin overview.');
       }
@@ -127,6 +138,15 @@ export function AdminIntegrationsModal({
   const filteredSubscribers = useMemo(() => {
     if (!overview) return [];
     const q = searchQuery.trim().toLowerCase();
+    const refQ = paypalRefFilter.trim().toLowerCase();
+    const matchingRestaurantIdsByRef = refQ
+      ? new Set(
+          overview.payments
+            .filter((p) => p.paypalOrderId.toLowerCase().includes(refQ))
+            .map((p) => p.restaurantId)
+        )
+      : null;
+
     return overview.subscribers.filter((s) => {
       if (subFilter === 'active' && s.effectiveStatus !== 'active') return false;
       if (subFilter === 'trial' && s.effectiveStatus !== 'trial') return false;
@@ -134,6 +154,9 @@ export function AdminIntegrationsModal({
         subFilter === 'expiring_or_expired' &&
         !(s.effectiveStatus === 'expired' || s.daysRemaining <= 3)
       ) {
+        return false;
+      }
+      if (matchingRestaurantIdsByRef && !matchingRestaurantIdsByRef.has(s.restaurantId)) {
         return false;
       }
       if (!q) return true;
@@ -145,7 +168,24 @@ export function AdminIntegrationsModal({
         s.whatsappNumber.toLowerCase().includes(q)
       );
     });
-  }, [overview, subFilter, searchQuery]);
+  }, [overview, subFilter, searchQuery, paypalRefFilter]);
+
+  const filteredPayments = useMemo(() => {
+    if (!overview) return [];
+    const refQ = paypalRefFilter.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    return overview.payments.filter((p) => {
+      if (refQ && !p.paypalOrderId.toLowerCase().includes(refQ)) return false;
+      if (
+        q &&
+        !p.restaurantName.toLowerCase().includes(q) &&
+        !p.paypalOrderId.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [overview, paypalRefFilter, searchQuery]);
 
   if (!open) return null;
 
@@ -179,9 +219,13 @@ export function AdminIntegrationsModal({
         whatsappChannelUrl,
         instagramUrl,
         paypalMode,
+        paypalDetached,
+        mapsDetached,
+        orderCancellationCode: orderCancellationCode.trim() || '0000',
       });
       await onConfigUpdated();
-      setSaveMessage(isAr ? 'تم حفظ إعدادات المنصة بنجاح.' : 'Platform settings saved.');
+      await loadOverview(adminToken, false);
+      setSaveMessage(isAr ? 'تم حفظ إعدادات المنصة وكود الإلغاء بنجاح.' : 'Platform settings saved.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
     } finally {
@@ -230,9 +274,22 @@ export function AdminIntegrationsModal({
       labelEn: 'Firebase Auth (Server Secrets)',
     },
     {
-      done: config.paypalSecretConfigured,
-      labelAr: 'بوابة PayPal API (Client ID & Secret محفوظة بأمان على الخادم)',
-      labelEn: 'PayPal REST API (Secured server-side)',
+      done: config.paypalSecretConfigured && !paypalDetached,
+      labelAr: paypalDetached
+        ? 'بوابة PayPal API (مفصولة مؤقتاً — جاهزة للربط على Render)'
+        : 'بوابة PayPal API (Client ID & Secret محفوظة بأمان على الخادم)',
+      labelEn: paypalDetached
+        ? 'PayPal REST API (Detached for Render setup)'
+        : 'PayPal REST API (Secured server-side)',
+    },
+    {
+      done: Boolean(config.googleMapsApiKey) && !mapsDetached,
+      labelAr: mapsDetached
+        ? 'خرائط التوصيل Google Maps (مفصولة — تعمل عبر خرائط OpenStreetMap + GPS مجاناً)'
+        : 'خرائط التوصيل Google Maps API (مربوطة)',
+      labelEn: mapsDetached
+        ? 'Google Maps API (Detached — Interactive OSM + GPS active)'
+        : 'Google Maps API (Connected)',
     },
     {
       done: Boolean(whatsappChannelUrl.trim() && instagramUrl.trim()),
@@ -510,15 +567,28 @@ export function AdminIntegrationsModal({
                     ))}
                   </div>
 
-                  <div className="relative w-full sm:w-64">
-                    <Search className="w-4 h-4 text-[#A89D8D] absolute top-2.5 right-3" />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={isAr ? 'ابحث باسم المطعم أو الهاتف...' : 'Search client or phone...'}
-                      className="w-full bg-[#090807] border border-[#2D261E] rounded-xl pr-9 pl-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                    />
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <div className="relative flex-1 sm:w-52">
+                      <Search className="w-4 h-4 text-[#A89D8D] absolute top-2.5 right-3" />
+                      <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={isAr ? 'ابحث باسم المطعم أو الهاتف...' : 'Search client or phone...'}
+                        className="w-full bg-[#090807] border border-[#2D261E] rounded-xl pr-9 pl-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
+                    <div className="relative flex-1 sm:w-52">
+                      <KeyRound className="w-3.5 h-3.5 text-[#D4AF6A] absolute top-2.5 right-3" />
+                      <input
+                        type="search"
+                        dir="ltr"
+                        value={paypalRefFilter}
+                        onChange={(e) => setPaypalRefFilter(e.target.value)}
+                        placeholder={isAr ? 'بحث برقم مرجع PayPal...' : 'PayPal Ref ID...'}
+                        className="w-full bg-[#090807] border border-[#2D261E] rounded-xl pr-9 pl-3 py-2 text-xs text-[#F5EFE6] font-mono-tabular focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -660,16 +730,23 @@ export function AdminIntegrationsModal({
                 {/* Recent Payments Ledger */}
                 {overview.payments.length > 0 && (
                   <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] space-y-2.5">
-                    <div className="text-xs font-bold text-[#D4AF6A]">
-                      {isAr ? 'أحدث عمليات دفع الاشتراكات' : 'Latest Subscription Payments'}
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#D4AF6A]">
+                      <span>
+                        {isAr ? 'أحدث عمليات دفع الاشتراكات ومرجع PayPal' : 'Latest PayPal Subscription Payments'}
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-[#A89D8D]">
+                        {filteredPayments.length} / {overview.payments.length}
+                      </span>
                     </div>
                     <div className="max-h-36 overflow-y-auto divide-y divide-[#29231B] text-[11px] font-mono-tabular">
-                      {overview.payments.slice(0, 12).map((p) => (
+                      {filteredPayments.slice(0, 20).map((p) => (
                         <div key={p.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[#E6DCCB]">
                             {p.restaurantName} · {p.planId.toUpperCase()} ({p.billingCycle})
                           </span>
-                          <span className="text-[#A89D8D]">{p.paypalOrderId}</span>
+                          <span className="text-[#D4AF6A] select-all" dir="ltr">
+                            {p.paypalOrderId}
+                          </span>
                           <span className="font-bold text-emerald-400">
                             ${p.amount.toFixed(2)} ({p.provider})
                           </span>
@@ -705,7 +782,7 @@ export function AdminIntegrationsModal({
                       </div>
                     ))}
                   </div>
-                  <div className="pt-2 flex items-center gap-3">
+                  <div className="pt-2 flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       onClick={handleVerifyPayPal}
@@ -713,9 +790,120 @@ export function AdminIntegrationsModal({
                     >
                       {isAr ? 'اختبار اتصال PayPal الفوري' : 'Test PayPal Connection'}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaypalDetached((prev) => !prev)}
+                      className={`px-3.5 py-1.5 rounded-lg border text-xs font-bold transition-colors ${
+                        paypalDetached
+                          ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                          : 'bg-rose-950/60 border-rose-600/50 text-rose-300'
+                      }`}
+                    >
+                      {paypalDetached
+                        ? isAr
+                          ? 'إعادة ربط بوابة PayPal'
+                          : 'Re-attach PayPal Gateway'
+                        : isAr
+                        ? 'فصل مفاتيح PayPal الآن (وضع التطوير)'
+                        : 'Detach PayPal Keys (Dev Mode)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMapsDetached((prev) => !prev)}
+                      className={`px-3.5 py-1.5 rounded-lg border text-xs font-bold transition-colors ${
+                        mapsDetached
+                          ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                          : 'bg-amber-950/60 border-amber-600/50 text-amber-300'
+                      }`}
+                    >
+                      {mapsDetached
+                        ? isAr
+                          ? 'إعادة ربط مفتاح Google Maps'
+                          : 'Re-attach Google Maps Key'
+                        : isAr
+                        ? 'فصل مفتاح Google Maps (تشغيل الخريطة الحرة لـ Render)'
+                        : 'Detach Google Maps Key (Render Mode)'}
+                    </button>
                     {paypalLiveStatus && (
                       <span className="text-xs text-emerald-400 font-semibold">{paypalLiveStatus}</span>
                     )}
+                  </div>
+                  {(paypalDetached || mapsDetached) && (
+                    <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-600/40 text-[11px] text-amber-200 space-y-1">
+                      {paypalDetached && (
+                        <div>
+                          {isAr
+                            ? '• مفاتيح PayPal مفصولة حالياً (لا يتم قبول دفعات أو تفعيل باقات مجانية حتى تضغط «حفظ التغييرات» بعد إعادة الربط أو إضافة المفاتيح على Render).'
+                            : '• PayPal is currently detached. Save changes to persist.'}
+                        </div>
+                      )}
+                      {mapsDetached && (
+                        <div>
+                          {isAr
+                            ? '• مفتاح Google Maps مفصول حالياً: خريطة التوصيل التفاعلية وزر «تحديد موقعي الحالي» يعملان مجاناً عبر Leaflet + GPS.'
+                            : '• Google Maps key detached: interactive Leaflet + GPS delivery picker stays active.'}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="p-3.5 rounded-xl bg-[#12100E] border border-[#2D261E] space-y-2">
+                    <div className="text-xs font-bold text-[#D4AF6A]">
+                      {isAr
+                        ? 'متغيرات البيئة المطلوب إضافتها في لوحة Render عند النشر مع نطاقك الخاص'
+                        : 'Render Environment Variables Checklist'}
+                    </div>
+                    <p className="text-[11px] text-[#A89D8D]">
+                      {isAr
+                        ? 'انسخ أسماء المتغيرات التالية وضع قيمك السرية مباشرة داخل Environment Variables في Render:'
+                        : 'Set these exact keys inside your Render Web Service Environment panel:'}
+                    </p>
+                    <div
+                      dir="ltr"
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono-tabular text-[#E6DCCB]"
+                    >
+                      {[
+                        'PAYPAL_CLIENT_ID',
+                        'PAYPAL_CLIENT_SECRET',
+                        'PAYPAL_MODE=live',
+                        'VITE_GOOGLE_MAPS_API_KEY',
+                        'GOOGLE_MAPS_API_KEY',
+                        'GEMINI_API_KEY',
+                        'SESSION_SECRET',
+                        'ADMIN_PASSCODE',
+                      ].map((keyName) => (
+                        <code
+                          key={keyName}
+                          className="px-2.5 py-1 rounded bg-[#090807] border border-[#29231B]"
+                        >
+                          {keyName}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+
+                {/* Order Cancellation PIN Code Section */}
+                <section className="p-5 rounded-xl bg-[#090807] border border-[#29231B] space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
+                    <KeyRound className="w-4 h-4" />
+                    <span>{isAr ? 'كود إلغاء الطلبات في لوحة المطاعم' : 'Global Order Cancellation Code'}</span>
+                  </div>
+                  <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                    {isAr
+                      ? 'عند محاولة أي مطعم أو مشرف إلغاء طلب عميل، سيُطلب إدخال هذا الرمز السري لمنع الإلغاء العشوائي (الافتراضي 0000).'
+                      : 'Required whenever a restaurant staff member attempts to cancel a customer order (default: 0000).'}
+                  </p>
+                  <div className="max-w-xs">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      maxLength={12}
+                      value={orderCancellationCode}
+                      onChange={(e) => setOrderCancellationCode(e.target.value)}
+                      placeholder="0000"
+                      className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-sm font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A]"
+                    />
                   </div>
                 </section>
 

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchMyWorkspace, fetchPublicConfig } from './lib/api';
+import {
+  acceptSupervisorInvite,
+  fetchMyWorkspace,
+  fetchPublicConfig,
+} from './lib/api';
 import type {
   BillingCycle,
   CustomerOrder,
@@ -12,13 +16,17 @@ import type {
   PublicUser,
   Restaurant,
   RestaurantNotification,
+  RestaurantSupervisor,
   RestaurantTable,
+  RestaurantWaiter,
   TableReservation,
 } from './types';
 import { LandingPage } from './components/LandingPage';
 import { AuthModal } from './components/AuthModal';
 import { RestaurantDashboard } from './components/RestaurantDashboard';
 import { PublicMenuView } from './components/PublicMenuView';
+import { DriverPortalView } from './components/DriverPortalView';
+import { PrinterBridgeView } from './components/PrinterBridgeView';
 import { AdminIntegrationsModal } from './components/AdminIntegrationsModal';
 import { LegalPoliciesModal } from './components/LegalPoliciesModal';
 
@@ -28,6 +36,7 @@ const DEFAULT_CONFIG: PublicPlatformConfig = {
   paypalClientId: '',
   paypalMode: 'sandbox',
   paypalSecretConfigured: false,
+  paypalDetached: false,
   googleClientId: '',
   firebaseConfigured: false,
   firebaseConfigPreview: null,
@@ -52,19 +61,31 @@ export default function App() {
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [reservations, setReservations] = useState<TableReservation[]>([]);
   const [notifications, setNotifications] = useState<RestaurantNotification[]>([]);
+  const [supervisors, setSupervisors] = useState<RestaurantSupervisor[]>([]);
+  const [waiters, setWaiters] = useState<RestaurantWaiter[]>([]);
+  const [isOwner, setIsOwner] = useState<boolean>(true);
   const [trialDaysRemaining, setTrialDaysRemaining] = useState<number>(7);
   const [isSubscriptionExpired, setIsSubscriptionExpired] = useState<boolean>(false);
 
   // View routing state
-  const [view, setView] = useState<'landing' | 'dashboard' | 'public_menu'>('landing');
+  const [view, setView] = useState<
+    'landing' | 'dashboard' | 'public_menu' | 'driver_portal' | 'printer_bridge'
+  >('landing');
   const [publicMenuSlug, setPublicMenuSlug] = useState<string>('al-diwan-royal');
+  const [driverSlug, setDriverSlug] = useState<string>('');
+  const [printerBridgeToken, setPrinterBridgeToken] = useState<string>('');
   const [tableParam, setTableParam] = useState<string>('');
+
+  // Supervisor Invite URL params
+  const [inviteCode, setInviteCode] = useState<string>('');
+  const [inviteEmail, setInviteEmail] = useState<string>('');
 
   // Modals
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
   const [integrationsOpen, setIntegrationsOpen] = useState(false);
   const [legalOpen, setLegalOpen] = useState(false);
+  const [legalTab, setLegalTab] = useState<'terms' | 'privacy' | 'payment'>('terms');
   const [pendingPlan, setPendingPlan] = useState<{ planId: PlanId; cycle: BillingCycle } | null>(null);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
@@ -81,15 +102,31 @@ export default function App() {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
 
-  // Parse initial ?menu=<slug>&table=XX or ?admin=1 URL
+  // Parse initial ?menu=<slug>&table=XX, ?driver=<slug>, ?invite=<code>&email=<email>, or ?admin=1 URL
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const menuSlug = params.get('menu');
+    const drvSlug = params.get('driver');
     const table = params.get('table') || '';
-    if (menuSlug) {
+    const inv = params.get('invite') || '';
+    const invMail = params.get('email') || '';
+    const pBridge = params.get('printer_bridge') || '';
+
+    if (pBridge) {
+      setPrinterBridgeToken(pBridge);
+      setView('printer_bridge');
+    } else if (drvSlug) {
+      setDriverSlug(drvSlug);
+      setView('driver_portal');
+    } else if (menuSlug) {
       setPublicMenuSlug(menuSlug);
       setTableParam(table);
       setView('public_menu');
+    } else if (inv) {
+      setInviteCode(inv);
+      if (invMail) setInviteEmail(invMail);
+      setAuthMode('register');
+      setAuthModalOpen(true);
     } else if (params.get('admin') === '1') {
       setIntegrationsOpen(true);
     }
@@ -123,6 +160,9 @@ export default function App() {
     setOrders(data.orders || []);
     setReservations(data.reservations || []);
     setNotifications(data.notifications || []);
+    setSupervisors(data.supervisors || []);
+    setWaiters(data.waiters || []);
+    setIsOwner(data.isOwner !== false);
     setTrialDaysRemaining(data.trialDaysRemaining ?? 7);
     setIsSubscriptionExpired(Boolean(data.isSubscriptionExpired));
   }, []);
@@ -130,6 +170,18 @@ export default function App() {
   const handleAuthSuccess = async (newToken: string, authedUser: PublicUser) => {
     setToken(newToken);
     setUser(authedUser);
+    if (inviteCode) {
+      try {
+        await acceptSupervisorInvite(newToken, inviteCode);
+      } catch {
+        // Auto-activation by email also handles valid invites
+      }
+      setInviteCode('');
+      setInviteEmail('');
+      if (window.location.search.includes('invite=')) {
+        window.history.replaceState({}, '', '/');
+      }
+    }
     await loadWorkspace(newToken);
     setAuthModalOpen(false);
     setView('dashboard');
@@ -148,6 +200,9 @@ export default function App() {
     setOrders([]);
     setReservations([]);
     setNotifications([]);
+    setSupervisors([]);
+    setWaiters([]);
+    setIsOwner(true);
     setTrialDaysRemaining(7);
     setIsSubscriptionExpired(false);
     setPendingPlan(null);
@@ -168,6 +223,11 @@ export default function App() {
     setAuthMode(mode);
     setPendingPlan(preselect || null);
     setAuthModalOpen(true);
+  };
+
+  const handleOpenLegal = (tab: 'terms' | 'privacy' | 'payment' = 'terms') => {
+    setLegalTab(tab);
+    setLegalOpen(true);
   };
 
   return (
@@ -192,7 +252,31 @@ export default function App() {
         </div>
       )}
 
-      {view === 'public_menu' ? (
+      {view === 'printer_bridge' && printerBridgeToken ? (
+        <PrinterBridgeView
+          pairingToken={printerBridgeToken}
+          lang={lang}
+          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          onBackHome={() => {
+            if (window.location.search.includes('printer_bridge=')) {
+              window.history.replaceState({}, '', '/');
+            }
+            setView(user && restaurant ? 'dashboard' : 'landing');
+          }}
+        />
+      ) : view === 'driver_portal' && driverSlug ? (
+        <DriverPortalView
+          slug={driverSlug}
+          lang={lang}
+          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          onBackHome={() => {
+            if (window.location.search.includes('driver=')) {
+              window.history.replaceState({}, '', '/');
+            }
+            setView(user && restaurant ? 'dashboard' : 'landing');
+          }}
+        />
+      ) : view === 'public_menu' ? (
         <PublicMenuView
           slug={publicMenuSlug}
           tableParam={tableParam}
@@ -221,6 +305,9 @@ export default function App() {
           orders={orders}
           reservations={reservations}
           notifications={notifications}
+          supervisors={supervisors}
+          waiters={waiters}
+          isOwner={isOwner}
           trialDaysRemaining={trialDaysRemaining}
           isSubscriptionExpired={isSubscriptionExpired}
           config={config}
@@ -231,7 +318,7 @@ export default function App() {
           onOpenPublicMenu={openPublicMenu}
           initialPlanSelection={pendingPlan}
           onClearInitialPlan={() => setPendingPlan(null)}
-          onOpenLegal={() => setLegalOpen(true)}
+          onOpenLegal={handleOpenLegal}
         />
       ) : (
         <LandingPage
@@ -242,7 +329,7 @@ export default function App() {
           onOpenAuth={openAuth}
           onOpenDashboard={() => setView('dashboard')}
           onOpenPublicMenu={openPublicMenu}
-          onOpenLegal={() => setLegalOpen(true)}
+          onOpenLegal={handleOpenLegal}
           onOpenAdmin={() => setIntegrationsOpen(true)}
         />
       )}
@@ -254,6 +341,8 @@ export default function App() {
         googleClientId={config.googleClientId}
         firebaseConfigured={config.firebaseConfigured}
         firebaseConfig={config.firebaseConfigPreview}
+        inviteCode={inviteCode}
+        prefillEmail={inviteEmail}
         onClose={() => setAuthModalOpen(false)}
         onSuccess={handleAuthSuccess}
       />
@@ -269,6 +358,7 @@ export default function App() {
       <LegalPoliciesModal
         open={legalOpen}
         lang={lang}
+        initialTab={legalTab}
         onClose={() => setLegalOpen(false)}
       />
     </>

@@ -127,6 +127,23 @@ function getItemImages(item: MenuItem): string[] {
   return item.imageUrl ? [item.imageUrl] : [];
 }
 
+function addMinutesToClock(timeStr: string, minutesToAdd: number): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!m) return '21:30';
+  const total = ((Number(m[1]) * 60 + Number(m[2]) + minutesToAdd) % (24 * 60) + 24 * 60) % (24 * 60);
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function diffClockMinutes(startStr: string, endStr: string): number {
+  const s = /^(\d{1,2}):(\d{2})$/.exec(startStr.trim());
+  const e = /^(\d{1,2}):(\d{2})$/.exec(endStr.trim());
+  if (!s || !e) return 90;
+  const sM = Number(s[1]) * 60 + Number(s[2]);
+  let eM = Number(e[1]) * 60 + Number(e[2]);
+  if (eM <= sM) eM += 24 * 60;
+  return Math.max(30, Math.min(360, eM - sM));
+}
+
 function OrnateNewSeal({ size = 48 }: { size?: number }) {
   return (
     <div
@@ -310,7 +327,6 @@ export function PublicMenuView({
   const [myOrdersOpen, setMyOrdersOpen] = useState(false);
   const [trackingOrder, setTrackingOrder] = useState<CustomerOrder | null>(null);
   const [lookupOrderNumber, setLookupOrderNumber] = useState('');
-  const [lookupPhone, setLookupPhone] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState('');
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
@@ -322,6 +338,8 @@ export function PublicMenuView({
   const [resPhone, setResPhone] = useState('');
   const [resDate, setResDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [resTime, setResTime] = useState('20:00');
+  const [resEndTime, setResEndTime] = useState('21:30');
+  const [resDuration, setResDuration] = useState<number>(90);
   const [resNotes, setResNotes] = useState('');
   const [resSubmitting, setResSubmitting] = useState(false);
   const [resError, setResError] = useState('');
@@ -341,10 +359,10 @@ export function PublicMenuView({
   };
 
   useEffect(() => {
-    if (!myOrdersOpen) return;
+    if (!myOrdersOpen && sectionMode !== 'tables') return;
     const t = window.setInterval(() => setNowTickMs(Date.now()), 1000);
     return () => window.clearInterval(t);
-  }, [myOrdersOpen]);
+  }, [myOrdersOpen, sectionMode]);
 
   useEffect(() => {
     if (!myOrdersOpen || savedOrders.length === 0) return;
@@ -497,7 +515,7 @@ export function PublicMenuView({
     setLookupError('');
     setLookupLoading(true);
     try {
-      const res = await lookupPublicOrder(restaurant.slug, lookupOrderNumber, lookupPhone);
+      const res = await lookupPublicOrder(restaurant.slug, lookupOrderNumber);
       upsertSavedOrder(res.order);
       setTrackingOrder(res.order);
       setMyOrdersOpen(false);
@@ -530,17 +548,30 @@ export function PublicMenuView({
     setResError('');
     setResSubmitting(true);
     try {
+      const effectiveDuration = diffClockMinutes(resTime, resEndTime);
       const res = await submitTableReservation(restaurant.slug, {
         tableId: selectedTableId,
         customerName: resName.trim(),
         customerPhone: resPhone.trim(),
         date: resDate,
         time: resTime,
+        endTime: resEndTime,
+        durationMinutes: effectiveDuration,
         notes: resNotes.trim(),
       });
       setConfirmedReservation(res.reservation);
       setTables((prev) =>
-        prev.map((t) => (t.id === selectedTableId ? { ...t, status: 'reserved' } : t))
+        prev.map((t) =>
+          t.id === selectedTableId
+            ? {
+                ...t,
+                status: 'reserved',
+                activeReservationEndsAt: res.reservation.endsAt,
+                activeReservationTime: res.reservation.time,
+                activeReservationEndTime: res.reservation.endTime || resEndTime,
+              }
+            : t
+        )
       );
       setSelectedTableId('');
     } catch (err) {
@@ -793,6 +824,79 @@ export function PublicMenuView({
               </p>
             </div>
           ) : (
+            <div className="space-y-7">
+              {/* Auto-Animated Spotlight Strip for Newly Added & Featured Dishes */}
+              {(() => {
+                const spotlightPool = [...items]
+                  .filter((it) => getItemImages(it).length > 0 && it.available)
+                  .sort((a, b) => {
+                    const scoreA = (a.isNew ? 4 : 0) + (a.featured ? 2 : 0);
+                    const scoreB = (b.isNew ? 4 : 0) + (b.featured ? 2 : 0);
+                    if (scoreB !== scoreA) return scoreB - scoreA;
+                    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+                  })
+                  .slice(0, 8);
+                if (spotlightPool.length < 2) return null;
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-xs font-extrabold tracking-wide ${theme.text}`}>
+                        {isAr ? 'أحدث الأطباق والصور المتحركة' : 'Live Chef & Newly Added Dishes'}
+                      </span>
+                      <span className={`text-[11px] ${subText}`}>
+                        {isAr ? 'تتحرك الصور تلقائياً · اضغط للمعاينة' : 'Continuous motion · Tap to inspect'}
+                      </span>
+                    </div>
+                    <div
+                      dir="ltr"
+                      className={`marquee-wrapper relative overflow-hidden rounded-2xl border py-3 ${surfaceCard}`}
+                    >
+                      <div className="animate-marquee-track gap-3.5 px-2">
+                        {[...spotlightPool, ...spotlightPool].map((sp, i) => {
+                          const cover = getItemImages(sp)[0];
+                          return (
+                            <button
+                              key={`${sp.id}_sp_${i}`}
+                              type="button"
+                              dir={isAr ? 'rtl' : 'ltr'}
+                              onClick={() => {
+                                setLightboxSlide(0);
+                                setInspectedItem(sp);
+                              }}
+                              className={`w-52 shrink-0 text-start rounded-xl border overflow-hidden transition-all hover:border-[#D4AF6A] ${surfaceCard}`}
+                            >
+                              <div className="relative h-28 w-full overflow-hidden bg-black/30">
+                                <img
+                                  src={cover}
+                                  alt={isAr ? sp.name : sp.nameEn}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover animate-dish-alive"
+                                />
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                                {sp.isNew && (
+                                  <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">
+                                    NEW
+                                  </span>
+                                )}
+                                <span className={`absolute bottom-2 left-2.5 text-xs font-mono-tabular font-extrabold text-[#D4AF6A]`}>
+                                  {restaurant.currency}
+                                  {sp.discountedPrice.toFixed(2)}
+                                </span>
+                              </div>
+                              <div className="p-2.5">
+                                <div className="text-xs font-bold truncate" style={customTextStyle}>
+                                  {isAr ? sp.name : sp.nameEn}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {filteredItems.map((item) => {
                 const qty = cart[item.id] || 0;
@@ -926,6 +1030,7 @@ export function PublicMenuView({
                 );
               })}
             </div>
+            </div>
           )
         ) : (
           /* TABLE RESERVATION VIEW */
@@ -1014,12 +1119,49 @@ export function PublicMenuView({
                         </div>
 
                         <div className="p-4 flex-1 flex items-center justify-between gap-3">
-                          <p className={`text-xs leading-relaxed line-clamp-2 ${subText}`}>
-                            {tbl.notes ||
-                              (isAr
-                                ? 'جلسة مجهزة بعناية فاخرة وخدمة ضيافة مباشرة على الطاولة.'
-                                : 'Thoughtfully curated seating with direct table hospitality.')}
-                          </p>
+                          <div className="space-y-1 min-w-0">
+                            <p className={`text-xs leading-relaxed line-clamp-2 ${subText}`}>
+                              {tbl.notes ||
+                                (isAr
+                                  ? 'جلسة مجهزة بعناية فاخرة وخدمة ضيافة مباشرة على الطاولة.'
+                                  : 'Thoughtfully curated seating with direct table hospitality.')}
+                            </p>
+                            {!isAvailable && (tbl.activeReservationEndsAt || tbl.activeReservationEndTime) && (
+                              (() => {
+                                const leftMins = tbl.activeReservationEndsAt
+                                  ? Math.max(
+                                      0,
+                                      Math.ceil(
+                                        (new Date(tbl.activeReservationEndsAt).getTime() - nowTickMs) /
+                                          60000
+                                      )
+                                    )
+                                  : null;
+                                return (
+                                  <div className="text-[11px] font-bold text-amber-400 font-mono-tabular space-y-0.5">
+                                    {tbl.activeReservationTime && tbl.activeReservationEndTime && (
+                                      <div>
+                                        {isAr
+                                          ? `محجوزة من ${tbl.activeReservationTime} إلى ${tbl.activeReservationEndTime}`
+                                          : `Booked ${tbl.activeReservationTime} → ${tbl.activeReservationEndTime}`}
+                                      </div>
+                                    )}
+                                    {leftMins !== null && (
+                                      <div>
+                                        {leftMins > 0
+                                          ? isAr
+                                            ? `متبقي ${leftMins} دقيقة وتعود متاحة تلقائياً`
+                                            : `Free in ${leftMins} min`
+                                          : isAr
+                                          ? 'تعود متاحة الآن تلقائياً'
+                                          : 'Releasing now'}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()
+                            )}
+                          </div>
                           {isAvailable && (
                             <span
                               className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold shrink-0 transition-colors ${
@@ -1060,6 +1202,8 @@ export function PublicMenuView({
                     </div>
                     <div>
                       {confirmedReservation.date} · {confirmedReservation.time}
+                      {confirmedReservation.endTime ? ` ← ${confirmedReservation.endTime}` : ''} ·{' '}
+                      {confirmedReservation.durationMinutes || 90} {isAr ? 'دقيقة' : 'min'}
                     </div>
                   </div>
                   <div className="flex flex-col gap-2">
@@ -1139,32 +1283,98 @@ export function PublicMenuView({
                     />
                   </div>
 
+                  <div>
+                    <label className="block text-xs font-medium mb-1 flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'تاريخ الحجز' : 'Date'}</span>
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={resDate}
+                      onChange={(e) => setResDate(e.target.value)}
+                      className={`w-full border rounded-lg px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
+                    />
+                  </div>
+
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium mb-1 flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'التاريخ' : 'Date'}</span>
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={resDate}
-                        onChange={(e) => setResDate(e.target.value)}
-                        className={`w-full border rounded-lg px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium mb-1 flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'الوقت' : 'Time'}</span>
+                        <span>{isAr ? 'من الساعة' : 'From Time'}</span>
                       </label>
                       <input
                         type="time"
                         required
                         value={resTime}
-                        onChange={(e) => setResTime(e.target.value)}
+                        onChange={(e) => {
+                          const nextStart = e.target.value;
+                          setResTime(nextStart);
+                          setResEndTime(addMinutesToClock(nextStart, resDuration));
+                        }}
                         className={`w-full border rounded-lg px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
                       />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1 flex items-center gap-1">
+                        <Timer className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'إلى الساعة' : 'To Time'}</span>
+                      </label>
+                      <input
+                        type="time"
+                        required
+                        value={resEndTime}
+                        onChange={(e) => {
+                          const nextEnd = e.target.value;
+                          setResEndTime(nextEnd);
+                          setResDuration(diffClockMinutes(resTime, nextEnd));
+                        }}
+                        className={`w-full border rounded-lg px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {isAr ? 'اختصار مدة الجلسة' : 'Quick Duration'}
+                    </label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[60, 90, 120, 180].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => {
+                            setResDuration(mins);
+                            setResEndTime(addMinutesToClock(resTime, mins));
+                          }}
+                          className={`py-1.5 rounded-lg border text-[11px] font-bold font-mono-tabular transition-colors ${
+                            resDuration === mins
+                              ? theme.primary
+                              : `${surfaceCard} hover:border-[#D4AF6A]/60`
+                          }`}
+                        >
+                          {mins === 60
+                            ? isAr
+                              ? '1 س'
+                              : '1h'
+                            : mins === 90
+                            ? isAr
+                              ? '1.5 س'
+                              : '1.5h'
+                            : mins === 120
+                            ? isAr
+                              ? 'ساعتان'
+                              : '2h'
+                            : isAr
+                            ? '3 س'
+                            : '3h'}
+                        </button>
+                      ))}
+                    </div>
+                    <div className={`mt-1.5 text-[11px] font-mono-tabular ${theme.text}`}>
+                      {isAr
+                        ? `من ${resTime} إلى ${resEndTime} (${diffClockMinutes(resTime, resEndTime)} دقيقة — تعود الطاولة متاحة تلقائياً)`
+                        : `${resTime} → ${resEndTime} (${diffClockMinutes(resTime, resEndTime)} min auto-release)`}
                     </div>
                   </div>
 
@@ -1920,34 +2130,23 @@ export function PublicMenuView({
               </div>
             )}
 
-            {/* Manual Order Lookup Form */}
+            {/* Manual Order Lookup Form — Order Number Only */}
             <form
               onSubmit={handleLookupOrder}
               className="p-4 rounded-xl bg-[#0C0A08] border border-[#29231B] space-y-3"
             >
               <div className="text-xs font-bold text-[#D4AF6A]">
-                {isAr ? 'البحث عن طلب برقم الفاتورة والهاتف' : 'Look Up Order by Number & Phone'}
+                {isAr ? 'البحث عن طلب برقم الطلب فقط' : 'Look Up Order by Order Number Only'}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  value={lookupOrderNumber}
-                  onChange={(e) => setLookupOrderNumber(e.target.value)}
-                  placeholder="MP-1234"
-                  dir="ltr"
-                  className="bg-[#161310] border border-[#2D261E] rounded-lg px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                />
-                <input
-                  type="tel"
-                  required
-                  value={lookupPhone}
-                  onChange={(e) => setLookupPhone(e.target.value)}
-                  placeholder={isAr ? 'رقم الهاتف المسجل بالطلب' : 'Phone number on order'}
-                  dir="ltr"
-                  className="bg-[#161310] border border-[#2D261E] rounded-lg px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                />
-              </div>
+              <input
+                type="text"
+                required
+                value={lookupOrderNumber}
+                onChange={(e) => setLookupOrderNumber(e.target.value)}
+                placeholder={isAr ? 'أدخل رقم الطلب مثال: 1 أو #1' : 'Enter order # e.g. 1'}
+                dir="ltr"
+                className="w-full bg-[#161310] border border-[#2D261E] rounded-lg px-3 py-2.5 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+              />
               {lookupError && <p className="text-xs text-rose-300">{lookupError}</p>}
               <button
                 type="submit"
@@ -1982,12 +2181,13 @@ export function PublicMenuView({
         onClose={() => setCompletedOrder(null)}
       />
 
-      {/* Animated Live Delivery Tracking Modal */}
+      {/* Live Google Maps Delivery Tracking Modal */}
       {trackingOrder && (
         <DeliveryTrackingView
           open={Boolean(trackingOrder)}
           order={trackingOrder}
           restaurant={restaurant}
+          googleMapsApiKey={googleMapsApiKey}
           onOrderUpdate={(updated) => {
             setTrackingOrder(updated);
             upsertSavedOrder(updated);

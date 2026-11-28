@@ -28,7 +28,7 @@
       "billingCycle": "annual",
       "subscriptionStatus": "active",
       "subscriptionExpiresAt": "2027-11-25T14:10:42.744Z",
-      "viewsCount": 1438,
+      "viewsCount": 1440,
       "createdAt": "2026-11-25T14:10:42.744Z",
       "menuBgColor": "#090807",
       "whatsappNumber": "+966500000000",
@@ -45,6 +45,7 @@
       "address": "",
       "orderAcceptanceMode": "manual",
       "printerConfig": {
+        "id": "prt_primary",
         "registered": false,
         "printerName": "",
         "connectionType": "system",
@@ -52,8 +53,14 @@
         "autoPrintNewOrders": false,
         "autoCut": true,
         "copies": 1,
+        "isPrimary": true,
+        "categoryIds": [],
         "headerNote": "",
         "footerNote": "",
+        "ipAddress": "",
+        "port": 9100,
+        "useLocalBridge": true,
+        "bridgeUrl": "http://127.0.0.1:9191",
         "serialBaudRate": 9600
       },
       "email": "",
@@ -61,7 +68,9 @@
       "locationLng": null,
       "googleMapsUrl": "",
       "defaultDriverName": "",
-      "defaultDriverPhone": ""
+      "defaultDriverPhone": "",
+      "printers": [],
+      "nextOrderSeq": 1
     },
     {
       "id": "rest_b4c7f553",
@@ -89,6 +98,7 @@
       "allowDineIn": true,
       "orderAcceptanceMode": "manual",
       "printerConfig": {
+        "id": "prt_primary",
         "registered": false,
         "printerName": "",
         "connectionType": "system",
@@ -96,8 +106,14 @@
         "autoPrintNewOrders": false,
         "autoCut": true,
         "copies": 1,
+        "isPrimary": true,
+        "categoryIds": [],
         "headerNote": "",
         "footerNote": "",
+        "ipAddress": "",
+        "port": 9100,
+        "useLocalBridge": true,
+        "bridgeUrl": "http://127.0.0.1:9191",
         "serialBaudRate": 9600
       },
       "planId": "enterprise",
@@ -111,7 +127,9 @@
       "defaultDriverName": "",
       "defaultDriverPhone": "",
       "locationLat": null,
-      "locationLng": null
+      "locationLng": null,
+      "printers": [],
+      "nextOrderSeq": 1
     }
   ],
   "categories": [
@@ -411,11 +429,15 @@
       "createdAt": "2026-11-27T01:03:15.235Z"
     }
   ],
+  "supervisors": [],
+  "waiters": [],
   "platformSettings": {
     "whatsappChannelUrl": "https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46",
     "instagramUrl": "https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr",
     "paypalClientId": "",
     "paypalMode": "sandbox",
+    "paypalDetached": false,
+    "orderCancellationCode": "0000",
     "googleClientId": "",
     "firebaseConfig": null,
     "adminPasscodeHash": "5a4ccac6da89662cf57536562d219d426fec84d2ebde89236e63bc4c4f85c43dc8a22d543af043afe575d2359af4d65a7b3fe85aef5ad4f2be8cc2d136a46e53",

@@ -10,6 +10,8 @@ interface AuthModalProps {
   googleClientId: string;
   firebaseConfigured?: boolean;
   firebaseConfig?: PublicPlatformConfig['firebaseConfigPreview'];
+  inviteCode?: string;
+  prefillEmail?: string;
   onClose: () => void;
   onSuccess: (token: string, user: PublicUser) => void;
 }
@@ -45,6 +47,8 @@ export function AuthModal({
   googleClientId,
   firebaseConfigured = false,
   firebaseConfig = null,
+  inviteCode,
+  prefillEmail,
   onClose,
   onSuccess,
 }: AuthModalProps) {
@@ -65,7 +69,10 @@ export function AuthModal({
     setMode(initialMode);
     setError('');
     setGoogleNotice(false);
-  }, [initialMode, open]);
+    if (open && prefillEmail) {
+      setEmail(prefillEmail);
+    }
+  }, [initialMode, open, prefillEmail]);
 
   useEffect(() => {
     if (!open || hasFirebase || !googleClientId || !googleBtnRef.current) return;
@@ -223,6 +230,13 @@ export function AuthModal({
               ? 'أنشئ المنيو الرقمي والباركود لمطعمك مع تجربة مجانية 7 أيام.'
               : 'Launch your digital QR menu with a 7-day full-access free trial.'}
           </p>
+          {inviteCode && (
+            <div className="mt-3 p-3 rounded-xl bg-[#D4AF6A]/10 border border-[#D4AF6A]/40 text-xs text-[#E6DCCB] leading-relaxed">
+              {isAr
+                ? 'تمت دعوتك كمشرف إدارة منيو على المنصة. أنشئ حسابك أو سجّل الدخول بالبريد المدعو للانضمام فوراً.'
+                : 'You have been invited as a Menu Supervisor. Sign up or sign in with your invited email to join.'}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#090807] border border-[#29231B] rounded-lg mb-6">
@@ -311,22 +325,24 @@ export function AuthModal({
                   />
                 </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
-                  {isAr ? 'اسم المطعم أو المقهى' : 'Restaurant / Café Name'}
-                </label>
-                <div className="relative">
-                  <Store className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
-                  <input
-                    type="text"
-                    required
-                    value={restaurantName}
-                    onChange={(e) => setRestaurantName(e.target.value)}
-                    placeholder={isAr ? 'مطعم قصر الضيافة' : 'Royal Terrace'}
-                    className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                  />
+              {!inviteCode && (
+                <div>
+                  <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                    {isAr ? 'اسم المطعم أو المقهى' : 'Restaurant / Café Name'}
+                  </label>
+                  <div className="relative">
+                    <Store className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                    <input
+                      type="text"
+                      required={!inviteCode}
+                      value={restaurantName}
+                      onChange={(e) => setRestaurantName(e.target.value)}
+                      placeholder={isAr ? 'مطعم قصر الضيافة' : 'Royal Terrace'}
+                      className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
                   {isAr ? 'رقم الهاتف / الجوال (للتواصل وتنبيهات الحساب)' : 'Phone Number (Account & Contact)'}

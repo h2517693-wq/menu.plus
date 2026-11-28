@@ -1,9 +1,12 @@
 import type {
   CustomerOrder,
   Language,
+  MenuItem,
   PrinterConfig,
+  PrinterPaperWidth,
   Restaurant,
 } from '../types';
+import { printNetworkEscPos, queueCloudPrintJob } from './api';
 
 export interface WebUsbDeviceLike {
   vendorId: number;
@@ -47,6 +50,14 @@ interface SerialPortLike {
 interface NavigatorSerialLike {
   getPorts(): Promise<SerialPortLike[]>;
   requestPort(): Promise<SerialPortLike>;
+}
+
+export interface PrintBridgeDownloadOptions {
+  serverUrl?: string;
+  pairingToken?: string;
+  printerName?: string;
+  ipAddress?: string;
+  port?: number;
 }
 
 let cachedSerialPort: SerialPortLike | null = null;
@@ -119,6 +130,44 @@ export function createSampleTestOrder(
   };
 }
 
+export function buildPlainReceiptText(
+  order: CustomerOrder,
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address'>,
+  lang: Language,
+  cfg?: Partial<PrinterConfig>
+): string {
+  const isAr = lang === 'ar';
+  const lines: string[] = [];
+  lines.push(isAr ? restaurant.name : restaurant.nameEn);
+  if (cfg?.headerNote) lines.push(cfg.headerNote);
+  if (restaurant.whatsappNumber || restaurant.phone) {
+    lines.push(restaurant.whatsappNumber || restaurant.phone);
+  }
+  if (restaurant.address) lines.push(restaurant.address);
+  lines.push('--------------------------------');
+  lines.push(`${isAr ? 'طلب رقم' : 'Order'} #${order.orderNumber}`);
+  lines.push(`${new Date(order.createdAt).toLocaleString()}`);
+  lines.push(`${isAr ? 'العميل:' : 'Customer:'} ${order.customerName} (${order.customerPhone})`);
+  if (order.fulfillmentType === 'delivery' && order.deliveryLocation) {
+    lines.push(`${isAr ? 'العنوان:' : 'Address:'} ${order.deliveryLocation}`);
+  } else if (order.fulfillmentType === 'dine_in') {
+    lines.push(`${isAr ? 'طاولة:' : 'Table:'} ${order.tableNumber || '01'}`);
+  } else {
+    lines.push(isAr ? 'استلام من المطعم' : 'Branch Pickup');
+  }
+  if (order.deliveryNotes) {
+    lines.push(`${isAr ? 'ملاحظات:' : 'Notes:'} ${order.deliveryNotes}`);
+  }
+  lines.push('--------------------------------');
+  for (const it of order.items) {
+    lines.push(`${it.quantity} x ${isAr ? it.name : it.nameEn} = ${order.currency}${it.lineTotal.toFixed(2)}`);
+  }
+  lines.push('--------------------------------');
+  lines.push(`${isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'} ${order.currency}${order.grandTotal.toFixed(2)}`);
+  lines.push(cfg?.footerNote || (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you — Menu Plus'));
+  return lines.join('\n');
+}
+
 function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const words = text.split(/\s+/);
   const lines: string[] = [];
@@ -141,7 +190,7 @@ function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
  * GS v 0 raster bitmap bytes so Arabic RTL text, numbers & bars print cleanly on any
  * thermal POS printer without needing printer-specific Arabic codepage firmware.
  */
-function buildEscPosReceiptBytes(
+export function buildEscPosReceiptBytes(
   order: CustomerOrder,
   restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'printerConfig'>,
   lang: Language,
@@ -364,6 +413,15 @@ function buildEscPosReceiptBytes(
   return multi;
 }
 
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const bin = atob(base64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
 export async function pairUsbThermalPrinter(): Promise<{
   printerName: string;
   vendorId: number;
@@ -371,7 +429,7 @@ export async function pairUsbThermalPrinter(): Promise<{
 }> {
   const usb = (navigator as unknown as { usb?: NavigatorUsbLike }).usb;
   if (!usb) {
-    throw new Error('متصفحك لا يدعم ربط USB المباشر. استخدم Chrome أو Edge، أو اختر "طابعة النظام".');
+    throw new Error('متصفحك لا يدعم ربط USB المباشر. استخدم Chrome أو Edge، أو اختر "من المتصفح".');
   }
   const device = await usb.requestDevice({ filters: [] });
   return {
@@ -386,7 +444,7 @@ export async function pairSerialThermalPrinter(): Promise<{
 }> {
   const serial = (navigator as unknown as { serial?: NavigatorSerialLike }).serial;
   if (!serial) {
-    throw new Error('متصفحك لا يدعم ربط Serial/Bluetooth المباشر. استخدم Chrome أو Edge، أو اختر "طابعة النظام".');
+    throw new Error('متصفحك لا يدعم ربط Serial/Bluetooth المباشر. استخدم Chrome أو Edge، أو اختر "من المتصفح".');
   }
   const port = await serial.requestPort();
   cachedSerialPort = port;
@@ -395,7 +453,7 @@ export async function pairSerialThermalPrinter(): Promise<{
   };
 }
 
-async function sendBytesOverWebUsb(bytes: Uint8Array, cfg: PrinterConfig): Promise<void> {
+async function sendBytesOverWebUsb(bytes: Uint8Array, cfg: Partial<PrinterConfig>): Promise<void> {
   const usb = (navigator as unknown as { usb?: NavigatorUsbLike }).usb;
   if (!usb) {
     throw new Error('WebUSB is unavailable in this browser.');
@@ -447,7 +505,7 @@ async function sendBytesOverWebUsb(bytes: Uint8Array, cfg: PrinterConfig): Promi
   }
 }
 
-async function sendBytesOverSerial(bytes: Uint8Array, cfg: PrinterConfig): Promise<void> {
+async function sendBytesOverSerial(bytes: Uint8Array, cfg: Partial<PrinterConfig>): Promise<void> {
   const serial = (navigator as unknown as { serial?: NavigatorSerialLike }).serial;
   if (!serial) {
     throw new Error('Web Serial is unavailable in this browser.');
@@ -474,6 +532,97 @@ async function sendBytesOverSerial(bytes: Uint8Array, cfg: PrinterConfig): Promi
   } finally {
     writer.releaseLock();
   }
+}
+
+export async function sendEscPosBase64ToWebUsb(
+  escposBase64: string,
+  cfg: Partial<PrinterConfig> = {}
+): Promise<void> {
+  const bytes = base64ToUint8Array(escposBase64);
+  await sendBytesOverWebUsb(bytes, cfg);
+}
+
+export async function sendEscPosBase64ToSerial(
+  escposBase64: string,
+  cfg: Partial<PrinterConfig> = {}
+): Promise<void> {
+  const bytes = base64ToUint8Array(escposBase64);
+  await sendBytesOverSerial(bytes, cfg);
+}
+
+export function printReceiptTextViaSystemFrame(
+  receiptText: string,
+  title: string,
+  paperWidth: PrinterPaperWidth = '80mm',
+  copies = 1
+): Promise<void> {
+  const safeCopies = Math.max(1, Math.min(5, copies || 1));
+  const sheetHtml = `
+    <div class="sheet">
+      <div class="head">${escapeHtml(title)}</div>
+      <pre class="body">${escapeHtml(receiptText)}</pre>
+    </div>
+  `;
+  const sheets = Array.from({ length: safeCopies }, () => sheetHtml).join('<div class="cut"></div>');
+  const html = `<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: ${paperWidth} auto; margin: 2mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; background: #fff; color: #000; font-family: Cairo, Tahoma, monospace; font-size: ${paperWidth === '58mm' ? '10px' : '12px'}; }
+  .sheet { width: ${paperWidth === '58mm' ? '52mm' : '74mm'}; margin: 0 auto; padding: 4px 2px; }
+  .head { font-weight: 800; font-size: 13px; text-align: center; border-bottom: 1px dashed #222; padding-bottom: 5px; margin-bottom: 6px; }
+  .body { white-space: pre-wrap; word-break: break-word; font-family: inherit; margin: 0; line-height: 1.5; }
+  .cut { page-break-after: always; }
+</style>
+</head>
+<body>${sheets}</body>
+</html>`;
+
+  return new Promise((resolve) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    document.body.appendChild(iframe);
+
+    let fired = false;
+    const cleanup = () => {
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 2500);
+    };
+    const triggerPrint = () => {
+      if (fired) return;
+      fired = true;
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.print();
+      } finally {
+        cleanup();
+        resolve();
+      }
+    };
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (doc) {
+      iframe.onload = () => setTimeout(triggerPrint, 80);
+      doc.open();
+      doc.write(html);
+      doc.close();
+      setTimeout(triggerPrint, 250);
+    } else {
+      window.print();
+      cleanup();
+      resolve();
+    }
+  });
 }
 
 /**
@@ -633,7 +782,6 @@ export function printViaSystemThermalFrame(
       doc.open();
       doc.write(html);
       doc.close();
-      // Fallback in case doc.close() does not trigger onload in embedded iframe
       setTimeout(triggerPrint, 250);
     } else {
       window.print();
@@ -643,40 +791,634 @@ export function printViaSystemThermalFrame(
   });
 }
 
+export function filterOrderForPrinter(
+  order: CustomerOrder,
+  cfg: PrinterConfig,
+  menuItems?: MenuItem[]
+): CustomerOrder | null {
+  if (
+    Array.isArray(cfg.orderTypes) &&
+    cfg.orderTypes.length > 0 &&
+    !cfg.orderTypes.includes(order.fulfillmentType)
+  ) {
+    return null;
+  }
+
+  if (cfg.isPrimary || !Array.isArray(cfg.categoryIds) || cfg.categoryIds.length === 0) {
+    return order;
+  }
+  const allowedCats = new Set(cfg.categoryIds);
+  const itemCatMap = new Map<string, string>();
+  if (menuItems) {
+    for (const m of menuItems) {
+      itemCatMap.set(m.id, m.categoryId);
+    }
+  }
+  const filteredItems = order.items.filter((line) => {
+    const catId = line.categoryId || itemCatMap.get(line.itemId);
+    return catId ? allowedCats.has(catId) : false;
+  });
+  if (filteredItems.length === 0) {
+    return null;
+  }
+  const subtotal = Number(
+    filteredItems.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0).toFixed(2)
+  );
+  const grandTotal = Number(
+    filteredItems.reduce((sum, l) => sum + l.lineTotal, 0).toFixed(2)
+  );
+  const totalDiscount = Number(Math.max(0, subtotal - grandTotal).toFixed(2));
+  return {
+    ...order,
+    items: filteredItems,
+    subtotal,
+    totalDiscount,
+    grandTotal,
+  };
+}
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+export async function checkLocalBridgeStatus(bridgeUrl = 'http://127.0.0.1:9191'): Promise<{
+  online: boolean;
+  platform?: string;
+  version?: string;
+}> {
+  const cleanBase = bridgeUrl.replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 2200);
+  try {
+    const res = await fetch(`${cleanBase}/status`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) return { online: false };
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      platform?: string;
+      version?: string;
+    };
+    return {
+      online: Boolean(data.ok ?? true),
+      platform: data.platform || 'Local Bridge',
+      version: data.version || '2.0',
+    };
+  } catch {
+    return { online: false };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function sendBytesToLocalBridge(bytes: Uint8Array, cfg: PrinterConfig): Promise<void> {
+  const baseUrl = (cfg.bridgeUrl || 'http://127.0.0.1:9191').replace(/\/+$/, '');
+  const escposBase64 = uint8ArrayToBase64(bytes);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${baseUrl}/print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ipAddress: cfg.ipAddress || '',
+        port: cfg.port || 9100,
+        printerName: cfg.printerName || '',
+        escposBase64,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || 'تعذر الإرسال إلى برنامج الطباعة المحلي.');
+    }
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function triggerFileDownload(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 500);
+}
+
+function sanitizeShellLiteral(val: string | undefined): string {
+  return String(val || '').replace(/[\r\n"'`$\\]/g, '').trim();
+}
+
+export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions = {}): void {
+  const serverUrl = sanitizeShellLiteral(
+    opts.serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')
+  );
+  const pairingToken = sanitizeShellLiteral(opts.pairingToken);
+  const printerName = sanitizeShellLiteral(opts.printerName);
+  const ipAddress = sanitizeShellLiteral(opts.ipAddress);
+  const port = Math.max(1, Math.min(65535, Number(opts.port) || 9100));
+
+  const lines = [
+    '@echo off',
+    'title Menu Plus Print Bridge v2.0 (Cloud + LAN + USB Spooler)',
+    'color 0E',
+    'echo ========================================================================',
+    'echo   Menu Plus - Full Thermal POS Print Bridge v2.0 (Windows)',
+    'echo   1. Cloud Auto-Poll Engine (Prints even when browser is closed!)',
+    'echo   2. Local Silent HTTP Server (http://127.0.0.1:9191)',
+    'echo   3. Supports LAN IP:Port (9100 / 9200 / custom) AND USB Windows Spooler',
+    'echo ========================================================================',
+    'echo.',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$code = ((Get-Content -LiteralPath \'%~f0\' -Raw) -split \'#__PS_BRIDGE_START__\', 2)[1]; Invoke-Expression $code"',
+    'echo.',
+    'echo Bridge stopped. Press any key to close.',
+    'pause',
+    'exit /b',
+    '#__PS_BRIDGE_START__',
+    '$ErrorActionPreference = "Continue"',
+    `[string]$ServerUrl = "${serverUrl}"`,
+    `[string]$PairingToken = "${pairingToken}"`,
+    `[string]$DefaultIp = "${ipAddress}"`,
+    `[int]$DefaultPort = ${port}`,
+    `[string]$DefaultPrinterName = "${printerName}"`,
+    '',
+    'if (-not $PairingToken) {',
+    '  $PairingToken = (Read-Host "Paste your Menu Plus Pairing Token (or press Enter for Local-only mode)").Trim()',
+    '}',
+    '',
+    'Add-Type -TypeDefinition @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public class RawPrinterHelper {',
+    '  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]',
+    '  public class DOCINFOA {',
+    '    [MarshalAs(UnmanagedType.LPStr)] public string pDocName;',
+    '    [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;',
+    '    [MarshalAs(UnmanagedType.LPStr)] public string pDataType;',
+    '  }',
+    '  [DllImport("winspool.Drv", EntryPoint="OpenPrinterA", SetLastError=true, CharSet=CharSet.Ansi, ExactSpelling=true)]',
+    '  public static extern bool OpenPrinter(string szPrinter, out IntPtr hPrinter, IntPtr pd);',
+    '  [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true, ExactSpelling=true)]',
+    '  public static extern bool ClosePrinter(IntPtr hPrinter);',
+    '  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterA", SetLastError=true, CharSet=CharSet.Ansi, ExactSpelling=true)]',
+    '  public static extern bool StartDocPrinter(IntPtr hPrinter, Int32 level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);',
+    '  [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true, ExactSpelling=true)]',
+    '  public static extern bool EndDocPrinter(IntPtr hPrinter);',
+    '  [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true, ExactSpelling=true)]',
+    '  public static extern bool StartPagePrinter(IntPtr hPrinter);',
+    '  [DllImport("winspool.Drv", EntryPoint="EndPagePrinter", SetLastError=true, ExactSpelling=true)]',
+    '  public static extern bool EndPagePrinter(IntPtr hPrinter);',
+    '  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true, ExactSpelling=true)]',
+    '  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, Int32 dwCount, out Int32 dwWritten);',
+    '  public static bool SendBytes(string printerName, byte[] bytes) {',
+    '    IntPtr hPrinter;',
+    '    if (!OpenPrinter(printerName.Normalize(), out hPrinter, IntPtr.Zero)) return false;',
+    '    try {',
+    '      DOCINFOA di = new DOCINFOA(); di.pDocName = "MenuPlus Receipt"; di.pDataType = "RAW";',
+    '      if (!StartDocPrinter(hPrinter, 1, di)) return false;',
+    '      try {',
+    '        if (!StartPagePrinter(hPrinter)) return false;',
+    '        IntPtr ptr = Marshal.AllocCoTaskMem(bytes.Length);',
+    '        try {',
+    '          Marshal.Copy(bytes, 0, ptr, bytes.Length);',
+    '          int written = 0;',
+    '          return WritePrinter(hPrinter, ptr, bytes.Length, out written);',
+    '        } finally { Marshal.FreeCoTaskMem(ptr); EndPagePrinter(hPrinter); }',
+    '      } finally { EndDocPrinter(hPrinter); }',
+    '    } finally { ClosePrinter(hPrinter); }',
+    '  }',
+    '}',
+    '"@',
+    '',
+    'function Get-TargetWindowsPrinter([string]$preferred) {',
+    '  if ($preferred) {',
+    '    $exact = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $preferred -or $_.Name -like "*$preferred*" } | Select-Object -First 1',
+    '    if ($exact) { return $exact.Name }',
+    '  }',
+    '  $def = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Default -eq $true } | Select-Object -First 1',
+    '  if ($def) { return $def.Name }',
+    '  $first = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Select-Object -First 1',
+    '  if ($first) { return $first.Name }',
+    '  return ""',
+    '}',
+    '',
+    'function Send-EscPosPayload([byte[]]$rawBytes, [string]$ip, [int]$port, [string]$printerLabel) {',
+    '  if (-not $ip) { $ip = $DefaultIp }',
+    '  if (-not $port -or $port -lt 1) { $port = $DefaultPort }',
+    '  if (-not $port -or $port -lt 1) { $port = 9100 }',
+    '  if ($ip) {',
+    '    $client = New-Object System.Net.Sockets.TcpClient',
+    '    $iar = $client.BeginConnect($ip, $port, $null, $null)',
+    '    if (-not $iar.AsyncWaitHandle.WaitOne(4000, $false)) { $client.Close(); throw "TCP timeout connecting to ${ip}:${port}" }',
+    '    $client.EndConnect($iar)',
+    '    $stream = $client.GetStream()',
+    '    $stream.Write($rawBytes, 0, $rawBytes.Length)',
+    '    $stream.Flush(); $stream.Close(); $client.Close()',
+    '    return "TCP ${ip}:${port}"',
+    '  }',
+    '  $winPrinter = Get-TargetWindowsPrinter $printerLabel',
+    '  if (-not $winPrinter) { throw "No Windows USB printer installed and no LAN IP specified." }',
+    '  $sent = [RawPrinterHelper]::SendBytes($winPrinter, $rawBytes)',
+    '  if (-not $sent) { throw "Windows Spooler rejected raw job for $winPrinter" }',
+    '  return "USB Spooler ($winPrinter)"',
+    '}',
+    '',
+    '$listener = New-Object System.Net.HttpListener',
+    '$listener.Prefixes.Add("http://127.0.0.1:9191/")',
+    '$listener.Prefixes.Add("http://localhost:9191/")',
+    '$listener.Start()',
+    'Write-Host "[OK] Local Bridge listening on http://127.0.0.1:9191" -ForegroundColor Green',
+    'if ($PairingToken -and $ServerUrl) {',
+    '  Write-Host "[OK] Cloud Poller connected -> $ServerUrl (Token: $PairingToken)" -ForegroundColor Cyan',
+    '} else {',
+    '  Write-Host "[INFO] Cloud Poller inactive (no token). Local HTTP bridge active." -ForegroundColor Yellow',
+    '}',
+    '',
+    '$ctxTask = $listener.GetContextAsync()',
+    '$lastPoll = [DateTime]::MinValue',
+    'while ($listener.IsListening) {',
+    '  $wait = [System.Threading.Tasks.Task]::WhenAny($ctxTask, [System.Threading.Tasks.Task]::Delay(2200))',
+    '  $wait.Wait()',
+    '  if ($ctxTask.IsCompleted) {',
+    '    try {',
+    '      $ctx = $ctxTask.Result',
+    '      $ctxTask = $listener.GetContextAsync()',
+    '      $req = $ctx.Request; $res = $ctx.Response',
+    '      $res.Headers.Add("Access-Control-Allow-Origin", "*")',
+    '      $res.Headers.Add("Access-Control-Allow-Headers", "Content-Type")',
+    '      $res.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS")',
+    '      if ($req.HttpMethod -eq "OPTIONS") { $res.StatusCode = 204; $res.Close(); continue }',
+    '      if ($req.Url.AbsolutePath -eq "/status") {',
+    '        $b = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true,""platform"":""Windows Cloud+LAN Bridge"",""version"":""2.0""}")',
+    '        $res.ContentType = "application/json"; $res.OutputStream.Write($b, 0, $b.Length); $res.Close(); continue',
+    '      }',
+    '      if ($req.Url.AbsolutePath -eq "/print" -and $req.HttpMethod -eq "POST") {',
+    '        try {',
+    '          $sr = New-Object System.IO.StreamReader($req.InputStream)',
+    '          $body = $sr.ReadToEnd() | ConvertFrom-Json',
+    '          $raw = [Convert]::FromBase64String([string]$body.escposBase64)',
+    '          $targetDesc = Send-EscPosPayload $raw ([string]$body.ipAddress) ([int]$body.port) ([string]$body.printerName)',
+    '          Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] LOCAL PRINT (" + $raw.Length + " bytes) -> " + $targetDesc) -ForegroundColor Green',
+    '          $okB = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true}")',
+    '          $res.ContentType = "application/json"; $res.OutputStream.Write($okB, 0, $okB.Length)',
+    '        } catch {',
+    '          $res.StatusCode = 500',
+    '          $msg = ($_ | Out-String).Trim().Replace("""", "\""")',
+    '          $errB = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":false,""error"":""Printer unreachable""}")',
+    '          Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] LOCAL PRINT ERROR: " + $msg) -ForegroundColor Red',
+    '          $res.ContentType = "application/json"; $res.OutputStream.Write($errB, 0, $errB.Length)',
+    '        }',
+    '        $res.Close(); continue',
+    '      }',
+    '      $res.StatusCode = 404; $res.Close()',
+    '    } catch { $ctxTask = $listener.GetContextAsync() }',
+    '  }',
+    '  if ($PairingToken -and $ServerUrl -and (((Get-Date) - $lastPoll).TotalSeconds -ge 2.5)) {',
+    '    $lastPoll = Get-Date',
+    '    try {',
+    '      $pollRes = Invoke-RestMethod -Uri ("$ServerUrl/api/printers/bridge/poll?token=" + [Uri]::EscapeDataString($PairingToken)) -Method Get -TimeoutSec 5',
+    '      if ($pollRes -and $pollRes.jobs) {',
+    '        foreach ($job in $pollRes.jobs) {',
+    '          try {',
+    '            [byte[]]$bytes = if ($job.escposBase64) { [Convert]::FromBase64String([string]$job.escposBase64) } else { [System.Text.Encoding]::UTF8.GetBytes([string]$job.receiptText + "`n`n`n") }',
+    '            $desc = Send-EscPosPayload $bytes ([string]$job.ipAddress) ([int]$job.port) ([string]$job.printerName)',
+    '            Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] CLOUD JOB #" + $job.orderNumber + " -> " + $desc) -ForegroundColor Cyan',
+    '            $ackBody = @{ token = $PairingToken; jobId = $job.id } | ConvertTo-Json -Compress',
+    '            Invoke-RestMethod -Uri "$ServerUrl/api/printers/bridge/ack" -Method Post -ContentType "application/json" -Body $ackBody -TimeoutSec 5 | Out-Null',
+    '          } catch {',
+    '            Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] CLOUD JOB FAILED #" + $job.orderNumber + ": " + $_) -ForegroundColor Red',
+    '          }',
+    '        }',
+    '      }',
+    '    } catch {}',
+    '  }',
+    '}',
+  ];
+
+  triggerFileDownload('MenuPlus-Print-Bridge-Windows.bat', lines.join('\r\n'));
+}
+
+export function downloadUnixPrintBridgeSh(opts: PrintBridgeDownloadOptions = {}): void {
+  const serverUrl = sanitizeShellLiteral(
+    opts.serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')
+  );
+  const pairingToken = sanitizeShellLiteral(opts.pairingToken);
+  const printerName = sanitizeShellLiteral(opts.printerName);
+  const ipAddress = sanitizeShellLiteral(opts.ipAddress);
+  const port = Math.max(1, Math.min(65535, Number(opts.port) || 9100));
+
+  const script = `#!/usr/bin/env bash
+set -euo pipefail
+echo "========================================================================"
+echo "  Menu Plus - Full Thermal POS Print Bridge v2.0 (Mac / Linux)"
+echo "  1. Cloud Auto-Poll Engine (Prints even when browser is closed!)"
+echo "  2. Local Silent HTTP Server (http://127.0.0.1:9191)"
+echo "  3. Supports LAN IP:Port (9100 / 9200 / custom) AND CUPS USB Printers"
+echo "========================================================================"
+
+exec python3 - <<'PY'
+import base64, json, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SERVER_URL = ${JSON.stringify(serverUrl)}
+PAIRING_TOKEN = ${JSON.stringify(pairingToken)}
+DEFAULT_IP = ${JSON.stringify(ipAddress)}
+DEFAULT_PORT = ${port}
+DEFAULT_PRINTER = ${JSON.stringify(printerName)}
+
+if not PAIRING_TOKEN and sys.stdin.isatty():
+    try:
+        PAIRING_TOKEN = input("Paste Menu Plus Pairing Token (or Enter for Local-only): ").strip()
+    except EOFError:
+        pass
+
+def dispatch_raw(raw: bytes, ip: str, port: int, printer: str) -> str:
+    target_ip = (ip or DEFAULT_IP or "").strip()
+    target_port = int(port or DEFAULT_PORT or 9100)
+    if target_ip:
+        with socket.create_connection((target_ip, target_port), timeout=4) as sock:
+            sock.sendall(raw)
+        return f"TCP {target_ip}:{target_port}"
+    target_printer = (printer or DEFAULT_PRINTER or "").strip()
+    cmd = ["lp", "-o", "raw"] + (["-d", target_printer] if target_printer else [])
+    subprocess.run(cmd, input=raw, check=True)
+    return f"CUPS ({target_printer or 'default'})"
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def do_GET(self):
+        if self.path.rstrip("/") == "/status":
+            body = json.dumps({"ok": True, "platform": f"{sys.platform} Cloud+LAN", "version": "2.0"}).encode()
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path.rstrip("/") != "/print":
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            raw = base64.b64decode(data.get("escposBase64", ""))
+            desc = dispatch_raw(
+                raw,
+                data.get("ipAddress") or "",
+                int(data.get("port") or 0),
+                data.get("printerName") or "",
+            )
+            print(f"[LOCAL PRINT] {len(raw)} bytes -> {desc}", flush=True)
+            out = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+        except Exception as exc:
+            print(f"[LOCAL ERROR] {exc}", flush=True)
+            out = json.dumps({"ok": False, "error": str(exc)}).encode()
+            self.send_response(500)
+        self._cors()
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(out)
+
+def cloud_poller():
+    if not SERVER_URL or not PAIRING_TOKEN:
+        print("[INFO] Cloud poller inactive (no pairing token). Local HTTP bridge active.", flush=True)
+        return
+    print(f"[OK] Cloud poller connected -> {SERVER_URL} (Token: {PAIRING_TOKEN})", flush=True)
+    while True:
+        try:
+            url = f"{SERVER_URL}/api/printers/bridge/poll?token={urllib.parse.quote(PAIRING_TOKEN)}"
+            req = urllib.request.Request(url, headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for job in data.get("jobs", []):
+                try:
+                    raw = (
+                        base64.b64decode(job["escposBase64"])
+                        if job.get("escposBase64")
+                        else (job.get("receiptText", "") + "\\n\\n\\n").encode("utf-8")
+                    )
+                    desc = dispatch_raw(
+                        raw,
+                        job.get("ipAddress") or "",
+                        int(job.get("port") or 0),
+                        job.get("printerName") or "",
+                    )
+                    print(f"[CLOUD JOB] #{job.get('orderNumber')} -> {desc}", flush=True)
+                    ack_req = urllib.request.Request(
+                        f"{SERVER_URL}/api/printers/bridge/ack",
+                        data=json.dumps({"token": PAIRING_TOKEN, "jobId": job["id"]}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(ack_req, timeout=6).close()
+                except Exception as job_err:
+                    print(f"[CLOUD JOB ERROR] #{job.get('orderNumber')}: {job_err}", flush=True)
+        except Exception:
+            pass
+        time.sleep(2.5)
+
+server = ThreadingHTTPServer(("127.0.0.1", 9191), BridgeHandler)
+threading.Thread(target=cloud_poller, daemon=True).start()
+print("[OK] Local Bridge listening on http://127.0.0.1:9191", flush=True)
+server.serve_forever()
+PY
+`;
+  triggerFileDownload('MenuPlus-Print-Bridge-MacLinux.sh', script);
+}
+
 /**
- * Unified printer dispatch: uses registered USB / Serial ESC-POS hardware if configured,
- * or falls back cleanly to the isolated 80mm / 58mm thermal system print frame.
+ * Unified printer dispatch: uses Cloud/Local Print Bridge, LAN IP TCP, USB, or Serial ESC-POS
+ * hardware if configured, or falls back cleanly to the isolated 80mm / 58mm thermal system print frame.
  */
 export async function printOrderToRegisteredPrinter(
   order: CustomerOrder,
   restaurant: Pick<
     Restaurant,
     'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig'
-  >,
-  lang: Language
-): Promise<{ method: 'usb' | 'serial' | 'system' }> {
-  const cfg: PrinterConfig = restaurant.printerConfig || {
-    registered: false,
-    printerName: '',
-    connectionType: 'system',
-    paperWidth: '80mm',
-    autoPrintNewOrders: false,
-    autoCut: true,
-    copies: 1,
-  };
+  > & { id?: string },
+  lang: Language,
+  explicitCfg?: PrinterConfig,
+  authToken?: string
+): Promise<{ method: 'network' | 'bridge' | 'usb' | 'serial' | 'system'; target?: string }> {
+  const cfg: PrinterConfig = explicitCfg ||
+    restaurant.printerConfig || {
+      registered: false,
+      printerName: '',
+      connectionType: 'system',
+      paperWidth: '80mm',
+      autoPrintNewOrders: false,
+      autoCut: true,
+      copies: 1,
+    };
+
+  if (cfg.registered && (cfg.connectionType === 'network' || cfg.connectionType === 'bridge')) {
+    const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg);
+    const escposBase64 = uint8ArrayToBase64(bytes);
+
+    if (cfg.useLocalBridge !== false || cfg.connectionType === 'bridge') {
+      try {
+        await sendBytesToLocalBridge(bytes, cfg);
+        return {
+          method: 'bridge',
+          target: cfg.ipAddress ? `${cfg.ipAddress}:${cfg.port || 9100}` : cfg.printerName || 'Local Bridge',
+        };
+      } catch (bridgeErr) {
+        if (cfg.connectionType === 'bridge' && authToken && restaurant.id) {
+          await queueCloudPrintJob(authToken, {
+            restaurantId: restaurant.id,
+            printerId: cfg.id || 'prt_1',
+            printerName: cfg.printerName || 'Menu Plus Print Bridge',
+            ipAddress: cfg.ipAddress,
+            port: cfg.port || 9100,
+            paperWidth: cfg.paperWidth,
+            copies: cfg.copies || 1,
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg),
+            escposBase64,
+          });
+          return {
+            method: 'bridge',
+            target: cfg.ipAddress
+              ? `Cloud Queue → ${cfg.ipAddress}:${cfg.port || 9100}`
+              : 'Cloud Print Bridge Queue',
+          };
+        }
+        if (cfg.connectionType === 'bridge' || !cfg.ipAddress || !authToken) {
+          throw bridgeErr;
+        }
+      }
+    }
+
+    if (cfg.ipAddress && authToken) {
+      try {
+        await printNetworkEscPos(authToken, {
+          ipAddress: cfg.ipAddress,
+          port: cfg.port || 9100,
+          escposBase64,
+        });
+        return { method: 'network', target: `${cfg.ipAddress}:${cfg.port || 9100}` };
+      } catch (tcpErr) {
+        if (restaurant.id) {
+          await queueCloudPrintJob(authToken, {
+            restaurantId: restaurant.id,
+            printerId: cfg.id || 'prt_1',
+            printerName: cfg.printerName || 'LAN POS Printer',
+            ipAddress: cfg.ipAddress,
+            port: cfg.port || 9100,
+            paperWidth: cfg.paperWidth,
+            copies: cfg.copies || 1,
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg),
+            escposBase64,
+          });
+          return {
+            method: 'bridge',
+            target: `Cloud Queue → ${cfg.ipAddress}:${cfg.port || 9100}`,
+          };
+        }
+        throw tcpErr;
+      }
+    }
+  }
 
   if (cfg.registered && cfg.connectionType === 'usb') {
     const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg);
     await sendBytesOverWebUsb(bytes, cfg);
-    return { method: 'usb' };
+    return { method: 'usb', target: cfg.printerName || 'USB POS' };
   }
 
   if (cfg.registered && cfg.connectionType === 'serial') {
     const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg);
     await sendBytesOverSerial(bytes, cfg);
-    return { method: 'serial' };
+    return { method: 'serial', target: cfg.printerName || 'Serial POS' };
   }
 
   await printViaSystemThermalFrame(order, restaurant, lang, cfg);
-  return { method: 'system' };
+  return { method: 'system', target: cfg.printerName || 'System Print' };
+}
+
+export async function printOrderAcrossPrinters(
+  order: CustomerOrder,
+  restaurant: Pick<
+    Restaurant,
+    'id' | 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig' | 'printers'
+  >,
+  lang: Language,
+  menuItems?: MenuItem[],
+  autoPrintOnly = false,
+  authToken?: string
+): Promise<{ printedCount: number; logs: Array<{ printerName: string; method: string; target?: string }> }> {
+  const configuredList =
+    Array.isArray(restaurant.printers) && restaurant.printers.length > 0
+      ? restaurant.printers
+      : restaurant.printerConfig
+      ? [restaurant.printerConfig]
+      : [];
+
+  const targets = autoPrintOnly
+    ? configuredList.filter(
+        (p) => p.registered && p.autoPrintNewOrders && p.printTrigger !== 'manual'
+      )
+    : configuredList.length > 0
+    ? configuredList
+    : [
+        {
+          registered: false,
+          printerName: '',
+          connectionType: 'system' as const,
+          paperWidth: '80mm' as const,
+          autoPrintNewOrders: false,
+          autoCut: true,
+          copies: 1,
+          isPrimary: true,
+        },
+      ];
+
+  let printedCount = 0;
+  const logs: Array<{ printerName: string; method: string; target?: string }> = [];
+  for (const cfg of targets) {
+    const scopedOrder = filterOrderForPrinter(order, cfg, menuItems);
+    if (!scopedOrder) continue;
+    const res = await printOrderToRegisteredPrinter(scopedOrder, restaurant, lang, cfg, authToken);
+    printedCount += 1;
+    logs.push({
+      printerName: cfg.printerName || (cfg.isPrimary ? 'طابعة الكاشير' : 'طابعة القسم'),
+      method: res.method,
+      target: res.target,
+    });
+  }
+  return { printedCount, logs };
 }

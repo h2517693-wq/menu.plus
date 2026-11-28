@@ -1,4 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+/// <reference types="google.maps" />
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import {
+  APILoadingStatus,
+  APIProvider,
+  AdvancedMarker,
+  Map as GoogleMap,
+  Pin,
+  useApiLoadingStatus,
+} from '@vis.gl/react-google-maps';
 import {
   BellRing,
   CheckCircle2,
@@ -7,6 +18,7 @@ import {
   MapPin,
   Navigation,
   Phone,
+  Radio,
   ShieldCheck,
   Sparkles,
   Store,
@@ -22,6 +34,7 @@ interface DeliveryTrackingViewProps {
   open: boolean;
   order: CustomerOrder;
   restaurant: Restaurant;
+  googleMapsApiKey?: string;
   onClose: () => void;
   onOrderUpdate?: (nextOrder: CustomerOrder) => void;
 }
@@ -48,41 +61,211 @@ export function formatClockShort(iso?: string): string {
   return d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
 }
 
-// Quadratic/Cubic route points from Restaurant (660, 240) to Customer (135, 86) in 800x320 SVG space (RTL friendly)
-function evaluateRoutePoint(t: number): { x: number; y: number } {
-  const clamped = Math.min(1, Math.max(0, t));
-  // Piecewise smooth city street route matching the SVG <path>:
-  // M 665 245 L 520 245 L 520 155 L 320 155 L 320 88 L 138 88
-  const segments: [number, number, number, number][] = [
-    [665, 245, 520, 245], // 145
-    [520, 245, 520, 155], // 90
-    [520, 155, 320, 155], // 200
-    [320, 155, 320, 88],  // 67
-    [320, 88, 138, 88],   // 182
-  ];
-  const lengths = segments.map(([x1, y1, x2, y2]) => Math.hypot(x2 - x1, y2 - y1));
-  const totalLen = lengths.reduce((a, b) => a + b, 0);
-  let targetDist = clamped * totalLen;
+function LiveGoogleTrackingMap({
+  restaurantPoint,
+  customerPoint,
+  driverPoint,
+  hasLiveDriverGps,
+  restaurantName,
+  onFallback,
+}: {
+  restaurantPoint: { lat: number; lng: number } | null;
+  customerPoint: { lat: number; lng: number } | null;
+  driverPoint: { lat: number; lng: number } | null;
+  hasLiveDriverGps: boolean;
+  restaurantName: string;
+  onFallback: () => void;
+}) {
+  const apiStatus = useApiLoadingStatus();
 
-  for (let i = 0; i < segments.length; i++) {
-    const segLen = lengths[i];
-    if (targetDist <= segLen || i === segments.length - 1) {
-      const ratio = segLen > 0 ? Math.min(1, targetDist / segLen) : 0;
-      const [x1, y1, x2, y2] = segments[i];
+  useEffect(() => {
+    if (apiStatus === APILoadingStatus.FAILED || apiStatus === APILoadingStatus.AUTH_FAILURE) {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      onFallback();
+    }
+  }, [apiStatus, onFallback]);
+
+  const center = useMemo(() => {
+    if (driverPoint) return driverPoint;
+    if (customerPoint && restaurantPoint) {
       return {
-        x: x1 + (x2 - x1) * ratio,
-        y: y1 + (y2 - y1) * ratio,
+        lat: (customerPoint.lat + restaurantPoint.lat) / 2,
+        lng: (customerPoint.lng + restaurantPoint.lng) / 2,
       };
     }
-    targetDist -= segLen;
+    return customerPoint || restaurantPoint || { lat: 25.2048, lng: 55.2708 };
+  }, [driverPoint, customerPoint, restaurantPoint]);
+
+  if (apiStatus === APILoadingStatus.LOADING || apiStatus === APILoadingStatus.NOT_LOADED) {
+    return (
+      <div className="w-full h-[270px] flex items-center justify-center bg-[#090807] text-xs text-[#A89D8D]">
+        جاري تحميل خريطة التتبع التفاعلية...
+      </div>
+    );
   }
-  return { x: 138, y: 88 };
+
+  return (
+    <GoogleMap
+      mapId="DEMO_MAP_ID"
+      defaultCenter={center}
+      center={driverPoint || undefined}
+      defaultZoom={13}
+      gestureHandling="greedy"
+      streetViewControl={false}
+      mapTypeControl={false}
+      internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+      style={{ width: '100%', height: 270 }}
+    >
+      {restaurantPoint && (
+        <AdvancedMarker position={restaurantPoint} title={restaurantName}>
+          <Pin background="#D4AF6A" borderColor="#090807" glyphColor="#090807" />
+        </AdvancedMarker>
+      )}
+
+      {customerPoint && (
+        <AdvancedMarker position={customerPoint} title="موقعك للتوصيل">
+          <Pin background="#10B981" borderColor="#052E16" glyphColor="#FFFFFF" />
+        </AdvancedMarker>
+      )}
+
+      {driverPoint && (
+        <AdvancedMarker
+          position={driverPoint}
+          title={hasLiveDriverGps ? 'موقع المندوب المباشر (GPS)' : 'الموقع التقديري للمندوب'}
+        >
+          <div className="flex flex-col items-center">
+            <div className="px-2 py-0.5 mb-1 rounded-full bg-amber-500 text-black text-[10px] font-extrabold shadow-lg whitespace-nowrap">
+              {hasLiveDriverGps ? 'المندوب (مباشر)' : 'المندوب'}
+            </div>
+            <div className="w-6 h-6 rounded-full bg-amber-400 border-2 border-black shadow-[0_0_16px_rgba(245,158,11,0.9)] flex items-center justify-center text-black text-xs font-black">
+              ★
+            </div>
+          </div>
+        </AdvancedMarker>
+      )}
+    </GoogleMap>
+  );
+}
+
+function LiveLeafletTrackingMap({
+  restaurantPoint,
+  customerPoint,
+  driverPoint,
+  hasLiveDriverGps,
+  restaurantName,
+}: {
+  restaurantPoint: { lat: number; lng: number } | null;
+  customerPoint: { lat: number; lng: number } | null;
+  driverPoint: { lat: number; lng: number } | null;
+  hasLiveDriverGps: boolean;
+  restaurantName: string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const layerGroupRef = useRef<L.LayerGroup | null>(null);
+
+  const fallbackCenter = driverPoint || customerPoint || restaurantPoint || { lat: 25.2048, lng: 55.2708 };
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+    const map = L.map(containerRef.current, {
+      center: [fallbackCenter.lat, fallbackCenter.lng],
+      zoom: 13,
+      zoomControl: true,
+      attributionControl: false,
+    });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+    }).addTo(map);
+    const group = L.layerGroup().addTo(map);
+    mapRef.current = map;
+    layerGroupRef.current = group;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      layerGroupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const group = layerGroupRef.current;
+    if (!map || !group) return;
+    group.clearLayers();
+
+    const boundsPoints: L.LatLngExpression[] = [];
+
+    if (restaurantPoint) {
+      boundsPoints.push([restaurantPoint.lat, restaurantPoint.lng]);
+      L.marker([restaurantPoint.lat, restaurantPoint.lng], {
+        icon: L.divIcon({
+          className: 'mp-track-rest',
+          html: `<div style="width:26px;height:26px;border-radius:9999px;background:#D4AF6A;border:2px solid #090807;color:#090807;font-size:12px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(0,0,0,0.5);">🍽</div>`,
+          iconSize: [26, 26],
+          iconAnchor: [13, 13],
+        }),
+      })
+        .bindTooltip(restaurantName, { direction: 'top' })
+        .addTo(group);
+    }
+
+    if (customerPoint) {
+      boundsPoints.push([customerPoint.lat, customerPoint.lng]);
+      L.marker([customerPoint.lat, customerPoint.lng], {
+        icon: L.divIcon({
+          className: 'mp-track-cust',
+          html: `<div style="width:26px;height:26px;border-radius:9999px;background:#10B981;border:2px solid #052E16;color:#fff;font-size:12px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(0,0,0,0.5);">📍</div>`,
+          iconSize: [26, 26],
+          iconAnchor: [13, 13],
+        }),
+      })
+        .bindTooltip('وجهتك', { direction: 'top' })
+        .addTo(group);
+    }
+
+    if (restaurantPoint && customerPoint) {
+      L.polyline(
+        [
+          [restaurantPoint.lat, restaurantPoint.lng],
+          [customerPoint.lat, customerPoint.lng],
+        ],
+        { color: '#D4AF6A', weight: 3, dashArray: '7, 6', opacity: 0.85 }
+      ).addTo(group);
+    }
+
+    if (driverPoint) {
+      boundsPoints.push([driverPoint.lat, driverPoint.lng]);
+      L.marker([driverPoint.lat, driverPoint.lng], {
+        icon: L.divIcon({
+          className: 'mp-track-driver',
+          html: `<div style="display:flex;flex-direction:column;align-items:center;">
+            <span style="padding:1px 6px;border-radius:9999px;background:#F59E0B;color:#090807;font-size:10px;font-weight:800;white-space:nowrap;margin-bottom:2px;box-shadow:0 2px 6px rgba(0,0,0,0.5);">${
+              hasLiveDriverGps ? 'المندوب مباشر' : 'المندوب'
+            }</span>
+            <span style="width:22px;height:22px;border-radius:9999px;background:#FBBF24;border:2px solid #090807;color:#090807;font-size:11px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 0 14px rgba(245,158,11,0.85);">★</span>
+          </div>`,
+          iconSize: [68, 42],
+          iconAnchor: [34, 34],
+        }),
+      }).addTo(group);
+    }
+
+    if (boundsPoints.length >= 2) {
+      map.fitBounds(boundsPoints as L.LatLngBoundsExpression, { padding: [36, 36], maxZoom: 15 });
+    } else if (boundsPoints.length === 1) {
+      map.setView(boundsPoints[0], 14);
+    }
+  }, [restaurantPoint, customerPoint, driverPoint, hasLiveDriverGps, restaurantName]);
+
+  return <div ref={containerRef} className="w-full h-[270px] z-0" />;
 }
 
 export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
   open,
   order: initialOrder,
   restaurant,
+  googleMapsApiKey,
   onClose,
   onOrderUpdate,
 }) => {
@@ -92,6 +275,13 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
   const [reminderMsg, setReminderMsg] = useState('');
   const [reminderErr, setReminderErr] = useState('');
   const [cooldownLeft, setCooldownLeft] = useState(0);
+  const [forceFallbackMap, setForceFallbackMap] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setForceFallbackMap(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   useEffect(() => {
     setOrder(initialOrder);
@@ -189,7 +379,6 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
       return { remainingLabel: `جاهز للانطلاق (${Math.max(8, estMinutes - 10)} د)`, progressRatio: 0.5 };
     }
 
-    // out_for_delivery: glide courier smoothly from 52% -> 94% across estimated window
     const dispatchIso = order.outForDeliveryAt || order.acceptedAt || order.createdAt;
     const dispatchMs = new Date(dispatchIso).getTime();
     const deliveryWindowMs = estMinutes * 60_000;
@@ -207,7 +396,37 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
 
   if (!open) return null;
 
-  const courierPos = evaluateRoutePoint(etaData.progressRatio);
+  const restaurantPoint =
+    typeof restaurant.locationLat === 'number' && typeof restaurant.locationLng === 'number'
+      ? { lat: restaurant.locationLat, lng: restaurant.locationLng }
+      : null;
+
+  const customerPoint =
+    typeof order.deliveryLat === 'number' && typeof order.deliveryLng === 'number'
+      ? { lat: order.deliveryLat, lng: order.deliveryLng }
+      : null;
+
+  const hasLiveDriverGps =
+    typeof order.driverLat === 'number' && typeof order.driverLng === 'number';
+
+  const driverPoint = hasLiveDriverGps
+    ? { lat: order.driverLat as number, lng: order.driverLng as number }
+    : restaurantPoint && customerPoint && order.status !== 'cancelled'
+    ? {
+        lat:
+          restaurantPoint.lat +
+          (customerPoint.lat - restaurantPoint.lat) * etaData.progressRatio,
+        lng:
+          restaurantPoint.lng +
+          (customerPoint.lng - restaurantPoint.lng) * etaData.progressRatio,
+      }
+    : null;
+
+  const effectiveMapsKey =
+    googleMapsApiKey !== undefined
+      ? googleMapsApiKey
+      : ((import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '');
+
   const driverName = order.driverName || restaurant.defaultDriverName || '';
   const driverPhone = order.driverPhone || restaurant.defaultDriverPhone || '';
   const driverDigits = driverPhone.replace(/[^\d]/g, '');
@@ -269,7 +488,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-extrabold text-[#F5EFE6]">
-                  متابعة التوصيل المباشر
+                  متابعة التوصيل والطلب المباشر
                 </h2>
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-mono-tabular font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">
                   #{order.orderNumber}
@@ -290,17 +509,23 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
         </div>
 
         <div className="p-4 sm:p-6 space-y-5 max-h-[85vh] overflow-y-auto">
-          {/* Illuminated Urban Streets Map with Animated Moving Courier Beacon */}
+          {/* Real Interactive Tracking Map */}
           <div className="relative rounded-2xl overflow-hidden border border-amber-500/25 bg-[#070605] shadow-inner">
-            <div className="flex items-center justify-between gap-2 px-4 py-2.5 bg-black/50 border-b border-white/10 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-black/60 border-b border-white/10 text-xs">
               <div className="flex items-center gap-2 text-amber-300 font-bold">
-                <Navigation className="w-3.5 h-3.5" />
+                {hasLiveDriverGps ? (
+                  <Radio className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Navigation className="w-3.5 h-3.5" />
+                )}
                 <span>
-                  {order.status === 'out_for_delivery'
+                  {hasLiveDriverGps
+                    ? 'تتبع GPS حقيقي مباشر من جوال المندوب'
+                    : order.status === 'out_for_delivery'
                     ? 'جاري توصيل طلبك الآن على المسار'
                     : order.status === 'completed'
                     ? 'وصل الطلب إلى وجهتك'
-                    : 'خريطة مسار الطلب المباشرة'}
+                    : 'خريطة مسار التوصيل الحقيقية'}
                 </span>
               </div>
               <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-200 font-bold tabular-nums">
@@ -308,201 +533,78 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
               </span>
             </div>
 
-            <div className="relative w-full aspect-[800/320] min-h-[210px]">
-              <svg
-                viewBox="0 0 800 320"
-                className="w-full h-full block select-none"
-                preserveAspectRatio="xMidYMid slice"
-              >
-                <defs>
-                  <radialGradient id="cityGlow" cx="50%" cy="50%" r="65%">
-                    <stop offset="0%" stopColor="#1D160B" />
-                    <stop offset="100%" stopColor="#070605" />
-                  </radialGradient>
-                  <radialGradient id="lampGlow" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.45" />
-                    <stop offset="100%" stopColor="#F59E0B" stopOpacity="0" />
-                  </radialGradient>
-                  <linearGradient id="activeRouteGrad" x1="100%" y1="100%" x2="0%" y2="0%">
-                    <stop offset="0%" stopColor="#F59E0B" />
-                    <stop offset="50%" stopColor="#FBBF24" />
-                    <stop offset="100%" stopColor="#10B981" />
-                  </linearGradient>
-                  <filter id="neonAmber" x="-30%" y="-30%" width="160%" height="160%">
-                    <feGaussianBlur stdDeviation="3.5" result="blur" />
-                    <feMerge>
-                      <feMergeNode in="blur" />
-                      <feMergeNode in="SourceGraphic" />
-                    </feMerge>
-                  </filter>
-                </defs>
-
-                {/* City Base */}
-                <rect width="800" height="320" fill="url(#cityGlow)" />
-
-                {/* Architectural City Blocks */}
-                <g fill="#12100E" stroke="#1F1B15" strokeWidth="1.2">
-                  <rect x="40" y="22" width="110" height="44" rx="8" />
-                  <rect x="175" y="22" width="120" height="44" rx="8" />
-                  <rect x="355" y="22" width="135" height="44" rx="8" />
-                  <rect x="550" y="22" width="190" height="58" rx="8" />
-
-                  <rect x="40" y="112" width="90" height="90" rx="8" />
-                  <rect x="160" y="112" width="130" height="72" rx="8" />
-                  <rect x="352" y="106" width="142" height="28" rx="6" />
-                  <rect x="552" y="110" width="102" height="95" rx="8" />
-                  <rect x="680" y="110" width="84" height="95" rx="8" />
-
-                  <rect x="40" y="228" width="150" height="65" rx="8" />
-                  <rect x="218" y="182" width="175" height="45" rx="8" />
-                  <rect x="218" y="246" width="265" height="50" rx="8" />
-                  <rect x="552" y="268" width="190" height="34" rx="8" />
-                </g>
-
-                {/* Subtle Secondary Streets */}
-                <g stroke="#29231B" strokeWidth="8" strokeLinecap="round" fill="none">
-                  <path d="M 0 88 L 800 88" />
-                  <path d="M 0 155 L 800 155" />
-                  <path d="M 0 245 L 800 245" />
-                  <path d="M 145 0 L 145 320" />
-                  <path d="M 320 0 L 320 320" />
-                  <path d="M 520 0 L 520 320" />
-                  <path d="M 665 0 L 665 320" />
-                </g>
-
-                {/* Street Lamp Ambience Along Main Corridor */}
-                {[
-                  [665, 245],
-                  [592, 245],
-                  [520, 200],
-                  [420, 155],
-                  [320, 120],
-                  [220, 88],
-                  [138, 88],
-                ].map(([cx, cy], idx) => (
-                  <g key={idx}>
-                    <circle cx={cx} cy={cy} r="28" fill="url(#lampGlow)" />
-                    <circle cx={cx} cy={cy} r="2.2" fill="#FDE68A" opacity="0.7" />
-                  </g>
-                ))}
-
-                {/* Main Delivery Corridor Asphalt */}
-                <path
-                  d="M 665 245 L 520 245 L 520 155 L 320 155 L 320 88 L 138 88"
-                  stroke="#352B1B"
-                  strokeWidth="14"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  fill="none"
+            <div className="relative w-full min-h-[240px]">
+              {effectiveMapsKey && !forceFallbackMap ? (
+                <APIProvider apiKey={effectiveMapsKey} language="ar">
+                  <LiveGoogleTrackingMap
+                    restaurantPoint={restaurantPoint}
+                    customerPoint={customerPoint}
+                    driverPoint={driverPoint}
+                    hasLiveDriverGps={hasLiveDriverGps}
+                    restaurantName={restaurant.name}
+                    onFallback={() => setForceFallbackMap(true)}
+                  />
+                </APIProvider>
+              ) : (
+                <LiveLeafletTrackingMap
+                  restaurantPoint={restaurantPoint}
+                  customerPoint={customerPoint}
+                  driverPoint={driverPoint}
+                  hasLiveDriverGps={hasLiveDriverGps}
+                  restaurantName={restaurant.name}
                 />
+              )}
 
-                {/* Illuminated Animated Route */}
-                <path
-                  d="M 665 245 L 520 245 L 520 155 L 320 155 L 320 88 L 138 88"
-                  stroke="url(#activeRouteGrad)"
-                  strokeWidth="4.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeDasharray="10 8"
-                  className="animate-route-flow"
-                  filter="url(#neonAmber)"
-                  fill="none"
-                />
+              {/* Map Action Chips */}
+              <div className="p-2.5 bg-[#0E0B08] border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-3 text-[#C7B8A3]">
+                  <span className="inline-flex items-center gap-1">
+                    <Store className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                    <span>المطعم</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>وجهتك</span>
+                  </span>
+                  {hasLiveDriverGps && (
+                    <span className="inline-flex items-center gap-1 text-amber-300 font-bold font-mono-tabular" dir="ltr">
+                      Driver GPS: {order.driverLat?.toFixed(4)}, {order.driverLng?.toFixed(4)}
+                    </span>
+                  )}
+                </div>
 
-                {/* Restaurant Origin Node */}
-                <g transform="translate(665, 245)">
-                  <circle r="18" fill="#F59E0B" opacity="0.18" />
-                  <circle r="10" fill="#18130D" stroke="#F59E0B" strokeWidth="2.5" />
-                  <circle r="4" fill="#F59E0B" />
-                  <rect x="-48" y="18" width="96" height="22" rx="11" fill="#18130D" stroke="#F59E0B" strokeOpacity="0.45" />
-                  <text
-                    x="0"
-                    y="33"
-                    textAnchor="middle"
-                    fill="#FDE68A"
-                    fontSize="10.5"
-                    fontWeight="700"
-                    fontFamily="Cairo, sans-serif"
-                  >
-                    المطعم
-                  </text>
-                </g>
-
-                {/* Customer Destination Node */}
-                <g transform="translate(138, 88)">
-                  <circle r="20" fill="#10B981" opacity="0.2" />
-                  <circle r="10" fill="#0B1914" stroke="#10B981" strokeWidth="2.5" />
-                  <circle r="4" fill="#34D399" />
-                  <rect x="-54" y="-38" width="108" height="22" rx="11" fill="#0B1914" stroke="#10B981" strokeOpacity="0.55" />
-                  <text
-                    x="0"
-                    y="-23"
-                    textAnchor="middle"
-                    fill="#A7F3D0"
-                    fontSize="10.5"
-                    fontWeight="700"
-                    fontFamily="Cairo, sans-serif"
-                  >
-                    موقعك للتوصيل
-                  </text>
-                </g>
-
-                {/* Animated Moving Courier Light Beacon ("منور متحرك") */}
-                {order.status !== 'cancelled' && (
-                  <g
-                    transform={`translate(${courierPos.x.toFixed(1)}, ${courierPos.y.toFixed(1)})`}
-                    style={{ transition: 'transform 0.9s cubic-bezier(0.22, 1, 0.36, 1)' }}
-                  >
-                    <circle r="24" fill="#FBBF24" opacity="0.22" className="animate-courier-beacon" />
-                    <circle r="14" fill="#F59E0B" opacity="0.45" filter="url(#neonAmber)" />
-                    <circle r="10" fill="#FFFBEB" stroke="#D97706" strokeWidth="2.5" />
-                    <text
-                      x="0"
-                      y="3.5"
-                      textAnchor="middle"
-                      fill="#78350F"
-                      fontSize="10"
-                      fontWeight="900"
+                <div className="flex flex-wrap gap-2">
+                  {(order.deliveryMapUrl || customerPoint) && (
+                    <a
+                      href={
+                        order.deliveryMapUrl ||
+                        `https://www.google.com/maps?q=${customerPoint?.lat},${customerPoint?.lng}`
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 font-bold hover:bg-emerald-900"
                     >
-                      ★
-                    </text>
-                  </g>
-                )}
-              </svg>
-
-              {/* Map Overlay Buttons */}
-              <div className="absolute bottom-3 left-3 flex flex-wrap gap-2">
-                {(order.deliveryMapUrl || (order.deliveryLat !== undefined && order.deliveryLng !== undefined)) && (
-                  <a
-                    href={
-                      order.deliveryMapUrl ||
-                      `https://www.google.com/maps?q=${order.deliveryLat},${order.deliveryLng}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/80 hover:bg-black border border-emerald-500/40 text-[11px] font-bold text-emerald-300 transition-colors"
-                  >
-                    <MapPin className="w-3.5 h-3.5" />
-                    <span>موقع التوصيل على Google Maps</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-                {(restaurant.googleMapsUrl ||
-                  (restaurant.locationLat !== undefined && restaurant.locationLng !== undefined)) && (
-                  <a
-                    href={
-                      restaurant.googleMapsUrl ||
-                      `https://www.google.com/maps?q=${restaurant.locationLat},${restaurant.locationLng}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/80 hover:bg-black border border-amber-500/40 text-[11px] font-bold text-amber-300 transition-colors"
-                  >
-                    <Store className="w-3.5 h-3.5" />
-                    <span>موقع المطعم</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+                      <MapPin className="w-3 h-3" />
+                      <span>موقعك في Google Maps</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {(restaurant.googleMapsUrl || restaurantPoint) && (
+                    <a
+                      href={
+                        restaurant.googleMapsUrl ||
+                        `https://www.google.com/maps?q=${restaurantPoint?.lat},${restaurantPoint?.lng}`
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#191612] border border-amber-500/40 text-amber-300 font-bold hover:bg-amber-950/60"
+                    >
+                      <Store className="w-3 h-3" />
+                      <span>موقع المطعم</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -547,7 +649,6 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
 
           {/* Live Duration Timer + Driver Telemetry Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            {/* Elapsed Time from Acceptance to Completion */}
             <div className="rounded-2xl bg-[#15120E] border border-amber-500/25 p-4 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300">
@@ -581,7 +682,6 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
               </p>
             </div>
 
-            {/* Courier / Driver Details */}
             <div className="rounded-2xl bg-[#15120E] border border-emerald-500/25 p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300">
@@ -589,8 +689,8 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
                   <span>بيانات مندوب التوصيل (الدلفري)</span>
                 </span>
                 {order.estimatedMinutes && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 font-bold">
-                    المدة التقديرية: {order.estimatedMinutes} د
+                  <span className="text-[11px] text-emerald-200 font-bold font-mono-tabular">
+                    ~ {order.estimatedMinutes} د
                   </span>
                 )}
               </div>

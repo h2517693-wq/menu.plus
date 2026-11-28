@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CreditCard, FileCheck2, Lock, ShieldCheck, X } from 'lucide-react';
 import type { Language } from '../types';
 
@@ -16,6 +16,12 @@ export function LegalPoliciesModal({
   onClose,
 }: LegalPoliciesModalProps) {
   const [activeTab, setActiveTab] = useState<'terms' | 'privacy' | 'payment'>(initialTab);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   if (!open) return null;
   const isAr = lang === 'ar';
@@ -48,8 +54,8 @@ export function LegalPoliciesModal({
             </h2>
             <p className="text-xs text-[#A89D8D] mt-0.5">
               {isAr
-                ? 'منصة Menu Plus لإدارة القوائم الرقمية والطلبات للمطاعم والمقاهي'
-                : 'Menu Plus SaaS Platform Legal & Billing Disclosures'}
+                ? 'منصة Menu Plus — المقر الرئيسي: دبي، الإمارات العربية المتحدة · محدثة لعام 2026'
+                : 'Menu Plus SaaS Platform — HQ: Dubai, UAE · Updated 2026'}
             </p>
           </div>
         </div>
@@ -87,23 +93,28 @@ export function LegalPoliciesModal({
               <ul className="space-y-2.5 list-disc list-inside text-[#D6CCB9]">
                 <li>
                   {isAr
-                    ? 'توفّر منصة Menu Plus أدوات رقمية لإنشاء قوائم الطعام (QR)، إدارة الطاولات والحجوزات، واستقبال طلبات العملاء وإصدار الفواتير الحرارية.'
-                    : 'Menu Plus provides SaaS tools for digital QR menus, table reservations, order management, and thermal receipts.'}
+                    ? 'تقدّم منصة Menu Plus (ومقرها الرئيسي دبي، الإمارات العربية المتحدة) نظاماً سحابياً متكاملاً لإنشاء القوائم الرقمية (QR)، وإدارة الطلبات المباشرة في لوحة التحكم، وحجوزات الطاولات المؤقتة، والربط مع الطابعات الحرارية عبر IP وجسر الطباعة المحلي.'
+                    : 'Menu Plus (headquartered in Dubai, UAE) provides a cloud hospitality platform for digital QR menus, direct dashboard order routing, timed table reservations, and LAN IP / Local Print Bridge thermal POS integration.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'يتحمّل صاحب المطعم كامل المسؤولية عن صحة الأسعار، العملات المختارة، أوصاف الأطباق، السعرات الحرارية المعلنة، وجودة التحضير والتوصيل للعملاء.'
-                    : 'Restaurant owners are solely responsible for menu prices, currencies, dish descriptions, nutritional/calorie figures, and fulfillment.'}
+                    ? 'تصل طلبات الزبائن (طاولة، استلام، أو توصيل) مباشرة إلى لوحة تحكم المطعم وفواتيره الحرارية دون اعتماد على واتساب؛ ويبقى رقم الهاتف وواتساب المطعم اختياريين للتواصل المباشر مع الضيف عند رغبته.'
+                    : 'All customer orders (dine-in, pickup, and delivery) arrive directly in your restaurant dashboard and thermal printers; WhatsApp and phone numbers are optional direct contact channels.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'يُمنح كل حساب مطعم جديد فترة تجربة مجانية لمدة 7 أيام بكامل الصلاحيات. عند انتهاء التجربة دون اشتراك، تتوقف التعديلات والطلبات مؤقتاً مع إبقاء 4 أصناف ظاهرة.'
-                    : 'New restaurants receive a 7-day full-access free trial. After expiration without subscription, editing and ordering pause with 4 public items visible.'}
+                    ? 'يتحمّل مالك المطعم كامل المسؤولية عن دقة الأسعار، العملة، السعرات الحرارية، مسببات الحساسية، ومواعيد حجز الطاولات (من الساعة إلى الساعة) وتحديث إتاحتها عند المغادرة المبكرة.'
+                    : 'Restaurant owners are solely responsible for menu prices, currencies, calorie disclosures, allergens, and managing timed table reservation windows and early releases.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'يجب أن تكون أرقام الهاتف والواتساب المسجلة صحيحة لتسهيل استلام الطلبات وإشعارات الحجز.'
-                    : 'Registered phone and WhatsApp numbers must be accurate to receive customer orders and reservation alerts.'}
+                    ? 'صلاحية دعوة أو إزالة المشرفين محصورة بالمالك الأصلي للحساب فقط، ويُشترط إدخال رمز إلغاء الطلبات المعتمد لإلغاء أي طلب لضمان الحوكمة ومنع التلاعب.'
+                    : 'Only the primary restaurant owner may invite or remove supervisors, and cancelling any order enforces the platform Order Cancellation PIN.'}
+                </li>
+                <li>
+                  {isAr
+                    ? 'يُمنح كل حساب مطعم جديد تجربة مجانية 7 أيام (حتى 15 صنفاً مع قفل الطابعات حتى الاشتراك)، وعند الاشتراك تسري حدود الباقة المختارة (30 صنفاً وطابعة واحدة للأساسية، 75 صنفاً للاحترافية، وغير محدود لباقة الأعمال).'
+                    : 'Every new account includes a 7-day free trial (15 dishes max, printers locked until subscribing); upon subscribing, tier quotas apply (30 dishes + 1 printer on Starter, 75 dishes on Pro, unlimited on Enterprise).'}
                 </li>
               </ul>
             </>
@@ -117,28 +128,28 @@ export function LegalPoliciesModal({
               <ul className="space-y-2.5 list-disc list-inside text-[#D6CCB9]">
                 <li>
                   {isAr
-                    ? 'نجمع فقط البيانات اللازمة لتشغيل حساب المطعم والطلبات (الاسم، البريد الإلكتروني، رقم الهاتف/الواتساب، وبيانات المنيو والطلبات).'
-                    : 'We collect only operational data required for accounts and orders (name, email, phone/WhatsApp, menu items, and orders).'}
+                    ? 'نجمع فقط البيانات التشغيلية الضرورية لتشغيل حساب مطعمك وطلبات ضيوفك (الاسم، البريد الإلكتروني، رقم الهاتف، تفاصيل المنيو، الطلبات، وإحداثيات التوصيل).'
+                    : 'We collect only operational data strictly needed to run your restaurant and orders (name, email, phone, menu catalog, orders, and delivery coordinates).'}
                 </li>
                 <li>
                   {isAr
-                    ? 'لا تبيع المنصة أو تشارك بيانات أصحاب المطاعم أو زبائنهم مع أي أطراف تسويقية خارجية.'
-                    : 'Menu Plus never sells or shares restaurant or customer data with third-party advertisers.'}
+                    ? 'لا تبيع منصة Menu Plus بيانات أصحاب المطاعم أو عملائهم ولا تشاركها مع أي جهات إعلانية، وتبقى بيانات كل مطعم معزولة بالكامل عن بقية الحسابات.'
+                    : 'Menu Plus never sells or shares restaurant or guest data with advertisers; every restaurant workspace is strictly isolated.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'تُحمى كلمات المرور بتشفير أحادي الاتجاه (scrypt) على الخادم، وتُدار صلاحيات لوحة المنصة عبر رمز دخول مشفر خاص بمالك المنصة فقط.'
-                    : 'Passwords are protected with server-side salted scrypt hashing and platform admin tools are isolated behind server verification.'}
+                    ? 'تُحمى كلمات المرور بتشفير أحادي الاتجاه (scrypt) على الخادم، كما يعمل المساعد الذكي ضمن نطاق إرشاد مطعمك فقط دون أي وصول لبيانات المطاعم الأخرى أو المفاتيح السرية.'
+                    : 'Passwords use salted server-side scrypt hashing, and the Smart Assistant operates strictly within your own restaurant guidance scope.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'بيانات الطلبات التي يرسلها الزبون (الاسم، الهاتف، وعنوان التوصيل) تُستخدم حصراً لتنفيذ الطلب وإرسال الإيصال والتواصل عبر واتساب المطعم.'
-                    : 'Customer order info (name, phone, delivery details) is strictly used to fulfill the order and notify the restaurant.'}
+                    ? 'عند اختيار العميل التوصيل، تُستخدم خرائط التحديد التفاعلية (Leaflet / OpenStreetMap أو Google Maps عند تفعيلها) وخدمات تحديد الموقع فقط لإيصال الطلب بدقة وعرض مسار المندوب للعميل.'
+                    : 'Delivery map pinning (via interactive Leaflet / OpenStreetMap or optional Google Maps) and geolocation are used solely for accurate drop-off and live courier tracking.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'يستخدم نموذج التوصيل خرائط Google التفاعلية عند اختيارك تحديد العنوان، ويخضع استخدام الخريطة لشروط خدمة Google Maps وسياسة خصوصية Google.'
-                    : 'Delivery address selection integrates Google Maps features subject to the Google Maps End User Terms of Service and Google Privacy Policy.'}
+                    ? 'أداة جسر الطباعة المحلية (Windows .bat / Mac & Linux .sh) تعمل محلياً على شبكة مطعمك الداخلية فقط لتمرير أوامر الطابعة ولا ترفع أي بيانات شخصية لأطراف خارجية.'
+                    : 'The optional Local Print Bridge runs strictly inside your cashier network to forward ESC/POS print bytes without transmitting external telemetry.'}
                 </li>
               </ul>
             </>
@@ -152,23 +163,23 @@ export function LegalPoliciesModal({
               <ul className="space-y-2.5 list-disc list-inside text-[#D6CCB9]">
                 <li>
                   {isAr
-                    ? 'تتم جميع عمليات الدفع الإلكتروني بأمان تام عبر بوابة PayPal الرسمية، سواء بحساب PayPal أو مباشرة بالبطاقة البنكية (Visa / Mastercard) دون الحاجة لحساب PayPal.'
-                    : 'All subscription payments are securely processed through PayPal using either a PayPal account or Visa/Mastercard guest checkout.'}
+                    ? 'تتم جميع مدفوعات الاشتراكات إلكترونياً بأمان تام عبر بوابة PayPal الرسمية (بحساب PayPal أو مباشرة بالبطاقة البنكية Visa / Mastercard دون الحاجة لحساب).'
+                    : 'All subscription payments are processed securely via official PayPal checkout (PayPal balance or Visa/Mastercard guest checkout).'}
                 </li>
                 <li>
                   {isAr
-                    ? 'لا تقوم منصة Menu Plus بتخزين أو الاطلاع على أرقام البطاقات البنكية أو رموز الأمان (CVV) في خوادمها مطلقاً.'
-                    : 'Menu Plus never stores or accesses credit/debit card numbers or CVV codes on its servers.'}
+                    ? 'لا تقوم منصة Menu Plus بتخزين أو قراءة أرقام البطاقات البنكية أو رموز الأمان (CVV) على خوادمها مطلقاً، وتُوثّق كل عملية دفع عبر مطابقة خادم PayPal (Capture Verification) قبل التفعيل.'
+                    : 'Menu Plus never stores card numbers or CVV codes, and performs server-side PayPal capture verification before activating any plan.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'يُفعّل الاشتراك وتُزال عبارة «طُوّر بواسطة Menu Plus» فور تأكيد الدفع من PayPal، مع تسجيل رقم العملية المرجعي في سجل الفواتير.'
-                    : 'Subscriptions activate immediately upon verified PayPal capture, removing Menu Plus branding and issuing a billing reference.'}
+                    ? 'باقات الاشتراك واضحة ومفصولة الصلاحيات: الأساسية ($9.99/شهر أو $99.99/سنة)، الاحترافية ($14.99/شهر أو $149.99/سنة)، والأعمال ($19.99/شهر أو $199.99/سنة)؛ ويزال شعار «طُوّر بواسطة Menu Plus» تلقائياً عند التفعيل.'
+                    : 'Transparent tier entitlements: Starter ($9.99/mo), Pro ($14.99/mo), and Enterprise ($19.99/mo). Paid subscriptions automatically remove Menu Plus footer branding.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'في حال تعذّر التفعيل التلقائي بعد إتمام الدفع عبر نافذة PayPal الخارجية، يمكن الضغط على «تحقق وتفعيل الاشتراك الآن» لإتمام المطابقة من الخادم فوراً.'
-                    : 'If returning from the hosted PayPal window, click "Verify & Activate Plan" to finalize capture directly on the server.'}
+                    ? 'عند العودة من نافذة PayPal الخارجية يمكنك استخدام زر «تحقق وتفعيل الاشتراك الآن» لإتمام المطابقة الفورية من الخادم واستلام رقم العملية المرجعي في سجل الفواتير.'
+                    : 'When returning from hosted PayPal checkout, click "Verify & Activate Plan" for immediate server verification and billing receipt logging.'}
                 </li>
               </ul>
             </>

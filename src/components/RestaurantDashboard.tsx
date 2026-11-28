@@ -10,6 +10,7 @@ import {
   Building2,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -26,12 +27,14 @@ import {
   Image as ImageIcon,
   Info,
   Instagram,
+  KeyRound,
   Lock,
   LogOut,
   Mail,
   MapPin,
   Menu,
   MessageCircle,
+  Monitor,
   Navigation,
   Palette,
   Phone,
@@ -39,6 +42,7 @@ import {
   Printer,
   QrCode,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
@@ -46,29 +50,41 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Store,
   Timer,
   Trash2,
   Truck,
+  Usb,
   User,
   Users,
   UtensilsCrossed,
   Volume2,
   VolumeX,
+  Wifi,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import {
   clearAllNotifications,
   createCategory,
   createItem,
   createRestaurant,
   createTable,
+  createWaiter,
   deleteCategory,
   deleteItem,
   deleteNotification,
   deleteTable,
+  deleteWaiter,
+  generatePrinterPairingToken,
+  inviteSupervisor,
   markNotificationsRead,
+  queueCloudPrintJob,
+  releaseTableEarly,
+  removeSupervisor,
+  testNetworkPrinter,
   updateItem,
   updateOrderStatus,
   updateOrderTracking,
@@ -80,13 +96,21 @@ import { SUPPORTED_CURRENCIES } from '../lib/currencies';
 import { downloadOrdersReportPdf } from '../lib/pdfExport';
 import { playOrderAlertSound } from '../lib/soundAlerts';
 import {
+  buildEscPosReceiptBytes,
+  buildPlainReceiptText,
+  checkLocalBridgeStatus,
   createSampleTestOrder,
+  downloadUnixPrintBridgeSh,
+  downloadWindowsPrintBridgeBat,
   getBrowserHardwarePrintSupport,
   pairSerialThermalPrinter,
   pairUsbThermalPrinter,
+  printOrderAcrossPrinters,
   printOrderToRegisteredPrinter,
+  uint8ArrayToBase64,
 } from '../lib/thermalPrinter';
 import {
+  FREE_TRIAL_LIMITS,
   SUBSCRIPTION_PLANS,
   type AccentTheme,
   type BillingCycle,
@@ -101,12 +125,15 @@ import {
   type PrinterConfig,
   type PrinterConnectionType,
   type PrinterPaperWidth,
+  type PrinterTriggerMode,
   type PublicPlatformConfig,
   type PublicUser,
   type ReservationStatus,
   type Restaurant,
   type RestaurantNotification,
+  type RestaurantSupervisor,
   type RestaurantTable,
+  type RestaurantWaiter,
   type TableReservation,
   type TableStatus,
   type TableType,
@@ -136,6 +163,9 @@ interface RestaurantDashboardProps {
   orders: CustomerOrder[];
   reservations: TableReservation[];
   notifications: RestaurantNotification[];
+  supervisors?: RestaurantSupervisor[];
+  waiters?: RestaurantWaiter[];
+  isOwner?: boolean;
   trialDaysRemaining?: number;
   isSubscriptionExpired?: boolean;
   config: PublicPlatformConfig;
@@ -146,7 +176,7 @@ interface RestaurantDashboardProps {
   onOpenPublicMenu: (slug: string) => void;
   initialPlanSelection?: { planId: PlanId; cycle: BillingCycle } | null;
   onClearInitialPlan?: () => void;
-  onOpenLegal?: () => void;
+  onOpenLegal?: (tab?: 'terms' | 'privacy' | 'payment') => void;
 }
 
 type DashTab =
@@ -301,6 +331,9 @@ export function RestaurantDashboard({
   orders,
   reservations,
   notifications,
+  supervisors = [],
+  waiters = [],
+  isOwner = true,
   trialDaysRemaining = 7,
   isSubscriptionExpired = false,
   config,
@@ -478,9 +511,108 @@ export function RestaurantDashboard({
   const [printerBaudRate, setPrinterBaudRate] = useState<number>(
     restaurant.printerConfig?.serialBaudRate || 9600
   );
+  const [printerIpAddress, setPrinterIpAddress] = useState<string>(
+    restaurant.printerConfig?.ipAddress || '192.168.1.100'
+  );
+  const [printerPort, setPrinterPort] = useState<number>(
+    restaurant.printerConfig?.port || 9100
+  );
+  const [printerUseLocalBridge, setPrinterUseLocalBridge] = useState<boolean>(
+    restaurant.printerConfig?.useLocalBridge !== false
+  );
+  const [printerBridgeUrl, setPrinterBridgeUrl] = useState<string>(
+    restaurant.printerConfig?.bridgeUrl || 'http://127.0.0.1:9191'
+  );
+  const [bridgeStatus, setBridgeStatus] = useState<'idle' | 'checking' | 'online' | 'offline'>('idle');
+  const [bridgeInfo, setBridgeInfo] = useState<string>('');
+  const [tcpTestMessage, setTcpTestMessage] = useState<string>('');
+  const [printLogs, setPrintLogs] = useState<
+    Array<{ id: string; orderNumber: string; printerName: string; method: string; target?: string; at: string }>
+  >([]);
+  const [printersList, setPrintersList] = useState<PrinterConfig[]>(() =>
+    Array.isArray(restaurant.printers) && restaurant.printers.length > 0
+      ? restaurant.printers
+      : restaurant.printerConfig
+      ? [{ id: 'prt_1', isPrimary: true, categoryIds: [], ...restaurant.printerConfig }]
+      : [
+          {
+            id: 'prt_1',
+            registered: false,
+            printerName: '',
+            connectionType: 'network',
+            paperWidth: '80mm',
+            autoPrintNewOrders: false,
+            autoCut: true,
+            copies: 1,
+            isPrimary: true,
+            categoryIds: [],
+            ipAddress: '192.168.1.100',
+            port: 9100,
+            useLocalBridge: true,
+            bridgeUrl: 'http://127.0.0.1:9191',
+          },
+        ]
+  );
+  const [pairingToken, setPairingToken] = useState<string>(restaurant.printerPairingToken || '');
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [copiedPairingToken, setCopiedPairingToken] = useState(false);
+  const [androidQrDataUrl, setAndroidQrDataUrl] = useState<string>('');
+  const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [editingPrinterId, setEditingPrinterId] = useState<string | null>(null);
+  const [modalPrinterName, setModalPrinterName] = useState('');
+  const [modalConnectionType, setModalConnectionType] = useState<PrinterConnectionType>('bridge');
+  const [modalDeviceTab, setModalDeviceTab] = useState<'desktop' | 'android'>('desktop');
+  const [modalLanExpanded, setModalLanExpanded] = useState(false);
+  const [modalIpAddress, setModalIpAddress] = useState('192.168.1.100');
+  const [modalPortInput, setModalPortInput] = useState('9100');
+  const [modalAutoPrint, setModalAutoPrint] = useState(true);
+  const [modalOrderTypes, setModalOrderTypes] = useState<Array<'delivery' | 'pickup' | 'dine_in'>>([
+    'delivery',
+    'pickup',
+    'dine_in',
+  ]);
+  const [modalPrintTrigger, setModalPrintTrigger] = useState<PrinterTriggerMode>('on_create');
+  const [modalPaperWidth, setModalPaperWidth] = useState<PrinterPaperWidth>('80mm');
+  const [modalCopies, setModalCopies] = useState(1);
+  const [modalAutoCut, setModalAutoCut] = useState(true);
+  const [modalIsDefault, setModalIsDefault] = useState(true);
+  const [modalEnabled, setModalEnabled] = useState(true);
+  const [modalCategoryIds, setModalCategoryIds] = useState<string[]>([]);
+  const [modalHeaderNote, setModalHeaderNote] = useState('');
+  const [modalFooterNote, setModalFooterNote] = useState('');
+  const [modalVendorId, setModalVendorId] = useState<number | undefined>(undefined);
+  const [modalProductId, setModalProductId] = useState<number | undefined>(undefined);
+  const [modalBaudRate, setModalBaudRate] = useState<number>(9600);
+  const [modalTcpTestMsg, setModalTcpTestMsg] = useState('');
   const [printerBusy, setPrinterBusy] = useState(false);
   const [printingOrderId, setPrintingOrderId] = useState<string | null>(null);
+  const [releasingTableId, setReleasingTableId] = useState<string | null>(null);
   const seenOrderIdsRef = useRef<{ restId: string; ids: Set<string> } | null>(null);
+  const syncedRestIdRef = useRef<string | null>(null);
+
+  // Order Cancellation PIN Modal
+  const [cancelModalOrder, setCancelModalOrder] = useState<CustomerOrder | null>(null);
+  const [cancelPinInput, setCancelPinInput] = useState('');
+  const [cancelPinError, setCancelPinError] = useState('');
+  const [cancelPinBusy, setCancelPinBusy] = useState(false);
+
+  // Unified Incoming Queue filter + Shared Driver link copy state
+  const [queueFilter, setQueueFilter] = useState<'all' | 'delivery' | 'pickup' | 'dine_in'>('all');
+  const [copiedDriverUrl, setCopiedDriverUrl] = useState(false);
+
+  // Table Reservation Cancel Reason Modal
+  const [cancelResModal, setCancelResModal] = useState<TableReservation | null>(null);
+  const [cancelResReason, setCancelResReason] = useState('');
+  const [cancelResBusy, setCancelResBusy] = useState(false);
+
+  // Multi-Admin Supervisors & Waiters state
+  const [supName, setSupName] = useState('');
+  const [supEmail, setSupEmail] = useState('');
+  const [supBusy, setSupBusy] = useState(false);
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+  const [waiterName, setWaiterName] = useState('');
+  const [waiterPhone, setWaiterPhone] = useState('');
+  const [waiterBusy, setWaiterBusy] = useState(false);
 
   useEffect(() => {
     setOptimisticReadAt(0);
@@ -488,12 +620,39 @@ export function RestaurantDashboard({
   }, [restaurant.id]);
 
   useEffect(() => {
-    if (tab !== 'orders') return;
+    if (tab !== 'orders' && tab !== 'tables') return;
     const t = window.setInterval(() => setNowOrderTickMs(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [tab]);
 
+  // Generate scannable QR code whenever pairingToken updates
   useEffect(() => {
+    if (!pairingToken) {
+      setAndroidQrDataUrl('');
+      return;
+    }
+    const bridgeStationUrl = `${window.location.origin}/?printer_bridge=${encodeURIComponent(
+      pairingToken
+    )}`;
+    QRCode.toDataURL(bridgeStationUrl, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#090807', light: '#FFFFFF' },
+    })
+      .then((url) => setAndroidQrDataUrl(url))
+      .catch(() => setAndroidQrDataUrl(''));
+  }, [pairingToken]);
+
+  // Sync form inputs ONLY when switching restaurant ID — NEVER wipe active edits during 10s background poll
+  useEffect(() => {
+    if (restaurant.printerPairingToken && !pairingToken) {
+      setPairingToken(restaurant.printerPairingToken);
+    }
+    if (syncedRestIdRef.current === restaurant.id) {
+      return;
+    }
+    syncedRestIdRef.current = restaurant.id;
+
     setBrandName(restaurant.name);
     setBrandNameEn(restaurant.nameEn);
     setBrandTagline(restaurant.tagline);
@@ -528,7 +687,7 @@ export function RestaurantDashboard({
     setSocSnapchat(restaurant.socialLinks?.snapchat || '');
     setPrinterRegistered(Boolean(restaurant.printerConfig?.registered));
     setPrinterName(restaurant.printerConfig?.printerName || '');
-    setPrinterConnectionType(restaurant.printerConfig?.connectionType || 'system');
+    setPrinterConnectionType(restaurant.printerConfig?.connectionType || 'bridge');
     setPrinterPaperWidth(restaurant.printerConfig?.paperWidth || '80mm');
     setPrinterAutoPrint(Boolean(restaurant.printerConfig?.autoPrintNewOrders));
     setPrinterAutoCut(restaurant.printerConfig?.autoCut !== false);
@@ -538,7 +697,19 @@ export function RestaurantDashboard({
     setPrinterVendorId(restaurant.printerConfig?.usbVendorId);
     setPrinterProductId(restaurant.printerConfig?.usbProductId);
     setPrinterBaudRate(restaurant.printerConfig?.serialBaudRate || 9600);
-  }, [restaurant]);
+    setPrinterIpAddress(restaurant.printerConfig?.ipAddress || '192.168.1.100');
+    setPrinterPort(restaurant.printerConfig?.port || 9100);
+    setPrinterUseLocalBridge(restaurant.printerConfig?.useLocalBridge !== false);
+    setPrinterBridgeUrl(restaurant.printerConfig?.bridgeUrl || 'http://127.0.0.1:9191');
+    setPairingToken(restaurant.printerPairingToken || '');
+    setPrintersList(
+      Array.isArray(restaurant.printers) && restaurant.printers.length > 0
+        ? restaurant.printers
+        : restaurant.printerConfig
+        ? [{ id: 'prt_1', isPrimary: true, categoryIds: [], ...restaurant.printerConfig }]
+        : []
+    );
+  }, [restaurant, pairingToken]);
 
   // Ctrl+K shortcut for search bar (like screenshot)
   useEffect(() => {
@@ -582,11 +753,19 @@ export function RestaurantDashboard({
       );
       orders.forEach((o) => seenOrderIdsRef.current!.ids.add(o.id));
       if (
+        !isTrial &&
+        !isExpired &&
         freshNewOrders.length > 0 &&
-        restaurant.printerConfig?.registered &&
-        restaurant.printerConfig?.autoPrintNewOrders
+        (restaurant.printerConfig?.registered || printersList.some((p) => p.registered))
       ) {
-        printOrderToRegisteredPrinter(freshNewOrders[0], restaurant, lang).catch((err) => {
+        printOrderAcrossPrinters(
+          freshNewOrders[0],
+          { ...restaurant, printers: printersList },
+          lang,
+          items,
+          true,
+          token
+        ).catch((err) => {
           setStatusError(
             err instanceof Error
               ? err.message
@@ -629,17 +808,29 @@ export function RestaurantDashboard({
 
   const currentPlan =
     SUBSCRIPTION_PLANS.find((p) => p.id === restaurant.planId) || SUBSCRIPTION_PLANS[0];
-  const effectivePlanId: PlanId = isTrial ? 'enterprise' : restaurant.planId;
-  const effectivePlanLimits =
+  const effectivePlanId: PlanId = isTrial ? 'starter' : restaurant.planId;
+  const basePlanLimits =
     SUBSCRIPTION_PLANS.find((p) => p.id === effectivePlanId) || SUBSCRIPTION_PLANS[0];
-  const canUseTables = effectivePlanId === 'pro' || effectivePlanId === 'enterprise';
-  const canUseThermalPrinter = effectivePlanId === 'pro' || effectivePlanId === 'enterprise';
-  const canUseChefFeatured = effectivePlanId === 'pro' || effectivePlanId === 'enterprise';
-  const canUseEnterpriseAnalytics = effectivePlanId === 'enterprise';
+  const effectivePlanLimits = isExpired
+    ? { maxItems: 4, maxCategories: 2, maxBranches: 1, maxTables: 0 }
+    : isTrial
+    ? FREE_TRIAL_LIMITS
+    : basePlanLimits;
+  const canUseTables = !isExpired && (isTrial || restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
+  const canUseThermalPrinter = !isTrial && !isExpired;
+  const canUseMultiPrinter =
+    !isTrial && !isExpired && (restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
+  const canUseChefFeatured =
+    !isExpired && (isTrial || restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
+  const canUseEnterpriseAnalytics = !isTrial && !isExpired && restaurant.planId === 'enterprise';
+  const isPaidEnterprise = !isTrial && !isExpired && restaurant.planId === 'enterprise';
+  const canShowUpgrade = isTrial || isExpired || restaurant.planId !== 'enterprise';
   const itemsLimitReached =
     effectivePlanLimits.maxItems !== -1 && items.length >= effectivePlanLimits.maxItems;
   const categoriesLimitReached =
     effectivePlanLimits.maxCategories !== -1 && categories.length >= effectivePlanLimits.maxCategories;
+  const tablesLimitReached =
+    effectivePlanLimits.maxTables !== -1 && tables.length >= effectivePlanLimits.maxTables;
   const branchesLimitReached = restaurants.length >= effectivePlanLimits.maxBranches;
 
   const [upgradePrompt, setUpgradePrompt] = useState<{
@@ -927,13 +1118,17 @@ export function RestaurantDashboard({
   const openNewItemModal = () => {
     if (guardExpired()) return;
     if (itemsLimitReached) {
-      const nextPlan: PlanId = effectivePlanId === 'starter' ? 'pro' : 'enterprise';
+      const nextPlan: PlanId = isTrial ? 'starter' : effectivePlanId === 'starter' ? 'pro' : 'enterprise';
       requestUpgrade(
         nextPlan,
         `وصلت للحد الأقصى للأصناف (${effectivePlanLimits.maxItems} صنفاً)`,
         `Dish Limit Reached (${effectivePlanLimits.maxItems})`,
-        `أضفت ${items.length} من أصل ${effectivePlanLimits.maxItems} صنفاً متاحاً في باقتك الحالية (${currentPlan.nameAr}). قم بترقية الباقة الآن لإضافة المزيد من الأصناف.`,
-        `You have reached the ${effectivePlanLimits.maxItems}-dish limit on ${currentPlan.nameEn}. Upgrade your plan to add more dishes.`
+        isTrial
+          ? `الخطة المجانية تسمح بـ ${effectivePlanLimits.maxItems} صنفاً كحد أقصى. اشترك في الباقة الأساسية (30 صنفاً) أو الاحترافية (75 صنفاً) أو باقة الأعمال لإضافة المزيد.`
+          : `أضفت ${items.length} من أصل ${effectivePlanLimits.maxItems} صنفاً متاحاً في باقتك الحالية (${currentPlan.nameAr}). قم بترقية الباقة الآن لإضافة المزيد من الأصناف.`,
+        isTrial
+          ? `Free Trial supports up to ${effectivePlanLimits.maxItems} dishes. Subscribe to Starter (30), Pro (75), or Enterprise (unlimited) to add more.`
+          : `You have reached the ${effectivePlanLimits.maxItems}-dish limit on ${currentPlan.nameEn}. Upgrade your plan to add more dishes.`
       );
       return;
     }
@@ -1112,6 +1307,16 @@ export function RestaurantDashboard({
   const handleAddTable = async (e: React.FormEvent) => {
     e.preventDefault();
     if (guardExpired() || !newTableNumber.trim()) return;
+    if (tablesLimitReached) {
+      requestUpgrade(
+        'enterprise',
+        `وصلت للحد الأقصى للطاولات (${effectivePlanLimits.maxTables} طاولة)`,
+        `Table Limit Reached (${effectivePlanLimits.maxTables})`,
+        `باقتك الحالية (${currentPlan.nameAr}) تسمح بإدارة ${effectivePlanLimits.maxTables} طاولة كحد أقصى. قم بالترقية إلى باقة الأعمال ($19.99) للحصول على طاولات غير محدودة.`,
+        `Your current plan (${currentPlan.nameEn}) supports up to ${effectivePlanLimits.maxTables} tables. Upgrade to Enterprise ($19.99) for unlimited tables.`
+      );
+      return;
+    }
     setTableBusy(true);
     setStatusError('');
     try {
@@ -1145,6 +1350,25 @@ export function RestaurantDashboard({
     }
   };
 
+  const handleReleaseTableEarly = async (tableId: string) => {
+    if (guardExpired()) return;
+    setReleasingTableId(tableId);
+    setStatusError('');
+    try {
+      await releaseTableEarly(token, tableId);
+      await onRefresh(restaurant.id);
+      showNotice(
+        isAr
+          ? 'تم تسجيل المغادرة المبكرة وأصبحت الطاولة متاحة للحجز الفوري الآن.'
+          : 'Table released early and is now available for booking.'
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر تحرير الطاولة.');
+    } finally {
+      setReleasingTableId(null);
+    }
+  };
+
   const handleDeleteTable = async (tableId: string) => {
     if (guardExpired()) return;
     try {
@@ -1158,8 +1382,16 @@ export function RestaurantDashboard({
 
   const handleOrderStatusChange = async (orderId: string, status: OrderStatus) => {
     if (guardExpired()) return;
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (status === 'cancelled') {
+      if (targetOrder) {
+        setCancelModalOrder(targetOrder);
+        setCancelPinInput('');
+        setCancelPinError('');
+      }
+      return;
+    }
     try {
-      const targetOrder = orders.find((o) => o.id === orderId);
       const draft = driverDrafts[orderId];
       await updateOrderStatus(
         token,
@@ -1178,10 +1410,15 @@ export function RestaurantDashboard({
         status === 'accepted' &&
         targetOrder &&
         targetOrder.status === 'pending' &&
-        restaurant.printerConfig?.registered &&
-        restaurant.printerConfig?.autoPrintNewOrders
+        (restaurant.printerConfig?.registered || printersList.some((p) => p.registered))
       ) {
-        printOrderToRegisteredPrinter(targetOrder, restaurant, lang).catch((err) => {
+        printOrderAcrossPrinters(
+          targetOrder,
+          { ...restaurant, printers: printersList },
+          lang,
+          items,
+          true
+        ).catch((err) => {
           setStatusError(
             err instanceof Error
               ? err.message
@@ -1204,16 +1441,39 @@ export function RestaurantDashboard({
           ? isAr
             ? 'تم تحديث الطلب إلى جاري التوصيل للعميل.'
             : 'Order marked Out for Delivery.'
-          : status === 'cancelled'
-          ? isAr
-            ? 'تم إلغاء الطلب.'
-            : 'Order cancelled.'
           : isAr
           ? 'تم تحديث حالة الطلب.'
           : 'Order status updated.'
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر تحديث حالة الطلب.');
+    }
+  };
+
+  const handleConfirmCancelOrderWithPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelModalOrder) return;
+    const code = cancelPinInput.trim();
+    if (!code) {
+      setCancelPinError(isAr ? 'يرجى إدخال كود إلغاء الطلب.' : 'Please enter the cancellation code.');
+      return;
+    }
+    setCancelPinBusy(true);
+    setCancelPinError('');
+    try {
+      await updateOrderStatus(token, cancelModalOrder.id, 'cancelled', {
+        cancellationCode: code,
+      });
+      await onRefresh(restaurant.id);
+      setCancelModalOrder(null);
+      setCancelPinInput('');
+      showNotice(isAr ? 'تم إلغاء الطلب بنجاح.' : 'Order cancelled.');
+    } catch (err) {
+      setCancelPinError(
+        err instanceof Error ? err.message : isAr ? 'كود الإلغاء غير صحيح.' : 'Invalid cancellation code.'
+      );
+    } finally {
+      setCancelPinBusy(false);
     }
   };
 
@@ -1258,11 +1518,113 @@ export function RestaurantDashboard({
 
   const handleReservationStatusChange = async (resId: string, status: ReservationStatus) => {
     if (guardExpired()) return;
+    if (status === 'cancelled') {
+      const target = reservations.find((r) => r.id === resId);
+      if (target) {
+        setCancelResModal(target);
+        setCancelResReason('');
+        return;
+      }
+    }
     try {
       await updateReservationStatus(token, resId, status);
       await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم تأكيد الحجز وتحديث حالة الطاولة.' : 'Reservation confirmed.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز.');
+    }
+  };
+
+  const handleConfirmCancelReservation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelResModal) return;
+    setCancelResBusy(true);
+    try {
+      await updateReservationStatus(
+        token,
+        cancelResModal.id,
+        'cancelled',
+        cancelResReason.trim() || undefined
+      );
+      await onRefresh(restaurant.id);
+      setCancelResModal(null);
+      setCancelResReason('');
+      showNotice(isAr ? 'تم إلغاء الحجز وتحرير الطاولة.' : 'Reservation cancelled & table freed.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر إلغاء الحجز.');
+    } finally {
+      setCancelResBusy(false);
+    }
+  };
+
+  const handleInviteSupervisor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner || !supName.trim() || !supEmail.trim()) return;
+    setSupBusy(true);
+    setStatusError('');
+    try {
+      await inviteSupervisor(token, {
+        restaurantId: restaurant.id,
+        name: supName.trim(),
+        email: supEmail.trim(),
+      });
+      setSupName('');
+      setSupEmail('');
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم إنشاء دعوة المشرف وإضافته بنجاح.' : 'Supervisor invited successfully.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر دعوة المشرف.');
+    } finally {
+      setSupBusy(false);
+    }
+  };
+
+  const handleRemoveSupervisor = async (supId: string) => {
+    if (!isOwner) return;
+    setStatusError('');
+    try {
+      await removeSupervisor(token, supId);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تمت إزالة المشرف من المطعم.' : 'Supervisor removed.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر إزالة المشرف.');
+    }
+  };
+
+  const handleAddWaiter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!waiterName.trim() || !waiterPhone.trim()) return;
+    setWaiterBusy(true);
+    setStatusError('');
+    try {
+      const res = await createWaiter(token, {
+        restaurantId: restaurant.id,
+        name: waiterName.trim(),
+        phone: waiterPhone.trim(),
+      });
+      setWaiterName('');
+      setWaiterPhone('');
+      await onRefresh(restaurant.id);
+      showNotice(
+        isAr
+          ? `تمت إضافة الويتر بكود (${res.waiter.waiterCode}) بنجاح.`
+          : `Waiter added with code ${res.waiter.waiterCode}.`
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر إضافة الويتر.');
+    } finally {
+      setWaiterBusy(false);
+    }
+  };
+
+  const handleDeleteWaiter = async (waiterId: string) => {
+    setStatusError('');
+    try {
+      await deleteWaiter(token, waiterId);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حذف الويتر.' : 'Waiter removed.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حذف الويتر.');
     }
   };
 
@@ -1352,94 +1714,324 @@ export function RestaurantDashboard({
     }
   };
 
-  const buildPrinterConfigPayload = (overrides?: Partial<PrinterConfig>): PrinterConfig => ({
-    registered: overrides?.registered ?? printerRegistered,
-    printerName: (overrides?.printerName ?? printerName).trim() || (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer'),
-    connectionType: overrides?.connectionType ?? printerConnectionType,
-    paperWidth: overrides?.paperWidth ?? printerPaperWidth,
-    autoPrintNewOrders: overrides?.autoPrintNewOrders ?? printerAutoPrint,
-    autoCut: overrides?.autoCut ?? printerAutoCut,
-    copies: Math.max(1, Math.min(5, overrides?.copies ?? (Number(printerCopies) || 1))),
-    headerNote: (overrides?.headerNote ?? printerHeaderNote).trim(),
-    footerNote: (overrides?.footerNote ?? printerFooterNote).trim(),
-    usbVendorId: overrides?.usbVendorId !== undefined ? overrides.usbVendorId : printerVendorId,
-    usbProductId: overrides?.usbProductId !== undefined ? overrides.usbProductId : printerProductId,
-    serialBaudRate: overrides?.serialBaudRate ?? printerBaudRate,
-  });
+  const handleEnsurePairingToken = async (rotate = false) => {
+    setPairingBusy(true);
+    setStatusError('');
+    try {
+      const res = await generatePrinterPairingToken(token, restaurant.id, rotate);
+      setPairingToken(res.pairingToken);
+      await onRefresh(restaurant.id);
+      showNotice(
+        rotate
+          ? isAr
+            ? 'تم توليد رمز ربط جديد بنجاح.'
+            : 'New pairing token generated.'
+          : isAr
+          ? 'تم إنشاء رمز الربط بنجاح.'
+          : 'Pairing token created.'
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر إنشاء رمز الربط.');
+    } finally {
+      setPairingBusy(false);
+    }
+  };
 
-  const handleSavePrinter = async (overrides?: Partial<PrinterConfig>) => {
+  const handleCopyPairingToken = async () => {
+    if (!pairingToken) return;
+    try {
+      await navigator.clipboard.writeText(pairingToken);
+      setCopiedPairingToken(true);
+      setTimeout(() => setCopiedPairingToken(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const openAddPrinterModal = () => {
+    if (!canUseThermalPrinter) {
+      requestUpgrade(
+        'starter',
+        'الطابعات مقفلة في الخطة المجانية',
+        'Printers Locked on Free Trial',
+        'لا يمكن استخدام الطابعات في الخطة المجانية. اشترك في أي باقة ($9.99 الأساسية لطابعة واحدة، أو $14.99 / $19.99 لتعدد الطابعات) لفتح القفل فوراً.',
+        'Printers are locked during the Free Trial. Subscribe to any paid plan to unlock POS thermal printing.'
+      );
+      return;
+    }
+    if (!canUseMultiPrinter && printersList.length >= 1) {
+      requestUpgrade(
+        'pro',
+        'تعدد الطابعات للباقة الاحترافية والأعمال',
+        'Multi-Printer Routing Requires Pro',
+        'الباقة الأساسية ($9.99) تدعم طابعة كاشير واحدة فقط. قم بالترقية للباقة الاحترافية ($14.99) لإضافة طابعات أقسام متعددة.',
+        'The Starter plan supports 1 primary printer. Upgrade to Pro ($14.99) to add multiple department printers.'
+      );
+      return;
+    }
+    setEditingPrinterId(null);
+    setModalPrinterName('');
+    setModalConnectionType('bridge');
+    setModalDeviceTab('desktop');
+    setModalLanExpanded(false);
+    setModalIpAddress('192.168.1.100');
+    setModalPortInput('9100');
+    setModalAutoPrint(true);
+    setModalOrderTypes(['delivery', 'pickup', 'dine_in']);
+    setModalPrintTrigger('on_create');
+    setModalPaperWidth('80mm');
+    setModalCopies(1);
+    setModalAutoCut(true);
+    setModalIsDefault(printersList.length === 0);
+    setModalEnabled(true);
+    setModalCategoryIds([]);
+    setModalHeaderNote('');
+    setModalFooterNote('');
+    setModalVendorId(undefined);
+    setModalProductId(undefined);
+    setModalBaudRate(9600);
+    setModalTcpTestMsg('');
+    setPrinterModalOpen(true);
+  };
+
+  const openEditPrinterModal = (p: PrinterConfig) => {
+    setEditingPrinterId(p.id || 'prt_1');
+    setModalPrinterName(p.printerName || '');
+    setModalConnectionType(p.connectionType || 'bridge');
+    setModalDeviceTab('desktop');
+    setModalLanExpanded(Boolean(p.ipAddress));
+    setModalIpAddress(p.ipAddress || '192.168.1.100');
+    setModalPortInput(String(p.port || 9100));
+    setModalAutoPrint(p.autoPrintNewOrders !== false);
+    setModalOrderTypes(
+      Array.isArray(p.orderTypes) && p.orderTypes.length > 0
+        ? p.orderTypes
+        : ['delivery', 'pickup', 'dine_in']
+    );
+    setModalPrintTrigger(p.printTrigger || 'on_create');
+    setModalPaperWidth(p.paperWidth || '80mm');
+    setModalCopies(p.copies || 1);
+    setModalAutoCut(p.autoCut !== false);
+    setModalIsDefault(Boolean(p.isPrimary));
+    setModalEnabled(p.registered !== false);
+    setModalCategoryIds(Array.isArray(p.categoryIds) ? p.categoryIds : []);
+    setModalHeaderNote(p.headerNote || '');
+    setModalFooterNote(p.footerNote || '');
+    setModalVendorId(p.usbVendorId);
+    setModalProductId(p.usbProductId);
+    setModalBaudRate(p.serialBaudRate || 9600);
+    setModalTcpTestMsg('');
+    setPrinterModalOpen(true);
+  };
+
+  const handleCheckLocalBridge = async () => {
+    setBridgeStatus('checking');
+    setBridgeInfo('');
+    const st = await checkLocalBridgeStatus(printerBridgeUrl);
+    if (st.online) {
+      setBridgeStatus('online');
+      setBridgeInfo(`${st.platform || 'Local Bridge'} v${st.version || '2.0'}`);
+    } else {
+      setBridgeStatus('offline');
+      setBridgeInfo(
+        isAr
+          ? 'غير مشغّل محلياً — حمّل ملف ويندوز/ماك وشغّله على جهاز الكاشير.'
+          : 'Not running locally yet — download & launch the bridge script.'
+      );
+    }
+  };
+
+  const handleTestModalTcp = async (ipOverride?: string, portOverride?: number) => {
+    const ip = (ipOverride ?? modalIpAddress).trim();
+    const portNum = Math.max(1, Math.min(65535, portOverride ?? (Number(modalPortInput) || 9100)));
+    if (!ip) {
+      setModalTcpTestMsg(isAr ? 'أدخل عنوان IP للطابعة أولاً.' : 'Enter printer IP first.');
+      return;
+    }
+    setPrinterBusy(true);
+    setModalTcpTestMsg('');
+    try {
+      const res = await testNetworkPrinter(token, { ipAddress: ip, port: portNum });
+      setModalTcpTestMsg(
+        isAr
+          ? `اتصال ناجح بالطابعة ${res.ip}:${res.port} (${res.latencyMs}ms)`
+          : `Connected to ${res.ip}:${res.port} (${res.latencyMs}ms)`
+      );
+    } catch (err) {
+      setModalTcpTestMsg(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر الوصول للمنفذ مباشرة من السحابة — استخدم برنامج الطباعة Menu Plus على جهاز المحل ليعمل داخل شبكة LAN فوراً.'
+          : 'Cloud cannot reach private LAN IP directly — run Menu Plus Print Bridge on the shop PC.'
+      );
+    } finally {
+      setPrinterBusy(false);
+    }
+  };
+
+  const buildModalPrinterObject = (): PrinterConfig => {
+    const parsedPort = Math.max(1, Math.min(65535, Number(modalPortInput) || 9100));
+    const useIp =
+      modalConnectionType === 'network' || (modalConnectionType === 'bridge' && modalLanExpanded);
+    return {
+      id: editingPrinterId || `prt_${Date.now().toString(36)}`,
+      registered: modalEnabled,
+      printerName:
+        modalPrinterName.trim() || (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer'),
+      connectionType: modalConnectionType,
+      paperWidth: modalPaperWidth,
+      autoPrintNewOrders: modalAutoPrint,
+      autoCut: modalAutoCut,
+      copies: Math.max(1, Math.min(5, Number(modalCopies) || 1)),
+      isPrimary: modalIsDefault,
+      categoryIds: modalCategoryIds,
+      orderTypes:
+        modalOrderTypes.length > 0 ? modalOrderTypes : ['delivery', 'pickup', 'dine_in'],
+      printTrigger: modalPrintTrigger,
+      headerNote: modalHeaderNote.trim(),
+      footerNote: modalFooterNote.trim(),
+      ipAddress: useIp ? modalIpAddress.trim() : '',
+      port: parsedPort,
+      useLocalBridge: modalConnectionType === 'bridge' || modalConnectionType === 'network',
+      bridgeUrl: printerBridgeUrl || 'http://127.0.0.1:9191',
+      usbVendorId: modalVendorId,
+      usbProductId: modalProductId,
+      serialBaudRate: modalBaudRate,
+    };
+  };
+
+  const handleSavePrinterModal = async () => {
     if (guardExpired()) return;
     setPrinterBusy(true);
     setStatusError('');
     try {
-      const nextCfg = buildPrinterConfigPayload(overrides);
-      await updateRestaurant(token, restaurant.id, { printerConfig: nextCfg });
+      const savedPrinter = buildModalPrinterObject();
+      if (savedPrinter.connectionType === 'bridge' && !pairingToken) {
+        try {
+          const pRes = await generatePrinterPairingToken(token, restaurant.id, false);
+          setPairingToken(pRes.pairingToken);
+        } catch {
+          // non-blocking
+        }
+      }
+
+      let nextPrinters: PrinterConfig[];
+      const existing = printersList.filter((p) => p.id !== savedPrinter.id);
+      if (savedPrinter.isPrimary) {
+        nextPrinters = [
+          savedPrinter,
+          ...existing.map((p) => ({ ...p, isPrimary: false })),
+        ];
+      } else if (existing.length === 0) {
+        nextPrinters = [{ ...savedPrinter, isPrimary: true }];
+      } else {
+        if (!existing.some((p) => p.isPrimary)) {
+          existing[0] = { ...existing[0], isPrimary: true };
+        }
+        nextPrinters = [...existing, savedPrinter];
+      }
+
+      const primaryPrinter = nextPrinters.find((p) => p.isPrimary) || nextPrinters[0];
+
+      await updateRestaurant(token, restaurant.id, {
+        printerConfig: primaryPrinter,
+        printers: nextPrinters,
+      });
+
+      setPrintersList(nextPrinters);
+      setPrinterRegistered(Boolean(primaryPrinter.registered));
+      setPrinterName(primaryPrinter.printerName || '');
+      setPrinterConnectionType(primaryPrinter.connectionType || 'bridge');
+      setPrinterPaperWidth(primaryPrinter.paperWidth || '80mm');
+      setPrinterAutoPrint(Boolean(primaryPrinter.autoPrintNewOrders));
+      setPrinterAutoCut(primaryPrinter.autoCut !== false);
+      setPrinterCopies(primaryPrinter.copies || 1);
+      setPrinterIpAddress(primaryPrinter.ipAddress || '192.168.1.100');
+      setPrinterPort(primaryPrinter.port || 9100);
+      setPrinterModalOpen(false);
       await onRefresh(restaurant.id);
       showNotice(
-        nextCfg.registered
-          ? isAr
-            ? `تم تسجيل الطابعة «${nextCfg.printerName}» (${nextCfg.paperWidth}) بنجاح.`
-            : `Printer "${nextCfg.printerName}" (${nextCfg.paperWidth}) registered.`
-          : isAr
-          ? 'تم تحديث إعدادات الطابعة.'
-          : 'Printer settings updated.'
+        isAr
+          ? `تم حفظ الطابعة «${savedPrinter.printerName}» بنجاح.`
+          : `Printer "${savedPrinter.printerName}" saved.`
       );
     } catch (err) {
       setStatusError(
-        err instanceof Error ? err.message : isAr ? 'تعذر حفظ بيانات الطابعة.' : 'Failed to save printer.'
+        err instanceof Error ? err.message : isAr ? 'تعذر حفظ الطابعة.' : 'Failed to save printer.'
       );
     } finally {
       setPrinterBusy(false);
     }
   };
 
-  const handlePairUsbPrinter = async () => {
+  const handleDeletePrinterById = async (printerId: string) => {
+    if (guardExpired()) return;
+    setPrinterBusy(true);
+    setStatusError('');
+    try {
+      const remaining = printersList.filter((p) => p.id !== printerId);
+      if (remaining.length > 0 && !remaining.some((p) => p.isPrimary)) {
+        remaining[0] = { ...remaining[0], isPrimary: true };
+      }
+      const fallbackCfg: PrinterConfig = remaining[0] || {
+        id: 'prt_1',
+        registered: false,
+        printerName: '',
+        connectionType: 'bridge',
+        paperWidth: '80mm',
+        autoPrintNewOrders: false,
+        autoCut: true,
+        copies: 1,
+        isPrimary: true,
+        categoryIds: [],
+        orderTypes: ['delivery', 'pickup', 'dine_in'],
+        printTrigger: 'on_create',
+      };
+      await updateRestaurant(token, restaurant.id, {
+        printerConfig: fallbackCfg,
+        printers: remaining,
+      });
+      setPrintersList(remaining);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حذف الطابعة بنجاح.' : 'Printer deleted.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حذف الطابعة.');
+    } finally {
+      setPrinterBusy(false);
+    }
+  };
+
+  const handlePairUsbInModal = async () => {
     setPrinterBusy(true);
     setStatusError('');
     try {
       const info = await pairUsbThermalPrinter();
-      setPrinterName(info.printerName);
-      setPrinterVendorId(info.vendorId);
-      setPrinterProductId(info.productId);
-      setPrinterConnectionType('usb');
-      setPrinterRegistered(true);
-      await handleSavePrinter({
-        registered: true,
-        connectionType: 'usb',
-        printerName: info.printerName,
-        usbVendorId: info.vendorId,
-        usbProductId: info.productId,
-      });
+      if (!modalPrinterName.trim()) setModalPrinterName(info.printerName);
+      setModalVendorId(info.vendorId);
+      setModalProductId(info.productId);
+      setModalConnectionType('usb');
+      showNotice(isAr ? `تم اختيار طابعة USB: ${info.printerName}` : `Paired USB: ${info.printerName}`);
     } catch (err) {
       setStatusError(
-        err instanceof Error ? err.message : isAr ? 'لم يتم اختيار طابعة USB.' : 'USB printer pairing failed.'
+        err instanceof Error ? err.message : isAr ? 'لم يتم اختيار طابعة USB.' : 'USB pairing failed.'
       );
     } finally {
       setPrinterBusy(false);
     }
   };
 
-  const handlePairSerialPrinter = async () => {
+  const handlePairSerialInModal = async () => {
     setPrinterBusy(true);
     setStatusError('');
     try {
       const info = await pairSerialThermalPrinter();
-      const nextName = printerName.trim() || info.printerName;
-      setPrinterName(nextName);
-      setPrinterConnectionType('serial');
-      setPrinterRegistered(true);
-      await handleSavePrinter({
-        registered: true,
-        connectionType: 'serial',
-        printerName: nextName,
-      });
+      if (!modalPrinterName.trim()) setModalPrinterName(info.printerName);
+      setModalConnectionType('serial');
+      showNotice(isAr ? `تم اختيار المنفذ: ${info.printerName}` : `Paired Serial: ${info.printerName}`);
     } catch (err) {
       setStatusError(
-        err instanceof Error
-          ? err.message
-          : isAr
-          ? 'لم يتم اختيار منفذ بلوتوث/Serial.'
-          : 'Serial printer pairing failed.'
+        err instanceof Error ? err.message : isAr ? 'لم يتم اختيار منفذ Serial.' : 'Serial pairing failed.'
       );
     } finally {
       setPrinterBusy(false);
@@ -1447,20 +2039,47 @@ export function RestaurantDashboard({
   };
 
   const handleDirectPrintOrder = async (order: CustomerOrder) => {
+    if (!canUseThermalPrinter) {
+      requestUpgrade(
+        'starter',
+        'الطابعات مقفلة في الخطة المجانية',
+        'Printers Locked on Free Trial',
+        'ميزة إرسال الفواتير إلى الطابعة الحرارية مقفلة في الخطة المجانية. اشترك في أي باقة لفتح الطابعات والطباعة التلقائية.',
+        'Thermal printing is locked on the Free Trial. Subscribe to any paid plan to unlock printing.'
+      );
+      return;
+    }
     setPrintingOrderId(order.id);
     setStatusError('');
     try {
-      const printerOverride = buildPrinterConfigPayload();
-      const res = await printOrderToRegisteredPrinter(
+      const res = await printOrderAcrossPrinters(
         order,
-        { ...restaurant, printerConfig: printerOverride },
-        lang
+        {
+          ...restaurant,
+          printers: printersList,
+        },
+        lang,
+        items,
+        false,
+        token
       );
-      if (res.method === 'usb' || res.method === 'serial') {
+      if (res.printedCount > 0) {
+        const nowStr = new Date().toLocaleTimeString();
+        setPrintLogs((prev) => [
+          ...res.logs.map((lg, idx) => ({
+            id: `${Date.now()}_${idx}`,
+            orderNumber: order.orderNumber,
+            printerName: lg.printerName,
+            method: lg.method,
+            target: lg.target,
+            at: nowStr,
+          })),
+          ...prev,
+        ].slice(0, 12));
         showNotice(
           isAr
-            ? `تمت طباعة الطلب #${order.orderNumber} على الطابعة الفعلية مباشرة.`
-            : `Order #${order.orderNumber} printed directly.`
+            ? `تمت طباعة الطلب #${order.orderNumber} على ${res.printedCount} طابعة.`
+            : `Order #${order.orderNumber} dispatched to ${res.printedCount} printer(s).`
         );
       }
     } catch (err) {
@@ -1476,26 +2095,62 @@ export function RestaurantDashboard({
     }
   };
 
-  const handlePrintTestReceipt = async () => {
+  const handlePrintTestForPrinter = async (cfg: PrinterConfig) => {
     setPrinterBusy(true);
     setStatusError('');
     try {
       const testOrder = createSampleTestOrder(restaurant, lang);
-      const previewCfg = buildPrinterConfigPayload({ registered: true });
+      const testCfg: PrinterConfig = { ...cfg, registered: true };
       const res = await printOrderToRegisteredPrinter(
         testOrder,
-        { ...restaurant, printerConfig: previewCfg },
-        lang
+        restaurant,
+        lang,
+        testCfg,
+        token
       );
-      if (res.method === 'usb' || res.method === 'serial') {
+      setPrintLogs((prev) => [
+        {
+          id: `test_${Date.now()}`,
+          orderNumber: 'TEST-001',
+          printerName: testCfg.printerName,
+          method: res.method,
+          target: res.target,
+          at: new Date().toLocaleTimeString(),
+        },
+        ...prev,
+      ].slice(0, 12));
+      showNotice(
+        isAr
+          ? `تم إرسال الورقة التجريبية عبر (${res.method.toUpperCase()}) بنجاح!`
+          : `Test receipt sent via ${res.method}!`
+      );
+    } catch (err) {
+      try {
+        const fallbackOrder = createSampleTestOrder(restaurant, lang);
+        const bytes = buildEscPosReceiptBytes(fallbackOrder, restaurant, lang, cfg);
+        await queueCloudPrintJob(token, {
+          restaurantId: restaurant.id,
+          printerId: cfg.id || 'prt_1',
+          printerName: cfg.printerName || 'POS Printer',
+          ipAddress: cfg.ipAddress,
+          port: cfg.port || 9100,
+          paperWidth: cfg.paperWidth,
+          copies: cfg.copies || 1,
+          orderId: 'test_print_sample',
+          orderNumber: 'TEST-001',
+          receiptText: buildPlainReceiptText(fallbackOrder, restaurant, lang, cfg),
+          escposBase64: uint8ArrayToBase64(bytes),
+        });
         showNotice(
-          isAr ? 'تم إرسال الورقة التجريبية للطابعة الفعلية بنجاح!' : 'Test receipt sent to POS printer!'
+          isAr
+            ? 'تمت جدولة الفاتورة التجريبية في طابور برنامج الطباعة السحابي!'
+            : 'Test receipt queued in Cloud Print Bridge!'
+        );
+      } catch {
+        setStatusError(
+          err instanceof Error ? err.message : isAr ? 'تعذر الطباعة التجريبية.' : 'Test print failed.'
         );
       }
-    } catch (err) {
-      setStatusError(
-        err instanceof Error ? err.message : isAr ? 'تعذر الطباعة التجريبية.' : 'Test print failed.'
-      );
     } finally {
       setPrinterBusy(false);
     }
@@ -1689,11 +2344,17 @@ export function RestaurantDashboard({
     },
     {
       id: 'printers',
-      icon: Printer,
+      icon: canUseThermalPrinter ? Printer : Lock,
       titleAr: 'الطابعات',
       titleEn: 'Printers & Receipts',
-      descAr: 'تسجيل الطابعات وإعداد الطباعة التلقائية لفواتير الطلبات 80mm.',
-      descEn: 'Configure 80mm thermal POS order receipt printing.',
+      descAr: canUseThermalPrinter
+        ? 'تسجيل الطابعات وإعداد الطباعة التلقائية لفواتير الطلبات 80mm.'
+        : 'مقفلة في الخطة المجانية — اشترك في أي باقة لفتح الطابعات.',
+      descEn: canUseThermalPrinter
+        ? 'Configure 80mm thermal POS order receipt printing.'
+        : 'Locked on Free Trial — subscribe to any plan to unlock.',
+      badgeAr: canUseThermalPrinter ? undefined : 'مقفل 🔒',
+      badgeEn: canUseThermalPrinter ? undefined : 'Locked 🔒',
     },
     {
       id: 'order_settings',
@@ -2059,16 +2720,18 @@ export function RestaurantDashboard({
               </button>
             )}
 
-            {/* Smart Assistant Top Bar Launcher */}
-            <button
-              type="button"
-              onClick={openMinePlusAssistantDrawer}
-              title={isAr ? 'فتح مساعد Menu Plus الذكي' : 'Open Menu Plus Smart Assistant'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#D4AF6A]/45 bg-[#D4AF6A]/15 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-xs font-bold transition-colors whitespace-nowrap"
-            >
-              <Bot className="w-4 h-4" />
-              <span className="hidden lg:inline">{isAr ? 'المساعد الذكي' : 'AI Guide'}</span>
-            </button>
+            {/* Smart Assistant Compact Launcher (Active inside every created restaurant) */}
+            {Boolean(restaurant?.id) && (
+              <button
+                type="button"
+                onClick={openMinePlusAssistantDrawer}
+                title={isAr ? 'فتح مساعد Menu Plus الذكي' : 'Open Menu Plus Smart Assistant'}
+                aria-label={isAr ? 'فتح المساعد الذكي' : 'Open Smart Assistant'}
+                className="p-2 rounded-xl border border-[#D4AF6A]/45 bg-[#D4AF6A]/15 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] transition-colors shrink-0"
+              >
+                <Bot className="w-4 h-4" />
+              </button>
+            )}
 
             {/* Order Audio Alert Toggle */}
             <button
@@ -2476,19 +3139,32 @@ export function RestaurantDashboard({
                             : `${subscriptionDaysLeft} days remaining`}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => switchTab('billing')}
-                        className="px-4 py-2 rounded-xl text-xs font-bold bg-[#D4AF6A] text-[#090807] hover:bg-[#E2C285] whitespace-nowrap transition-colors"
-                      >
-                        {isTrial || isExpired
-                          ? isAr
-                            ? 'أسرع واشترك الآن'
-                            : 'Subscribe Now'
-                          : isAr
-                          ? 'تجديد / ترقية'
-                          : 'Renew / Upgrade'}
-                      </button>
+                      {(isTrial ||
+                        isExpired ||
+                        subscriptionDaysLeft <= 3 ||
+                        canShowUpgrade) && (
+                        <button
+                          type="button"
+                          onClick={() => switchTab('billing')}
+                          className="px-4 py-2 rounded-xl text-xs font-bold bg-[#D4AF6A] text-[#090807] hover:bg-[#E2C285] whitespace-nowrap transition-colors"
+                        >
+                          {isTrial || isExpired
+                            ? isAr
+                              ? 'أسرع واشترك الآن'
+                              : 'Subscribe Now'
+                            : isPaidEnterprise
+                            ? isAr
+                              ? 'تجديد الاشتراك'
+                              : 'Renew Subscription'
+                            : subscriptionDaysLeft <= 3
+                            ? isAr
+                              ? 'تجديد / ترقية'
+                              : 'Renew / Upgrade'
+                            : isAr
+                            ? 'ترقية الباقة'
+                            : 'Upgrade Plan'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -2690,21 +3366,23 @@ export function RestaurantDashboard({
                           : 'Your current plan includes core counters only. Upgrade to Enterprise ($19.99) for visits/orders charts, daily net sales breakdown by date, and top items/categories analytics.'}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        requestUpgrade(
-                          'enterprise',
-                          'التحليلات المتقدمة لباقة الأعمال',
-                          'Enterprise Analytics Locked',
-                          'الرسوم البيانية للزيارات، جدول صافي المبيعات اليومية لكل تاريخ، وتقارير الأصناف الأكثر طلباً متاحة حصرياً في باقة الأعمال ($19.99).',
-                          'Visits charts, daily net sales breakdown by date, and top-performing dish analytics require the Enterprise plan ($19.99).'
-                        )
-                      }
-                      className="px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] transition-colors shrink-0"
-                    >
-                      {isAr ? 'ترقية لباقة الأعمال ($19.99)' : 'Upgrade to Enterprise ($19.99)'}
-                    </button>
+                    {canShowUpgrade && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          requestUpgrade(
+                            'enterprise',
+                            'التحليلات المتقدمة لباقة الأعمال',
+                            'Enterprise Analytics Locked',
+                            'الرسوم البيانية للزيارات، جدول صافي المبيعات اليومية لكل تاريخ، وتقارير الأصناف الأكثر طلباً متاحة حصرياً في باقة الأعمال ($19.99).',
+                            'Visits charts, daily net sales breakdown by date, and top-performing dish analytics require the Enterprise plan ($19.99).'
+                          )
+                        }
+                        className="px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] transition-colors shrink-0"
+                      >
+                        {isAr ? 'ترقية لباقة الأعمال ($19.99)' : 'Upgrade to Enterprise ($19.99)'}
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -2952,7 +3630,18 @@ export function RestaurantDashboard({
           )}
 
           {/* TAB 2: ORDERS & THERMAL RECEIPTS */}
-          {tab === 'orders' && (
+          {tab === 'orders' && (() => {
+            const driverPortalUrl = `${window.location.origin}/?driver=${encodeURIComponent(restaurant.slug)}`;
+            const pendingQueue = orders.filter(
+              (o) =>
+                (o.status === 'pending' || o.status === 'new') &&
+                (queueFilter === 'all' || o.fulfillmentType === queueFilter)
+            );
+            const totalPendingCount = orders.filter(
+              (o) => o.status === 'pending' || o.status === 'new'
+            ).length;
+
+            return (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -2962,10 +3651,168 @@ export function RestaurantDashboard({
                   </h2>
                   <p className="text-xs text-[#A89D8D] mt-1">
                     {isAr
-                      ? 'استعرض طلبات التوصيل (مع الخريطة واسم البناء)، الاستلام من المطعم، أو الطاولات واطبع الفاتورة الحرارية أو حمّلها PDF.'
-                      : 'Manage delivery, pickup, and dine-in orders, print POS receipts, or export PDF.'}
+                      ? 'بوابة موحدة لقبول جميع الطلبات (توصيل، استلام، طاولة) مع تتبع المندوب المباشر وإلغاء محمي بكود.'
+                      : 'Unified queue for delivery, pickup, and dine-in orders with live courier GPS portal and PIN-protected cancellation.'}
                   </p>
                 </div>
+
+                {/* Shared Driver Portal Link */}
+                <div className="p-2.5 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/40 flex flex-wrap items-center gap-2 text-xs">
+                  <Truck className="w-4 h-4 text-[#D4AF6A]" />
+                  <span className="font-bold text-[#F5EFE6]">
+                    {isAr ? 'رابط الدلفري المشترك:' : 'Courier Portal:'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(driverPortalUrl).catch(() => undefined);
+                      setCopiedDriverUrl(true);
+                      setTimeout(() => setCopiedDriverUrl(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] font-bold"
+                  >
+                    {copiedDriverUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />}
+                    <span>{copiedDriverUrl ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ للمندوبين' : 'Copy Link'}</span>
+                  </button>
+                  <a
+                    href={driverPortalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#D4AF6A] text-[#090807] font-bold hover:bg-[#E2C285]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'فتح صفحة الدلفري' : 'Open'}</span>
+                  </a>
+                </div>
+              </div>
+
+              {/* Unified Incoming Order Acceptance Queue (Dine-In + Pickup + Delivery Together) */}
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-[#191510] via-[#12100E] to-[#0E0C0A] border border-[#D4AF6A]/45 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 text-[#D4AF6A] flex items-center justify-center">
+                      <BellRing className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                        <span>{isAr ? 'مركز قبول الطلبات الموحد' : 'Unified Order Acceptance Hub'}</span>
+                        <span className="font-mono-tabular px-2 py-0.5 rounded-full bg-[#D4AF6A] text-[#090807] text-[11px] font-black">
+                          {totalPendingCount}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#A89D8D]">
+                        {isAr
+                          ? 'جميع طلبات الطاولات والاستلام والتوصيل الواردة تظهر هنا بانتظار قبولك السريع في مكان واحد.'
+                          : 'All pending dine-in, pickup, and delivery orders appear together here.'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    {(
+                      [
+                        { id: 'all', ar: 'الكل', en: 'All' },
+                        { id: 'delivery', ar: 'توصيل', en: 'Delivery' },
+                        { id: 'pickup', ar: 'استلام', en: 'Pickup' },
+                        { id: 'dine_in', ar: 'طاولة', en: 'Dine-In' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setQueueFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-lg border transition-colors ${
+                          queueFilter === f.id
+                            ? 'bg-[#D4AF6A] text-[#090807] border-[#D4AF6A]'
+                            : 'bg-[#191612] text-[#A89D8D] border-[#2D261E] hover:text-[#F5EFE6]'
+                        }`}
+                      >
+                        {isAr ? f.ar : f.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {pendingQueue.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-[#12100E] border border-[#2D261E] text-center text-xs text-[#A89D8D]">
+                    {isAr
+                      ? 'لا توجد طلبات بانتظار القبول في هذا القسم حالياً.'
+                      : 'No pending orders waiting for acceptance.'}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {pendingQueue.map((ord) => {
+                      const typeAr =
+                        ord.fulfillmentType === 'delivery'
+                          ? 'توصيل'
+                          : ord.fulfillmentType === 'pickup'
+                          ? 'استلام من المطعم'
+                          : `طاولة ${ord.tableNumber || '01'}`;
+                      const typeEn =
+                        ord.fulfillmentType === 'delivery'
+                          ? 'Delivery'
+                          : ord.fulfillmentType === 'pickup'
+                          ? 'Pickup'
+                          : `Table ${ord.tableNumber || '01'}`;
+                      return (
+                        <div
+                          key={`hub_${ord.id}`}
+                          className="p-3.5 rounded-xl bg-[#12100E] border border-[#2D261E] flex flex-col justify-between gap-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2 text-xs">
+                                <span className="font-mono-tabular font-black text-[#D4AF6A]">
+                                  #{ord.orderNumber}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-[#191612] border border-[#2D261E] text-[#F5EFE6] font-bold">
+                                  {isAr ? typeAr : typeEn}
+                                </span>
+                              </div>
+                              <div className="text-xs font-bold text-[#F5EFE6]">
+                                {ord.customerName} · <span className="font-mono-tabular text-[#A89D8D]" dir="ltr">{ord.customerPhone}</span>
+                              </div>
+                              <div className="text-[11px] text-[#A89D8D] truncate max-w-xs">
+                                {ord.items.map((l) => `${l.quantity}× ${isAr ? l.name : l.nameEn}`).join('، ')}
+                              </div>
+                            </div>
+                            <span className="font-mono-tabular text-sm font-extrabold text-[#D4AF6A] shrink-0">
+                              {ord.currency}{ord.grandTotal.toFixed(2)}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isExpired}
+                              onClick={() => handleOrderStatusChange(ord.id, 'accepted')}
+                              className="flex-1 py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{isAr ? 'قبول فوري' : 'Accept'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isExpired}
+                              onClick={() => handleOrderStatusChange(ord.id, 'preparing')}
+                              className="py-1.5 px-3 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30 text-xs font-bold disabled:opacity-50"
+                            >
+                              {isAr ? 'تحضير' : 'Prepare'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isExpired}
+                              onClick={() => handleOrderStatusChange(ord.id, 'cancelled')}
+                              className="py-1.5 px-3 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 hover:bg-red-900/60 text-xs font-bold disabled:opacity-50"
+                            >
+                              {isAr ? 'إلغاء' : 'Cancel'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Date-Range Orders PDF Download Panel */}
@@ -3100,16 +3947,22 @@ export function RestaurantDashboard({
                   <div className="flex items-center gap-2.5 text-xs">
                     <div
                       className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                        restaurant.printerConfig?.registered
+                        !canUseThermalPrinter
+                          ? 'bg-red-950/60 text-red-300 border border-red-500/40'
+                          : restaurant.printerConfig?.registered
                           ? 'bg-emerald-950/70 text-emerald-400 border border-emerald-500/35'
                           : 'bg-amber-950/60 text-amber-300 border border-amber-500/35'
                       }`}
                     >
-                      <Printer className="w-4 h-4" />
+                      {!canUseThermalPrinter ? <Lock className="w-4 h-4" /> : <Printer className="w-4 h-4" />}
                     </div>
                     <div>
                       <div className="font-bold text-[#F5EFE6]">
-                        {restaurant.printerConfig?.registered
+                        {!canUseThermalPrinter
+                          ? isAr
+                            ? 'الطابعات مقفلة في الخطة المجانية 🔒'
+                            : 'Printers Locked on Free Trial 🔒'
+                          : restaurant.printerConfig?.registered
                           ? isAr
                             ? `الطابعة: ${restaurant.printerConfig.printerName} (${restaurant.printerConfig.paperWidth})`
                             : `Printer: ${restaurant.printerConfig.printerName} (${restaurant.printerConfig.paperWidth})`
@@ -3118,7 +3971,11 @@ export function RestaurantDashboard({
                           : 'No POS printer registered'}
                       </div>
                       <div className="text-[11px] text-[#A89D8D]">
-                        {restaurant.printerConfig?.registered
+                        {!canUseThermalPrinter
+                          ? isAr
+                            ? 'اشترك في أي باقة ($9.99 / $14.99 / $19.99) لفتح الطابعات والطباعة التلقائية.'
+                            : 'Subscribe to any paid plan to unlock POS printers & auto-printing.'
+                          : restaurant.printerConfig?.registered
                           ? restaurant.printerConfig.autoPrintNewOrders
                             ? isAr
                               ? 'الطباعة التلقائية مفعّلة عند قبول الطلب.'
@@ -3134,16 +3991,33 @@ export function RestaurantDashboard({
                   </div>
                   <button
                     type="button"
-                    onClick={() => openSettingsCard('printers')}
-                    className="px-3.5 py-2 rounded-xl border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#D4AF6A] bg-[#191612] whitespace-nowrap"
+                    onClick={() =>
+                      !canUseThermalPrinter
+                        ? requestUpgrade(
+                            'starter',
+                            'الطابعات مقفلة في الخطة المجانية',
+                            'Printers Locked on Free Trial',
+                            'العميل على الخطة المجانية لا يمكنه استخدام الطابعات. اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لإزالة القفل فوراً.',
+                            'Printers are locked on Free Trial. Subscribe to any paid plan to unlock them immediately.'
+                          )
+                        : openSettingsCard('printers')
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#D4AF6A] bg-[#191612] whitespace-nowrap"
                   >
-                    {restaurant.printerConfig?.registered
-                      ? isAr
-                        ? 'إعدادات الطابعة'
-                        : 'Printer Settings'
-                      : isAr
-                      ? 'تسجيل طابعة الآن'
-                      : 'Register Printer'}
+                    {!canUseThermalPrinter && <Lock className="w-3.5 h-3.5" />}
+                    <span>
+                      {!canUseThermalPrinter
+                        ? isAr
+                          ? 'اشترك لفتح الطابعات'
+                          : 'Subscribe to Unlock'
+                        : restaurant.printerConfig?.registered
+                        ? isAr
+                          ? 'إعدادات الطابعة'
+                          : 'Printer Settings'
+                        : isAr
+                        ? 'تسجيل طابعة الآن'
+                        : 'Register Printer'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -3438,12 +4312,24 @@ export function RestaurantDashboard({
                               type="button"
                               disabled={printingOrderId === order.id}
                               onClick={() => handleDirectPrintOrder(order)}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-60"
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold disabled:opacity-60 ${
+                                !canUseThermalPrinter
+                                  ? 'bg-amber-950/60 border border-amber-500/45 text-amber-200 hover:bg-amber-900/60'
+                                  : 'bg-[#D4AF6A] text-[#090807] hover:bg-[#E2C285]'
+                              }`}
                             >
-                              <Printer className="w-3.5 h-3.5" />
+                              {!canUseThermalPrinter ? (
+                                <Lock className="w-3.5 h-3.5" />
+                              ) : (
+                                <Printer className="w-3.5 h-3.5" />
+                              )}
                               <span>
                                 {printingOrderId === order.id
                                   ? '...'
+                                  : !canUseThermalPrinter
+                                  ? isAr
+                                    ? 'الطابعة مقفلة'
+                                    : 'Printer Locked'
                                   : isAr
                                   ? 'إرسال للطابعة'
                                   : 'Print Now'}
@@ -3502,7 +4388,8 @@ export function RestaurantDashboard({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* TAB 3: TABLES & RESERVATIONS */}
           {tab === 'tables' && (
@@ -3534,19 +4421,43 @@ export function RestaurantDashboard({
                       ? `باقتك الحالية (${currentPlan.nameAr}) تشمل المنيو الرقمي والطلبات فقط. قم بالترقية إلى الباقة الاحترافية ($14.99/شهرياً) أو باقة الأعمال ($19.99) لتفعيل شبكة الطاولات بالصور وحجوزات الضيوف.`
                       : `Your current plan (${currentPlan.nameEn}) covers the digital menu and direct ordering. Upgrade to Pro ($14.99/mo) or Enterprise ($19.99/mo) to unlock visual tables and guest reservations.`}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCheckoutPlan('pro');
-                      switchTab('billing');
-                    }}
-                    className="px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
-                  >
-                    {isAr ? 'ترقية إلى الباقة الاحترافية ($14.99)' : 'Upgrade to Pro ($14.99)'}
-                  </button>
+                  {canShowUpgrade && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutPlan('pro');
+                        switchTab('billing');
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                    >
+                      {isAr ? 'ترقية إلى الباقة الاحترافية ($14.99)' : 'Upgrade to Pro ($14.99)'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <>
+                  {/* Table Plan Quota Meter */}
+                  <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="font-mono-tabular">
+                      <span className="text-[#A89D8D] font-sans">{isAr ? 'حد الطاولات في باقتك:' : 'Tables Quota:'} </span>
+                      <span className={`font-bold ${tablesLimitReached ? 'text-amber-300' : 'text-[#D4AF6A]'}`}>
+                        {tables.length} / {effectivePlanLimits.maxTables === -1 ? '∞' : effectivePlanLimits.maxTables}
+                      </span>
+                    </div>
+                    {tablesLimitReached && canShowUpgrade && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCheckoutPlan('enterprise');
+                          switchTab('billing');
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] font-bold hover:bg-[#E2C285]"
+                      >
+                        {isAr ? 'ترقية لباقة الأعمال لطاولات غير محدودة' : 'Upgrade for Unlimited Tables'}
+                      </button>
+                    )}
+                  </div>
+
                   <form
                     onSubmit={handleAddTable}
                 className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
@@ -3638,7 +4549,19 @@ export function RestaurantDashboard({
               </form>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {tables.map((tbl) => (
+                {tables.map((tbl) => {
+                  const activeRes = reservations.find(
+                    (r) =>
+                      r.tableId === tbl.id &&
+                      r.status !== 'cancelled' &&
+                      (!r.endsAt || new Date(r.endsAt).getTime() > nowOrderTickMs)
+                  );
+                  const remainingMins =
+                    activeRes?.endsAt
+                      ? Math.max(0, Math.ceil((new Date(activeRes.endsAt).getTime() - nowOrderTickMs) / 60_000))
+                      : null;
+
+                  return (
                   <div key={tbl.id} className="rounded-2xl bg-[#12100E] border border-[#2D261E] overflow-hidden flex flex-col">
                     <div className="relative h-28 w-full bg-black/40 overflow-hidden">
                       <img
@@ -3673,6 +4596,32 @@ export function RestaurantDashboard({
                             {isAr ? TABLE_TYPE_LABELS[tbl.tableType].ar : TABLE_TYPE_LABELS[tbl.tableType].en}
                           </span>
                         </div>
+                        {(tbl.status === 'reserved' || tbl.status === 'occupied') && (
+                          <div className="space-y-1.5">
+                            {activeRes && (
+                              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-500/40 text-[11px] font-bold text-amber-300 font-mono-tabular">
+                                <Timer className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {activeRes.time}
+                                  {activeRes.endTime ? ` ← ${activeRes.endTime}` : ''}
+                                  {remainingMins !== null ? ` (${remainingMins}${isAr ? ' د' : 'm'})` : ''}
+                                </span>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isExpired || releasingTableId === tbl.id}
+                              onClick={() => handleReleaseTableEarly(tbl.id)}
+                              className="w-full py-1.5 px-2.5 rounded-lg bg-emerald-950/75 hover:bg-emerald-900 border border-emerald-500/45 text-emerald-300 text-[11px] font-extrabold transition-colors disabled:opacity-50"
+                            >
+                              {releasingTableId === tbl.id
+                                ? '...'
+                                : isAr
+                                ? 'مغادرة مبكرة — إتاحة الطاولة الآن'
+                                : 'Early Departure — Release Now'}
+                            </button>
+                          </div>
+                        )}
                         {tbl.notes && <p className="text-xs text-[#A89D8D]">{tbl.notes}</p>}
                       </div>
 
@@ -3688,7 +4637,8 @@ export function RestaurantDashboard({
                       </select>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="space-y-3">
@@ -3709,7 +4659,7 @@ export function RestaurantDashboard({
                           <tr className="border-b border-[#2D261E] bg-[#191612] text-[#A89D8D]">
                             <th className="py-3 px-4 text-start">{isAr ? 'العميل والهاتف' : 'Guest & Phone'}</th>
                             <th className="py-3 px-4 text-start">{isAr ? 'الطاولة والنوع' : 'Table & Type'}</th>
-                            <th className="py-3 px-4 text-start">{isAr ? 'التاريخ والوقت' : 'Date & Time'}</th>
+                            <th className="py-3 px-4 text-start">{isAr ? 'التاريخ ومن ← إلى' : 'Date & From → To'}</th>
                             <th className="py-3 px-4 text-start">{isAr ? 'الحالة' : 'Status'}</th>
                             <th className="py-3 px-4 text-end">{isAr ? 'إجراء' : 'Action'}</th>
                           </tr>
@@ -3737,11 +4687,15 @@ export function RestaurantDashboard({
                                   <Calendar className="w-3.5 h-3.5 text-[#D4AF6A]" />
                                   <span>{res.date}</span>
                                 </div>
-                                <div className="text-[#A89D8D] mt-0.5">{res.time}</div>
+                                <div className="text-[#A89D8D] mt-0.5">
+                                  {res.time}
+                                  {res.endTime ? ` ← ${res.endTime}` : ''}
+                                  {res.durationMinutes ? ` · ${res.durationMinutes} ${isAr ? 'د' : 'm'}` : ''}
+                                </div>
                               </td>
-                              <td className="py-3 px-4">
+                              <td className="py-3 px-4 space-y-1">
                                 <span
-                                  className={`px-2 py-0.5 rounded-md font-semibold border ${
+                                  className={`px-2 py-0.5 rounded-md font-semibold border inline-block ${
                                     res.status === 'confirmed'
                                       ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/35'
                                       : res.status === 'cancelled'
@@ -3761,6 +4715,11 @@ export function RestaurantDashboard({
                                     ? 'قيد الانتظار'
                                     : 'Pending'}
                                 </span>
+                                {res.cancelReason && (
+                                  <div className="text-[11px] text-rose-300 max-w-[180px] truncate" title={res.cancelReason}>
+                                    {res.cancelReason}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-4 text-end whitespace-nowrap space-x-2 space-x-reverse">
                                 {res.status !== 'confirmed' && (
@@ -3843,8 +4802,8 @@ export function RestaurantDashboard({
                     <span className="font-bold text-[#D4AF6A]">
                       {isTrial
                         ? isAr
-                          ? 'التجربة المجانية (كل الصلاحيات)'
-                          : 'Free Trial (Full Access)'
+                          ? 'الخطة المجانية (حتى 15 صنفاً · الطابعات مقفلة 🔒)'
+                          : 'Free Trial (15 dishes max · Printers Locked 🔒)'
                         : isAr
                         ? currentPlan.nameAr
                         : currentPlan.nameEn}
@@ -3863,7 +4822,7 @@ export function RestaurantDashboard({
                     </span>
                   </div>
                 </div>
-                {(itemsLimitReached || categoriesLimitReached || effectivePlanId !== 'enterprise') && (
+                {(itemsLimitReached || categoriesLimitReached || canShowUpgrade) && canShowUpgrade && (
                   <button
                     type="button"
                     onClick={() => {
@@ -5050,362 +6009,1365 @@ export function RestaurantDashboard({
 
               {/* Settings Sub-view: PRINTERS & RECEIPTS */}
               {settingsSection === 'printers' && !canUseThermalPrinter && (
-                <div className="bg-[#12100E] border border-[#D4AF6A]/40 rounded-2xl p-6 space-y-4 max-w-2xl">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-md bg-[#D4AF6A]/15 text-[#D4AF6A] border border-[#D4AF6A]/30">
+                <div className="bg-[#12100E] border border-[#D4AF6A]/45 rounded-2xl p-6 space-y-4 max-w-2xl">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-md bg-red-950/60 text-red-300 border border-red-500/35">
                     <Lock className="w-3.5 h-3.5" />
-                    <span>{isAr ? 'ميزة الباقة الاحترافية ($14.99)' : 'Pro Plan Feature ($14.99)'}</span>
+                    <span>
+                      {isAr
+                        ? 'مقفل في الخطة المجانية — يتطلب الاشتراك في أي باقة'
+                        : 'Locked on Free Trial — Paid Plan Required'}
+                    </span>
                   </div>
-                  <h3 className="text-lg font-extrabold text-[#F5EFE6]">
-                    {isAr
-                      ? 'تسجيل الطابعة الحرارية والطباعة التلقائية'
-                      : 'Physical Thermal POS Printer Registration'}
+                  <h3 className="text-lg font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                    <Lock className="w-5 h-5 text-[#D4AF6A]" />
+                    <span>
+                      {isAr
+                        ? 'الطابعات مقفلة حتى الاشتراك في إحدى الباقات'
+                        : 'POS Printers Locked Until Subscribing'}
+                    </span>
                   </h3>
                   <p className="text-xs text-[#A89D8D] leading-relaxed">
                     {isAr
-                      ? 'باقتك الحالية (البداية — $9.99) تدعم استقبال الطلبات وعرضها في اللوحة فقط. لتسجيل طابعة الكاشير الفعلية (80mm / 58mm عبر Wi-Fi أو USB أو بلوتوث) وتفعيل الطباعة التلقائية للطلبات، قم بالترقية إلى الباقة الاحترافية ($14.99) أو باقة الأعمال ($19.99).'
-                      : 'Your Starter plan ($9.99) includes dashboard order management without physical POS printer registration. Upgrade to Pro ($14.99) or Enterprise ($19.99) to register 80mm/58mm thermal printers and auto-print new orders.'}
+                      ? 'في الخطة المجانية (15 صنفاً) تكون إدارة الطابعات، أداة الربط التلقائي، وطباعة الفواتير الحرارية مقفلة. اشترك الآن في أي باقة — الأساسية ($9.99: طابعة كاشير واحدة وحتى 30 صنفاً) أو الاحترافية ($14.99: عدة طابعات وحتى 75 صنفاً) أو الأعمال ($19.99: غير محدود) — لإزالة القفل وتشغيل الطابعات فوراً.'
+                      : 'Free Trial accounts (up to 15 dishes) have POS printers and auto-printing locked. Subscribe to Starter ($9.99: 1 printer, 30 dishes), Pro ($14.99: multi-printer, 75 dishes), or Enterprise ($19.99: unlimited) to unlock printers immediately.'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      requestUpgrade(
-                        'pro',
-                        'ربط الطابعات الحرارية للباقة الاحترافية',
-                        'Thermal Printer Support Locked',
-                        'تسجيل طابعة الكاشير الفعلية والطباعة التلقائية عبر Wi-Fi / USB / Bluetooth متاح بدءاً من الباقة الاحترافية ($14.99).',
-                        'Registering 80mm/58mm thermal POS printers and auto-printing are available starting on the Pro plan ($14.99).'
-                      )
-                    }
-                    className="px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
-                  >
-                    {isAr ? 'ترقية للباقة الاحترافية ($14.99)' : 'Upgrade to Pro ($14.99)'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    {canShowUpgrade && (
+                      <button
+                        type="button"
+                        onClick={() => switchTab('billing')}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                      >
+                        <CreditCard className="w-4 h-4" />
+                        <span>{isAr ? 'اختر باقة واشترك لفتح الطابعات' : 'Choose a Plan & Unlock Printers'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
               {settingsSection === 'printers' && canUseThermalPrinter && (() => {
                 const hw = getBrowserHardwarePrintSupport();
+                const bridgeStationUrl = pairingToken
+                  ? `${window.location.origin}/?printer_bridge=${encodeURIComponent(pairingToken)}`
+                  : '';
+                const orderTypeLabel = (ot: 'delivery' | 'pickup' | 'dine_in') =>
+                  ot === 'delivery'
+                    ? isAr
+                      ? 'توصيل'
+                      : 'Delivery'
+                    : ot === 'pickup'
+                    ? isAr
+                      ? 'استلام من الفرع'
+                      : 'Pickup'
+                    : isAr
+                    ? 'الطلب على الطاولة'
+                    : 'Dine-In';
+                const triggerLabel = (tr?: PrinterTriggerMode) =>
+                  tr === 'on_accept'
+                    ? isAr
+                      ? 'عند قبول الطلب'
+                      : 'On Accept'
+                    : tr === 'manual'
+                    ? isAr
+                      ? 'طباعة يدوية فقط'
+                      : 'Manual Only'
+                    : isAr
+                    ? 'فور وصول الطلب'
+                    : 'On New Order';
+
                 return (
-                  <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 space-y-6 max-w-2xl">
-                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#2D261E] pb-4">
+                  <div className="space-y-6">
+                    {/* Top Printers Header Bar matching reference */}
+                    <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
                       <div>
-                        <h3 className="text-base font-extrabold text-[#F5EFE6]">
-                          {isAr
-                            ? 'تسجيل طابعة الفواتير الحرارية (80mm / 58mm)'
-                            : 'Register Physical Thermal POS Printer'}
+                        <div className="text-xs text-[#A89D8D]">
+                          {isAr ? 'الرئيسية / الإعدادات / الطابعات' : 'Home / Settings / Printers'}
+                        </div>
+                        <h3 className="text-xl font-extrabold text-[#F5EFE6] mt-0.5 flex items-center gap-2">
+                          <Printer className="w-5 h-5 text-[#D4AF6A]" />
+                          <span>{isAr ? 'الطابعات' : 'Printers'}</span>
                         </h3>
-                        <p className="text-xs text-[#A89D8D] mt-1 leading-relaxed">
+                        <p className="text-xs text-[#A89D8D] mt-1">
                           {isAr
-                            ? 'سجّل طابعة المطعم لإرسال الفواتير إليها وإخراج ورقة نظامية مقصوصة تلقائياً (يدعم طابعات الشبكة والـ Wi-Fi وUSB والبلوتوث).'
-                            : 'Register your thermal cashier printer to output clean roll-paper receipts via OS/Wi-Fi, WebUSB ESC/POS, or Bluetooth/Serial.'}
+                            ? 'أضف طابعات الكاشير والمطبخ (برنامج الطباعة التلقائي حتى عند إغلاق المتصفح، أندرويد بالباركود، أو LAN IP بأي منفذ مثل 9100 / 9200).'
+                            : 'Manage cashier & department thermal printers via Cloud Print Bridge, Android QR Station, or LAN IP.'}
                         </p>
                       </div>
-                      <span
-                        className={`px-3 py-1 rounded-md text-xs font-bold border ${
-                          printerRegistered
-                            ? 'bg-emerald-950/70 border-emerald-500/35 text-emerald-300'
-                            : 'bg-amber-950/70 border-amber-500/35 text-amber-300'
-                        }`}
-                      >
-                        {printerRegistered
-                          ? isAr
-                            ? 'طابعة مسجلة وجاهزة'
-                            : 'Registered'
-                          : isAr
-                          ? 'غير مسجلة بعد'
-                          : 'Not Registered'}
-                      </span>
-                    </div>
 
-                    <div className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] text-xs text-[#E6DCCB] space-y-1">
-                      <div className="font-bold text-[#D4AF6A]">
-                        {isAr ? 'جاهزية الربط مع الطابعة الفعلية:' : 'Physical Printer Compatibility:'}
-                      </div>
-                      <p className="text-[11px] text-[#A89D8D] leading-relaxed">
-                        {isAr
-                          ? 'نظام الطباعة عبر «طابعة النظام / Wi-Fi / الشبكة» و«USB / بلوتوث ESC/POS» (عبر Chrome أو Edge) مفعّل وجاهز الآن ولا يحتاج لأي أكواد برمجية إضافية. تذكّر إبقاء تبويب لوحة المطعم مفتوحاً عند تفعيل الطباعة التلقائية، وسجّل الطابعة ثم جرّب «طباعة ورقة تجريبية» للتأكد فوراً.'
-                          : 'System/Wi-Fi printing and Chrome/Edge WebUSB/WebSerial ESC/POS printing work natively without any extra code. Keep the dashboard tab open for auto-print on new orders.'}
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-xs font-bold text-[#E6DCCB] mb-1.5">
-                          {isAr ? 'اسم الطابعة في الكاشير' : 'Printer Label / Model'}
-                        </label>
-                        <input
-                          type="text"
-                          value={printerName}
-                          onChange={(e) => setPrinterName(e.target.value)}
-                          placeholder={isAr ? 'مثال: طابعة الكاشير Xprinter 80mm' : 'e.g. Xprinter XP-80'}
-                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-[#E6DCCB] mb-1.5">
-                          {isAr ? 'طريقة ربط الطابعة الفعلية' : 'Printer Connection Mode'}
-                        </label>
-                        <select
-                          value={printerConnectionType}
-                          onChange={(e) =>
-                            setPrinterConnectionType(e.target.value as PrinterConnectionType)
-                          }
-                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleCheckLocalBridge()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
                         >
-                          <option value="system">
-                            {isAr
-                              ? 'طابعة النظام / Wi-Fi / شبكة / AirPrint (موصى به)'
-                              : 'System / Wi-Fi / Network / AirPrint (Recommended)'}
-                          </option>
-                          <option value="usb">
-                            {isAr
-                              ? 'ربط مباشر بكابل USB (ESC/POS)'
-                              : 'Direct USB Cable (ESC/POS)'}
-                          </option>
-                          <option value="serial">
-                            {isAr
-                              ? 'بلوتوث / منفذ تسلسلي (Serial POS)'
-                              : 'Bluetooth / Serial Port POS'}
-                          </option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* Hardware Direct Pairing Controls when USB or Serial is chosen */}
-                    {printerConnectionType === 'usb' && (
-                      <div className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-xs text-[#E6DCCB]">
-                            <span className="font-bold block text-[#F5EFE6]">
-                              {isAr ? 'اقتران مباشر عبر كابل USB' : 'Direct USB ESC/POS Pairing'}
-                            </span>
-                            <span className="text-[11px] text-[#A89D8D]">
-                              {printerVendorId
-                                ? isAr
-                                  ? `تم التعرف على الجهاز (Vendor: 0x${printerVendorId.toString(16)})`
-                                  : `Paired USB (Vendor: 0x${printerVendorId.toString(16)})`
-                                : hw.webUsb
-                                ? isAr
-                                  ? 'أوصل الطابعة بالكابل ثم اضغط لاختيارها من المتصفح.'
-                                  : 'Connect USB printer and click pair.'
-                                : isAr
-                                ? 'متصفحك الحالي لا يدعم WebUSB؛ يُنصح باختيار «طابعة النظام».'
-                                : 'WebUSB not supported here; use System Printer mode.'}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={printerBusy || !hw.webUsb}
-                            onClick={handlePairUsbPrinter}
-                            className="px-3.5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-50"
-                          >
-                            {isAr ? 'ربط واكتشاف طابعة USB' : 'Pair USB Printer'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {printerConnectionType === 'serial' && (
-                      <div className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3">
-                        <div className="space-y-1 text-xs">
-                          <span className="font-bold block text-[#F5EFE6]">
-                            {isAr ? 'ربط بلوتوث / منفذ COM تسلسلي' : 'Bluetooth / COM Serial Pairing'}
+                          <Activity
+                            className={`w-3.5 h-3.5 ${
+                              bridgeStatus === 'online' ? 'text-emerald-400' : 'text-[#D4AF6A]'
+                            }`}
+                          />
+                          <span>
+                            {bridgeStatus === 'online'
+                              ? isAr
+                                ? 'برنامج الطباعة متصل'
+                                : 'Bridge Online'
+                              : isAr
+                              ? 'فحص أداة الربط'
+                              : 'Check Bridge'}
                           </span>
-                          <div className="flex items-center gap-2 text-[11px] text-[#A89D8D]">
-                            <span>{isAr ? 'السرعة (Baud):' : 'Baud Rate:'}</span>
-                            <select
-                              value={printerBaudRate}
-                              onChange={(e) => setPrinterBaudRate(Number(e.target.value))}
-                              className="bg-[#12100E] border border-[#2D261E] text-[#F5EFE6] rounded-lg px-2 py-1 text-xs"
-                            >
-                              <option value={9600}>9600</option>
-                              <option value={19200}>19200</option>
-                              <option value={38400}>38400</option>
-                              <option value={115200}>115200</option>
-                            </select>
-                          </div>
-                        </div>
+                        </button>
                         <button
                           type="button"
-                          disabled={printerBusy || !hw.webSerial}
-                          onClick={handlePairSerialPrinter}
-                          className="px-3.5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-50"
+                          onClick={openAddPrinterModal}
+                          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] shadow-lg"
                         >
-                          {isAr ? 'ربط منفذ Serial / بلوتوث' : 'Pair Serial Port'}
+                          <Plus className="w-4 h-4" />
+                          <span>{isAr ? 'إضافة طابعة' : 'Add Printer'}</span>
                         </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                      {/* Left / Main: Registered Printers List + Quick Pairing Card */}
+                      <div className="xl:col-span-8 space-y-4">
+                        {printersList.length === 0 ? (
+                          <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-10 text-center space-y-4">
+                            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#191612] border border-[#2D261E] flex items-center justify-center text-[#D4AF6A]">
+                              <Printer className="w-7 h-7" />
+                            </div>
+                            <div className="space-y-1">
+                              <div className="text-base font-extrabold text-[#F5EFE6]">
+                                {isAr ? 'لا توجد طابعات مضافة بعد' : 'No printers added yet'}
+                              </div>
+                              <p className="text-xs text-[#A89D8D] max-w-md mx-auto">
+                                {isAr
+                                  ? 'اضغط على «إضافة طابعة» لربط طابعة الكاشير عبر برنامج الطباعة Menu Plus أو LAN IP أو USB أو أندرويد بالباركود.'
+                                  : 'Click "Add Printer" to pair your cashier or kitchen thermal printer.'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={openAddPrinterModal}
+                              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span>{isAr ? 'إضافة طابعة جديدة' : 'Add New Printer'}</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {printersList.map((prt, idx) => (
+                              <div
+                                key={prt.id || idx}
+                                className="bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A]/45 rounded-2xl p-5 space-y-3 transition-colors"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="space-y-1.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <Printer className="w-4 h-4 text-[#D4AF6A]" />
+                                      <span className="text-base font-extrabold text-[#F5EFE6]">
+                                        {prt.printerName ||
+                                          (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer')}
+                                      </span>
+                                      {prt.isPrimary && (
+                                        <span className="px-2 py-0.5 rounded-md bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 text-[#D4AF6A] text-[10px] font-bold">
+                                          {isAr ? 'الافتراضية' : 'Default'}
+                                        </span>
+                                      )}
+                                      <span
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                          prt.registered
+                                            ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
+                                            : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                                        }`}
+                                      >
+                                        {prt.registered
+                                          ? isAr
+                                            ? 'مفعّلة'
+                                            : 'Active'
+                                          : isAr
+                                          ? 'معطّلة'
+                                          : 'Disabled'}
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] text-[10px] font-mono-tabular text-[#E6DCCB]">
+                                        {prt.paperWidth || '80mm'}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#A89D8D]">
+                                      <span>
+                                        {prt.connectionType === 'bridge'
+                                          ? isAr
+                                            ? 'برنامج الطباعة Menu Plus'
+                                            : 'Menu Plus Print Bridge'
+                                          : prt.connectionType === 'system'
+                                          ? isAr
+                                            ? 'من المتصفح'
+                                            : 'Browser Print'
+                                          : prt.connectionType === 'usb'
+                                          ? isAr
+                                            ? 'USB مباشر'
+                                            : 'Direct USB'
+                                          : prt.connectionType === 'serial'
+                                          ? isAr
+                                            ? 'بلوتوث / Serial'
+                                            : 'Bluetooth / Serial'
+                                          : isAr
+                                          ? 'شبكة LAN IP'
+                                          : 'LAN IP'}
+                                      </span>
+                                      {prt.ipAddress && (
+                                        <span
+                                          dir="ltr"
+                                          className="px-2 py-0.5 rounded bg-[#191612] border border-[#2D261E] font-mono-tabular text-[#D4AF6A]"
+                                        >
+                                          {prt.ipAddress}:{prt.port || 9100}
+                                        </span>
+                                      )}
+                                      <span>·</span>
+                                      <span>{triggerLabel(prt.printTrigger)}</span>
+                                      <span>·</span>
+                                      <span>
+                                        {prt.categoryIds && prt.categoryIds.length > 0
+                                          ? prt.categoryIds
+                                              .map((cid) => categories.find((c) => c.id === cid))
+                                              .filter(Boolean)
+                                              .map((c) => (isAr ? c!.name : c!.nameEn))
+                                              .join('، ')
+                                          : isAr
+                                          ? 'جميع الأقسام'
+                                          : 'All Categories'}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={printerBusy}
+                                      onClick={() => void handlePrintTestForPrinter(prt)}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]"
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                      <span>{isAr ? 'طباعة تجريبية' : 'Test Print'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditPrinterModal(prt)}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                                      <span>{isAr ? 'تعديل' : 'Edit'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={printerBusy || isExpired}
+                                      onClick={() => prt.id && void handleDeletePrinterById(prt.id)}
+                                      className="p-1.5 rounded-xl bg-red-950/50 border border-red-500/30 text-red-400 hover:bg-red-900/60"
+                                      title={isAr ? 'حذف الطابعة' : 'Delete Printer'}
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#2D261E]">
+                                  {(prt.orderTypes && prt.orderTypes.length > 0
+                                    ? prt.orderTypes
+                                    : (['delivery', 'pickup', 'dine_in'] as const)
+                                  ).map((ot) => (
+                                    <span
+                                      key={ot}
+                                      className="px-2.5 py-0.5 rounded-lg bg-[#191612] border border-[#2D261E] text-[11px] font-semibold text-[#E6DCCB]"
+                                    >
+                                      {orderTypeLabel(ot)}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Quick Cloud Pairing & Bridge Downloads Card */}
+                        <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="text-sm font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                                <KeyRound className="w-4 h-4 text-[#D4AF6A]" />
+                                <span>
+                                  {isAr
+                                    ? 'رمز ربط برنامج الطباعة السحابي (Cloud Print Bridge)'
+                                    : 'Cloud Print Bridge Pairing Token'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#A89D8D] mt-0.5">
+                                {isAr
+                                  ? 'يعمل مع برنامج الكمبيوتر (.bat / .sh) ومحطة الأندرويد عبر QR لطباعة الطلبات تلقائياً حتى لو كانت لوحة التحكم مغلقة.'
+                                  : 'Pairs Windows/Mac agent or Android QR Station for automatic printing even when browser is closed.'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={pairingBusy}
+                              onClick={() => void handleEnsurePairingToken(Boolean(pairingToken))}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] text-xs font-bold hover:bg-[#D4AF6A] hover:text-[#090807] transition-colors"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${pairingBusy ? 'animate-spin' : ''}`} />
+                              <span>
+                                {pairingToken
+                                  ? isAr
+                                    ? 'توليد رمز إقران جديد'
+                                    : 'Rotate Token'
+                                  : isAr
+                                  ? 'إنشاء رمز الربط'
+                                  : 'Create Token'}
+                              </span>
+                            </button>
+                          </div>
+
+                          {pairingToken ? (
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                              <div className="md:col-span-8 space-y-3">
+                                <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#191612] border border-dashed border-[#D4AF6A]/50">
+                                  <code
+                                    dir="ltr"
+                                    className="flex-1 text-xs font-mono-tabular text-[#D4AF6A] select-all truncate"
+                                  >
+                                    {pairingToken}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    onClick={handleCopyPairingToken}
+                                    className="px-3 py-1 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold inline-flex items-center gap-1"
+                                  >
+                                    {copiedPairingToken ? (
+                                      <Check className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{copiedPairingToken ? (isAr ? 'تم' : 'Copied') : isAr ? 'نسخ' : 'Copy'}</span>
+                                  </button>
+                                </div>
+
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadWindowsPrintBridgeBat({
+                                        serverUrl: window.location.origin,
+                                        pairingToken,
+                                        printerName: printersList[0]?.printerName || '',
+                                        ipAddress: printersList[0]?.ipAddress || '',
+                                        port: printersList[0]?.port || 9100,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                                  >
+                                    <FileDown className="w-3.5 h-3.5" />
+                                    <span>{isAr ? 'تحميل لويندوز (.bat)' : 'Download Windows (.bat)'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadUnixPrintBridgeSh({
+                                        serverUrl: window.location.origin,
+                                        pairingToken,
+                                        printerName: printersList[0]?.printerName || '',
+                                        ipAddress: printersList[0]?.ipAddress || '',
+                                        port: printersList[0]?.port || 9100,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] text-xs font-extrabold hover:bg-[#231E18]"
+                                  >
+                                    <FileDown className="w-3.5 h-3.5" />
+                                    <span>{isAr ? 'تحميل لماك ولينكس (.sh)' : 'Download Mac / Linux (.sh)'}</span>
+                                  </button>
+                                  {bridgeStationUrl && (
+                                    <a
+                                      href={bridgeStationUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
+                                    >
+                                      <Smartphone className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                                      <span>{isAr ? 'فتح محطة الأندرويد' : 'Android Station'}</span>
+                                      <ExternalLink className="w-3 h-3 text-[#A89D8D]" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+
+                              {androidQrDataUrl && (
+                                <div className="md:col-span-4 flex flex-col items-center p-3 rounded-xl bg-white text-black">
+                                  <img
+                                    src={androidQrDataUrl}
+                                    alt="Android Print Station QR"
+                                    className="w-28 h-28 object-contain"
+                                  />
+                                  <span className="text-[10px] font-bold text-neutral-700 mt-1 text-center">
+                                    {isAr ? 'امسح لفتح محطة الأندرويد' : 'Scan for Android Station'}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-xs text-[#A89D8D]">
+                              {isAr
+                                ? 'اضغط «إنشاء رمز الربط» لتوليد رمز اقتران خاص بمطعمك وباركود أندرويد.'
+                                : 'Click "Create Token" to generate your restaurant pairing code and QR.'}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Right Column: Live 80mm / 58mm Receipt Paper Preview + Recent Print Log */}
+                      <div className="xl:col-span-4 space-y-5">
+                        <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 space-y-3">
+                          <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#D4AF6A]">
+                            <span>{isAr ? 'معاينة حية لورق الفاتورة' : 'Live Thermal Paper Preview'}</span>
+                            <span className="font-mono-tabular">
+                              {printersList[0]?.paperWidth || printerPaperWidth}
+                            </span>
+                          </div>
+
+                          <div
+                            className={`mx-auto bg-white text-black rounded-lg shadow-xl p-4 font-sans text-[11px] leading-snug border-t-4 border-b-4 border-dashed border-neutral-400 transition-all ${
+                              (printersList[0]?.paperWidth || printerPaperWidth) === '58mm'
+                                ? 'max-w-[230px]'
+                                : 'max-w-[290px]'
+                            }`}
+                          >
+                            <div className="text-center border-b border-dashed border-neutral-400 pb-2 space-y-0.5">
+                              <div className="text-sm font-black">{restaurant.name}</div>
+                              {(printersList[0]?.headerNote || printerHeaderNote) && (
+                                <div className="text-[10px] text-neutral-700">
+                                  {printersList[0]?.headerNote || printerHeaderNote}
+                                </div>
+                              )}
+                              <div className="font-mono-tabular text-[10px] text-neutral-600">
+                                {restaurant.whatsappNumber || restaurant.phone}
+                              </div>
+                              <div className="font-mono-tabular font-bold text-xs pt-1">#TEST-001</div>
+                            </div>
+                            <div className="py-2 border-b border-dashed border-neutral-400 space-y-1">
+                              <div className="flex justify-between font-bold">
+                                <span>2 × ستيك واغيو مشوي</span>
+                                <span className="font-mono-tabular">{restaurant.currency}72.00</span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>1 × عصير ليمون ونعناع</span>
+                                <span className="font-mono-tabular">{restaurant.currency}8.00</span>
+                              </div>
+                            </div>
+                            <div className="py-2 flex justify-between font-black text-xs">
+                              <span>{isAr ? 'الإجمالي المستحق' : 'GRAND TOTAL'}</span>
+                              <span className="font-mono-tabular">{restaurant.currency}80.00</span>
+                            </div>
+                            <div className="text-center pt-1 text-[10px] text-neutral-700 border-t border-dashed border-neutral-400">
+                              <div className="font-mono-tabular tracking-widest font-bold py-1">
+                                |||| || ||| |||| |||
+                              </div>
+                              <div className="font-bold">
+                                {printersList[0]?.footerNote ||
+                                  printerFooterNote ||
+                                  (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you — Menu Plus')}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 space-y-3">
+                          <div className="text-xs font-bold text-[#D4AF6A]">
+                            {isAr ? 'سجل أوامر الطباعة الأخيرة' : 'Recent Print Dispatch Log'}
+                          </div>
+                          {printLogs.length === 0 ? (
+                            <p className="text-[11px] text-[#A89D8D]">
+                              {isAr
+                                ? 'ستظهر هنا كل عملية طباعة (تجريبية أو لطلب حقيقي) مع وسيلة الإرسال وIP الطابعة.'
+                                : 'Every dispatched print job will be logged here.'}
+                            </p>
+                          ) : (
+                            <div className="space-y-2 max-h-56 overflow-y-auto">
+                              {printLogs.map((lg) => (
+                                <div
+                                  key={lg.id}
+                                  className="p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] text-[11px] flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-[#F5EFE6] truncate">
+                                      #{lg.orderNumber} · {lg.printerName}
+                                    </div>
+                                    <div className="text-[#A89D8D] font-mono-tabular truncate" dir="ltr">
+                                      {lg.method.toUpperCase()} {lg.target ? `→ ${lg.target}` : ''}
+                                    </div>
+                                  </div>
+                                  <span className="font-mono-tabular text-[#D4AF6A] shrink-0">{lg.at}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* ADD / EDIT PRINTER MODAL (Matching Reference Screenshots) */}
+                    {printerModalOpen && (
+                      <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+                        <div className="w-full max-w-2xl bg-[#12100E] border border-[#2D261E] rounded-2xl shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+                          {/* Modal Header */}
+                          <div className="px-5 py-4 border-b border-[#2D261E] flex items-center justify-between bg-[#161310]">
+                            <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                              {editingPrinterId
+                                ? isAr
+                                  ? 'تعديل الطابعة'
+                                  : 'Edit Printer'
+                                : isAr
+                                ? 'إضافة طابعة'
+                                : 'Add Printer'}
+                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => setPrinterModalOpen(false)}
+                              className="p-1.5 rounded-xl text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612]"
+                            >
+                              <X className="w-5 h-5" />
+                            </button>
+                          </div>
+
+                          {/* Modal Body */}
+                          <div className="p-5 space-y-5 overflow-y-auto text-xs">
+                            {/* Printer Name */}
+                            <div>
+                              <label className="block font-bold text-[#E6DCCB] mb-1.5">
+                                {isAr ? 'اسم الطابعة' : 'Printer Name'}
+                              </label>
+                              <input
+                                type="text"
+                                value={modalPrinterName}
+                                onChange={(e) => setModalPrinterName(e.target.value)}
+                                placeholder={isAr ? 'مثال: طابعة الكاشير' : 'e.g. Cashier Printer'}
+                                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                              />
+                            </div>
+
+                            {/* How will this printer print? (3 Radio Cards matching screenshot) */}
+                            <div className="space-y-2.5">
+                              <div className="font-bold text-[#E6DCCB]">
+                                {isAr ? 'كيف ستطبع هذه الطابعة؟' : 'How will this printer print?'}
+                              </div>
+
+                              {/* Option 1: Menu Plus Print Bridge (Recommended) */}
+                              <label
+                                onClick={() => setModalConnectionType('bridge')}
+                                className={`block p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                                  modalConnectionType === 'bridge'
+                                    ? 'bg-[#D4AF6A]/10 border-[#D4AF6A]'
+                                    : 'bg-[#191612] border-[#2D261E] hover:border-[#3E3529]'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5">
+                                  <input
+                                    type="radio"
+                                    name="printerMode"
+                                    checked={modalConnectionType === 'bridge'}
+                                    onChange={() => setModalConnectionType('bridge')}
+                                    className="mt-1 accent-[#D4AF6A]"
+                                  />
+                                  <div className="flex-1 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-extrabold text-[#F5EFE6] text-sm">
+                                        {isAr
+                                          ? 'برنامج الطباعة Menu Plus'
+                                          : 'Menu Plus Print Bridge'}
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded-md bg-emerald-950/75 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                                        {isAr ? 'موصى به' : 'Recommended'}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                                      {isAr
+                                        ? 'تطبع الطلبات وحدها دون أي ضغطة، حتى لو كانت لوحة التحكم مغلقة. يحتاج تثبيت برنامج صغير على الكمبيوتر أو جهاز أندرويد.'
+                                        : 'Auto-prints orders silently even if dashboard is closed. Uses a lightweight agent on PC or Android.'}
+                                    </p>
+                                  </div>
+                                </div>
+                              </label>
+
+                              {/* Option 2: Browser Print */}
+                              <label
+                                onClick={() => setModalConnectionType('system')}
+                                className={`block p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                                  modalConnectionType === 'system'
+                                    ? 'bg-[#D4AF6A]/10 border-[#D4AF6A]'
+                                    : 'bg-[#191612] border-[#2D261E] hover:border-[#3E3529]'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5">
+                                  <input
+                                    type="radio"
+                                    name="printerMode"
+                                    checked={modalConnectionType === 'system'}
+                                    onChange={() => setModalConnectionType('system')}
+                                    className="mt-1 accent-[#D4AF6A]"
+                                  />
+                                  <div className="flex-1 space-y-1">
+                                    <div className="font-extrabold text-[#F5EFE6] text-sm">
+                                      {isAr ? 'من المتصفح' : 'From Browser'}
+                                    </div>
+                                    <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                                      {isAr
+                                        ? 'دون تثبيت أي برنامج: تبقى لوحة التحكم مفتوحة، وعند وصول طلب تُفتح نافذة الطباعة فتضغط «طباعة».'
+                                        : 'No agent needed: keeps dashboard open and pops up the system print dialog.'}
+                                    </p>
+                                  </div>
+                                </div>
+                              </label>
+
+                              {/* Option 3: Direct USB / LAN IP */}
+                              <label
+                                onClick={() => {
+                                  if (modalConnectionType !== 'network' && modalConnectionType !== 'usb' && modalConnectionType !== 'serial') {
+                                    setModalConnectionType('network');
+                                  }
+                                }}
+                                className={`block p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                                  modalConnectionType === 'network' ||
+                                  modalConnectionType === 'usb' ||
+                                  modalConnectionType === 'serial'
+                                    ? 'bg-[#D4AF6A]/10 border-[#D4AF6A]'
+                                    : 'bg-[#191612] border-[#2D261E] hover:border-[#3E3529]'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5">
+                                  <input
+                                    type="radio"
+                                    name="printerMode"
+                                    checked={
+                                      modalConnectionType === 'network' ||
+                                      modalConnectionType === 'usb' ||
+                                      modalConnectionType === 'serial'
+                                    }
+                                    onChange={() => setModalConnectionType('network')}
+                                    className="mt-1 accent-[#D4AF6A]"
+                                  />
+                                  <div className="flex-1 space-y-1">
+                                    <div className="font-extrabold text-[#F5EFE6] text-sm">
+                                      {isAr
+                                        ? 'شبكة LAN IP (9100 / 9200) أو USB مباشر'
+                                        : 'Direct LAN IP (9100 / 9200) or WebUSB'}
+                                    </div>
+                                    <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                                      {isAr
+                                        ? 'اتصال مباشر عبر عنوان IP والمنفذ المخصص، أو ربط كابل USB مباشر بمتصفح Chrome (للكمبيوتر وأندرويد).'
+                                        : 'Connect directly via static LAN IP + custom Port, or WebUSB cable on Chrome.'}
+                                    </p>
+                                  </div>
+                                </div>
+                              </label>
+                            </div>
+
+                            {/* Sub-panel when Option 1 (Menu Plus Print Bridge) is chosen */}
+                            {modalConnectionType === 'bridge' && (
+                              <div className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`w-2 h-2 rounded-full ${
+                                        pairingToken ? 'bg-emerald-400' : 'bg-amber-400'
+                                      }`}
+                                    />
+                                    <span className="font-bold text-emerald-300">
+                                      {pairingToken
+                                        ? isAr
+                                          ? 'مربوطة ببرنامج الطباعة'
+                                          : 'Linked to Print Bridge'
+                                        : isAr
+                                        ? 'بانتظار إنشاء رمز الربط'
+                                        : 'Awaiting Pairing Token'}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={pairingBusy}
+                                    onClick={() => void handleEnsurePairingToken(Boolean(pairingToken))}
+                                    className="text-[11px] font-bold text-[#D4AF6A] underline hover:text-[#E2C285]"
+                                  >
+                                    {pairingToken
+                                      ? isAr
+                                        ? 'توليد رمز إقران جديد'
+                                        : 'Generate New Pairing Token'
+                                      : isAr
+                                      ? 'إنشاء رمز الربط'
+                                      : 'Create Pairing Token'}
+                                  </button>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <div className="font-bold text-[#E6DCCB]">
+                                    {isAr ? 'على أي جهاز سيعمل البرنامج؟' : 'Which device will run the agent?'}
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setModalDeviceTab('desktop')}
+                                      className={`py-2.5 px-3 rounded-xl border font-bold flex items-center justify-center gap-2 transition-colors ${
+                                        modalDeviceTab === 'desktop'
+                                          ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                          : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                      }`}
+                                    >
+                                      <Monitor className="w-4 h-4" />
+                                      <span>{isAr ? 'كمبيوتر' : 'Computer'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setModalDeviceTab('android')}
+                                      className={`py-2.5 px-3 rounded-xl border font-bold flex items-center justify-center gap-2 transition-colors ${
+                                        modalDeviceTab === 'android'
+                                          ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                          : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                      }`}
+                                    >
+                                      <Smartphone className="w-4 h-4" />
+                                      <span>{isAr ? 'جوال أو تابلت أندرويد' : 'Android Phone / Tablet'}</span>
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {modalDeviceTab === 'desktop' ? (
+                                  <div className="space-y-4">
+                                    {/* Step 1 */}
+                                    <div className="space-y-2">
+                                      <div className="flex items-center gap-2 font-bold text-[#F5EFE6]">
+                                        <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[11px] inline-flex items-center justify-center font-mono-tabular">
+                                          1
+                                        </span>
+                                        <span>
+                                          {isAr
+                                            ? 'ثبّت البرنامج على الجهاز الموصول بالطابعة.'
+                                            : 'Install the bridge on the cashier computer.'}
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-2 ps-7">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            downloadWindowsPrintBridgeBat({
+                                              serverUrl: window.location.origin,
+                                              pairingToken,
+                                              printerName: modalPrinterName,
+                                              ipAddress: modalLanExpanded ? modalIpAddress : '',
+                                              port: Number(modalPortInput) || 9100,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold"
+                                        >
+                                          <FileDown className="w-3.5 h-3.5" />
+                                          <span>{isAr ? 'تحميل لويندوز' : 'Download Windows'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            downloadUnixPrintBridgeSh({
+                                              serverUrl: window.location.origin,
+                                              pairingToken,
+                                              printerName: modalPrinterName,
+                                              ipAddress: modalLanExpanded ? modalIpAddress : '',
+                                              port: Number(modalPortInput) || 9100,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-[#F5EFE6] font-bold"
+                                        >
+                                          <FileDown className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                                          <span>{isAr ? 'تحميل للينكس وماك' : 'Download Mac / Linux'}</span>
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {/* Step 2 */}
+                                    <div className="space-y-2">
+                                      <div className="flex items-center gap-2 font-bold text-[#F5EFE6]">
+                                        <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[11px] inline-flex items-center justify-center font-mono-tabular">
+                                          2
+                                        </span>
+                                        <span>
+                                          {isAr
+                                            ? 'اربط البرنامج بحسابك برمز الربط.'
+                                            : 'Pair the agent using your Pairing Token.'}
+                                        </span>
+                                      </div>
+                                      <div className="ps-7">
+                                        {pairingToken ? (
+                                          <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#12100E] border border-dashed border-[#D4AF6A]/45">
+                                            <code
+                                              dir="ltr"
+                                              className="flex-1 font-mono-tabular text-[#D4AF6A] truncate"
+                                            >
+                                              {pairingToken}
+                                            </code>
+                                            <button
+                                              type="button"
+                                              onClick={handleCopyPairingToken}
+                                              className="px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold"
+                                            >
+                                              {copiedPairingToken ? (isAr ? 'تم' : 'Copied') : isAr ? 'نسخ' : 'Copy'}
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={pairingBusy}
+                                            onClick={() => void handleEnsurePairingToken(false)}
+                                            className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold"
+                                          >
+                                            {pairingBusy
+                                              ? '...'
+                                              : isAr
+                                              ? 'إنشاء رمز الربط'
+                                              : 'Generate Pairing Token'}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {/* Step 3 */}
+                                    <div className="flex items-center gap-2 font-bold text-[#F5EFE6]">
+                                      <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[11px] inline-flex items-center justify-center font-mono-tabular">
+                                        3
+                                      </span>
+                                      <span>
+                                        {isAr
+                                          ? 'شغّل الملف على جهاز الكاشير واضغط «طباعة تجريبية».'
+                                          : 'Launch the bridge file on your cashier PC and click Test Print.'}
+                                      </span>
+                                    </div>
+
+                                    {/* Expandable LAN IP + Custom Port (supports 9200 / 9100 / any port cleanly) */}
+                                    <div className="pt-2 border-t border-[#2D261E]">
+                                      <button
+                                        type="button"
+                                        onClick={() => setModalLanExpanded((v) => !v)}
+                                        className="text-xs font-bold text-emerald-400 underline hover:text-emerald-300 inline-flex items-center gap-1"
+                                      >
+                                        <Wifi className="w-3.5 h-3.5" />
+                                        <span>
+                                          {isAr
+                                            ? 'الطابعة موصولة بالشبكة (LAN)، وليس USB؟'
+                                            : 'Printer connected via LAN network instead of USB?'}
+                                        </span>
+                                        {modalLanExpanded ? (
+                                          <ChevronUp className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <ChevronDown className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+
+                                      {modalLanExpanded && (
+                                        <div className="mt-3 p-3.5 rounded-xl bg-[#12100E] border border-[#2D261E] space-y-3">
+                                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                            <div className="sm:col-span-6">
+                                              <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                                                {isAr ? 'عنوان IP للطابعة' : 'Printer IP Address'}
+                                              </label>
+                                              <input
+                                                type="text"
+                                                dir="ltr"
+                                                value={modalIpAddress}
+                                                onChange={(e) => setModalIpAddress(e.target.value)}
+                                                placeholder="192.168.1.100"
+                                                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                              />
+                                            </div>
+                                            <div className="sm:col-span-3">
+                                              <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                                                {isAr ? 'المنفذ (Port)' : 'Port'}
+                                              </label>
+                                              <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                dir="ltr"
+                                                value={modalPortInput}
+                                                onChange={(e) =>
+                                                  setModalPortInput(e.target.value.replace(/[^\d]/g, ''))
+                                                }
+                                                placeholder="9100"
+                                                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                              />
+                                            </div>
+                                            <div className="sm:col-span-3">
+                                              <button
+                                                type="button"
+                                                disabled={printerBusy}
+                                                onClick={() => void handleTestModalTcp()}
+                                                className="w-full py-2 px-3 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] font-bold transition-colors"
+                                              >
+                                                {isAr ? 'فحص TCP' : 'Test TCP'}
+                                              </button>
+                                            </div>
+                                          </div>
+                                          {modalTcpTestMsg && (
+                                            <div className="text-[11px] text-amber-300">{modalTcpTestMsg}</div>
+                                          )}
+                                          <p className="text-[11px] text-[#A89D8D]">
+                                            {isAr
+                                              ? 'يُفضل تثبيت عنوان IP ثابت للطابعة من إعدادات الراوتر (DHCP Reservation). يدعم المنفذ 9100 أو 9200 أو أي منفذ مخصص.'
+                                              : 'Tip: Reserve a static LAN IP on your router. Supports 9100, 9200, or any custom TCP port.'}
+                                          </p>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  /* Android / Tablet QR Sub-tab matching screenshot */
+                                  <div className="space-y-4">
+                                    {!pairingToken ? (
+                                      <div className="p-4 rounded-xl bg-[#12100E] border border-[#2D261E] text-center space-y-3">
+                                        <p className="text-[#A89D8D]">
+                                          {isAr
+                                            ? 'أنشئ رمز الربط أولاً ليظهر باركود المسح المباشر لجهاز الأندرويد.'
+                                            : 'Generate a pairing token to show the Android QR code.'}
+                                        </p>
+                                        <button
+                                          type="button"
+                                          disabled={pairingBusy}
+                                          onClick={() => void handleEnsurePairingToken(false)}
+                                          className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold"
+                                        >
+                                          {pairingBusy
+                                            ? '...'
+                                            : isAr
+                                            ? 'إنشاء رمز الربط + الباركود'
+                                            : 'Generate Token & QR'}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="space-y-3">
+                                        <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-xl bg-[#12100E] border border-[#2D261E]">
+                                          {androidQrDataUrl && (
+                                            <div className="p-2 rounded-xl bg-white shrink-0">
+                                              <img
+                                                src={androidQrDataUrl}
+                                                alt="Scan with Android"
+                                                className="w-36 h-36 object-contain"
+                                              />
+                                            </div>
+                                          )}
+                                          <div className="space-y-2.5 flex-1 text-center sm:text-start">
+                                            <div className="font-extrabold text-[#F5EFE6] text-sm">
+                                              {isAr
+                                                ? 'امسح الباركود بكاميرا جوال أو تابلت الأندرويد'
+                                                : 'Scan QR Code with your Android Phone or Tablet'}
+                                            </div>
+                                            <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                                              {isAr
+                                                ? 'سيفتح رابط محطة الطباعة مباشرة ومقترناً بمطعمك لطباعة الفواتير تلقائياً عبر USB OTG أو البلوتوث أو Wi-Fi.'
+                                                : 'Opens the pre-paired Android Print Station for automatic USB OTG, Bluetooth, or Wi-Fi printing.'}
+                                            </p>
+                                            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                                              {bridgeStationUrl && (
+                                                <a
+                                                  href={bridgeStationUrl}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold"
+                                                >
+                                                  <ExternalLink className="w-3.5 h-3.5" />
+                                                  <span>{isAr ? 'فتح المحطة الآن' : 'Open Station'}</span>
+                                                </a>
+                                              )}
+                                              <button
+                                                type="button"
+                                                onClick={handleCopyPairingToken}
+                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#D4AF6A] font-bold font-mono-tabular"
+                                              >
+                                                <Copy className="w-3.5 h-3.5" />
+                                                <span>{copiedPairingToken ? 'OK' : pairingToken}</span>
+                                              </button>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Sub-panel when Option 3 (Direct LAN IP or USB/Serial) is chosen */}
+                            {(modalConnectionType === 'network' ||
+                              modalConnectionType === 'usb' ||
+                              modalConnectionType === 'serial') && (
+                              <div className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-3">
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setModalConnectionType('network')}
+                                    className={`px-3 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1.5 ${
+                                      modalConnectionType === 'network'
+                                        ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                        : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                    }`}
+                                  >
+                                    <Wifi className="w-3.5 h-3.5" />
+                                    <span>{isAr ? 'شبكة LAN IP + المنفذ' : 'LAN IP + Port'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setModalConnectionType('usb')}
+                                    className={`px-3 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1.5 ${
+                                      modalConnectionType === 'usb'
+                                        ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                        : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                    }`}
+                                  >
+                                    <Usb className="w-3.5 h-3.5" />
+                                    <span>{isAr ? 'USB مباشر (WebUSB)' : 'Direct USB'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setModalConnectionType('serial')}
+                                    className={`px-3 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1.5 ${
+                                      modalConnectionType === 'serial'
+                                        ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                        : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                    }`}
+                                  >
+                                    <span>{isAr ? 'بلوتوث / Serial' : 'Bluetooth / Serial'}</span>
+                                  </button>
+                                </div>
+
+                                {modalConnectionType === 'network' && (
+                                  <div className="space-y-3 pt-1">
+                                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                      <div className="sm:col-span-6">
+                                        <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                                          {isAr ? 'عنوان IP للطابعة على الشبكة' : 'Printer IP Address'}
+                                        </label>
+                                        <input
+                                          type="text"
+                                          dir="ltr"
+                                          value={modalIpAddress}
+                                          onChange={(e) => setModalIpAddress(e.target.value)}
+                                          placeholder="192.168.1.100"
+                                          className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-3">
+                                        <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                                          {isAr ? 'المنفذ (Port)' : 'Port'}
+                                        </label>
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          dir="ltr"
+                                          value={modalPortInput}
+                                          onChange={(e) =>
+                                            setModalPortInput(e.target.value.replace(/[^\d]/g, ''))
+                                          }
+                                          placeholder="9100"
+                                          className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-3">
+                                        <button
+                                          type="button"
+                                          disabled={printerBusy}
+                                          onClick={() => void handleTestModalTcp()}
+                                          className="w-full py-2 px-3 rounded-xl bg-[#12100E] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] font-bold transition-colors"
+                                        >
+                                          {isAr ? 'فحص TCP' : 'Test TCP'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                    {modalTcpTestMsg && (
+                                      <div className="text-[11px] text-amber-300">{modalTcpTestMsg}</div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {modalConnectionType === 'usb' && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                    <span className="text-[11px] text-[#A89D8D]">
+                                      {modalVendorId
+                                        ? `USB: 0x${modalVendorId.toString(16)}`
+                                        : hw.webUsb
+                                        ? isAr
+                                          ? 'اضغط لاقتران طابعة USB المتصلة بالجهاز.'
+                                          : 'Click to pair connected USB printer.'
+                                        : isAr
+                                        ? 'متصفحك لا يدعم WebUSB — استخدم برنامج الطباعة Menu Plus.'
+                                        : 'WebUSB unsupported; use Print Bridge.'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={!hw.webUsb || printerBusy}
+                                      onClick={() => void handlePairUsbInModal()}
+                                      className="px-3.5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] font-bold disabled:opacity-45"
+                                    >
+                                      {isAr ? 'ربط واكتشاف طابعة USB' : 'Pair USB'}
+                                    </button>
+                                  </div>
+                                )}
+
+                                {modalConnectionType === 'serial' && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                    <select
+                                      value={modalBaudRate}
+                                      onChange={(e) => setModalBaudRate(Number(e.target.value))}
+                                      className="bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-1.5 text-[#F5EFE6]"
+                                    >
+                                      <option value={9600}>9600 Baud</option>
+                                      <option value={19200}>19200 Baud</option>
+                                      <option value={38400}>38400 Baud</option>
+                                      <option value={115200}>115200 Baud</option>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={!hw.webSerial || printerBusy}
+                                      onClick={() => void handlePairSerialInModal()}
+                                      className="px-3.5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] font-bold disabled:opacity-45"
+                                    >
+                                      {isAr ? 'ربط بلوتوث / Serial' : 'Pair Serial'}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Auto-print toggle */}
+                            <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="font-bold text-[#F5EFE6]">
+                                {isAr
+                                  ? 'اطبع الطلبات تلقائياً على هذه الطابعة'
+                                  : 'Automatically print orders on this printer'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={modalAutoPrint}
+                                onChange={(e) => setModalAutoPrint(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+
+                            {/* Order Types Multi-Toggle (توصيل / استلام من الفرع / الطلب على الطاولة) */}
+                            <div className="space-y-2">
+                              <div className="font-bold text-[#E6DCCB]">
+                                {isAr ? 'أنواع الطلبات' : 'Order Types'}
+                              </div>
+                              <div className="grid grid-cols-3 gap-2">
+                                {(
+                                  [
+                                    { id: 'delivery', labelAr: 'توصيل', labelEn: 'Delivery' },
+                                    { id: 'pickup', labelAr: 'استلام من الفرع', labelEn: 'Pickup' },
+                                    { id: 'dine_in', labelAr: 'الطلب على الطاولة', labelEn: 'Dine-In' },
+                                  ] as const
+                                ).map((ot) => {
+                                  const active = modalOrderTypes.includes(ot.id);
+                                  return (
+                                    <button
+                                      key={ot.id}
+                                      type="button"
+                                      onClick={() =>
+                                        setModalOrderTypes((prev) =>
+                                          prev.includes(ot.id)
+                                            ? prev.length > 1
+                                              ? prev.filter((x) => x !== ot.id)
+                                              : prev
+                                            : [...prev, ot.id]
+                                        )
+                                      }
+                                      className={`py-2.5 px-2 rounded-xl border text-center font-bold transition-colors ${
+                                        active
+                                          ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                          : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                                      }`}
+                                    >
+                                      {isAr ? ot.labelAr : ot.labelEn}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* When should receipt print? */}
+                            <div>
+                              <label className="block font-bold text-[#E6DCCB] mb-1.5">
+                                {isAr ? 'متى تُطبع الفاتورة؟' : 'When should receipt print?'}
+                              </label>
+                              <select
+                                value={modalPrintTrigger}
+                                onChange={(e) =>
+                                  setModalPrintTrigger(e.target.value as PrinterTriggerMode)
+                                }
+                                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2.5 text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                              >
+                                <option value="on_create">
+                                  {isAr ? 'فور وصول الطلب' : 'Immediately when order arrives'}
+                                </option>
+                                <option value="on_accept">
+                                  {isAr ? 'عند قبول الطلب' : 'When order is accepted'}
+                                </option>
+                                <option value="manual">
+                                  {isAr ? 'طباعة يدوية فقط' : 'Manual print only'}
+                                </option>
+                              </select>
+                            </div>
+
+                            {/* Paper size, copies, auto-cut & categories */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div>
+                                <label className="block font-bold text-[#E6DCCB] mb-1">
+                                  {isAr ? 'مقاس الورق' : 'Paper Size'}
+                                </label>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {(['80mm', '58mm'] as PrinterPaperWidth[]).map((w) => (
+                                    <button
+                                      key={w}
+                                      type="button"
+                                      onClick={() => setModalPaperWidth(w)}
+                                      className={`py-2 rounded-xl border font-mono-tabular font-bold ${
+                                        modalPaperWidth === w
+                                          ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                          : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                                      }`}
+                                    >
+                                      {w}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div>
+                                <label className="block font-bold text-[#E6DCCB] mb-1">
+                                  {isAr ? 'عدد النسخ' : 'Copies'}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={5}
+                                  value={modalCopies}
+                                  onChange={(e) =>
+                                    setModalCopies(Math.max(1, Math.min(5, Number(e.target.value) || 1)))
+                                  }
+                                  className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 font-mono-tabular text-[#F5EFE6]"
+                                />
+                              </div>
+                              <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer self-end">
+                                <span className="font-bold text-[#E6DCCB]">
+                                  {isAr ? 'قص الورق تلقائياً' : 'Auto Cut'}
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={modalAutoCut}
+                                  onChange={(e) => setModalAutoCut(e.target.checked)}
+                                  className="accent-[#D4AF6A] w-4 h-4"
+                                />
+                              </label>
+                            </div>
+
+                            {categories.length > 0 && (
+                              <div className="space-y-1.5">
+                                <div className="font-bold text-[#E6DCCB]">
+                                  {isAr
+                                    ? 'توجيه أقسام محددة (اتركه فارغاً لطباعة كل الأصناف)'
+                                    : 'Department Categories (leave empty for all dishes)'}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {categories.map((cat) => {
+                                    const checked = modalCategoryIds.includes(cat.id);
+                                    return (
+                                      <button
+                                        key={cat.id}
+                                        type="button"
+                                        onClick={() =>
+                                          setModalCategoryIds((prev) =>
+                                            prev.includes(cat.id)
+                                              ? prev.filter((id) => id !== cat.id)
+                                              : [...prev, cat.id]
+                                          )
+                                        }
+                                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                                          checked
+                                            ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                            : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                                        }`}
+                                      >
+                                        {isAr ? cat.name : cat.nameEn}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Bottom Switches: Default + Enabled */}
+                            <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[#2D261E]">
+                              <div className="flex flex-wrap items-center gap-5">
+                                <label className="flex items-center gap-2 cursor-pointer font-bold text-[#E6DCCB]">
+                                  <input
+                                    type="checkbox"
+                                    checked={modalIsDefault}
+                                    onChange={(e) => setModalIsDefault(e.target.checked)}
+                                    className="accent-[#D4AF6A] w-4 h-4"
+                                  />
+                                  <span>{isAr ? 'الافتراضية' : 'Default'}</span>
+                                </label>
+                                <label className="flex items-center gap-2 cursor-pointer font-bold text-emerald-300">
+                                  <input
+                                    type="checkbox"
+                                    checked={modalEnabled}
+                                    onChange={(e) => setModalEnabled(e.target.checked)}
+                                    className="accent-emerald-500 w-4 h-4"
+                                  />
+                                  <span>{isAr ? 'الطابعة مفعّلة' : 'Printer Enabled'}</span>
+                                </label>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={printerBusy}
+                                  onClick={() => void handlePrintTestForPrinter(buildModalPrinterObject())}
+                                  className="px-3.5 py-2 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#F5EFE6] font-bold inline-flex items-center gap-1.5"
+                                >
+                                  <Printer className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                                  <span>{isAr ? 'طباعة تجريبية' : 'Test Print'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={printerBusy || isExpired}
+                                  onClick={() => void handleSavePrinterModal()}
+                                  className="px-6 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                                >
+                                  {printerBusy ? '...' : isAr ? 'حفظ' : 'Save'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     )}
-
-                    {/* Paper Width & Copies */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-xs font-bold text-[#E6DCCB] mb-1.5">
-                          {isAr ? 'مقاس ورق الرول الحراري' : 'Thermal Paper Roll Width'}
-                        </label>
-                        <div className="grid grid-cols-2 gap-2">
-                          {(['80mm', '58mm'] as PrinterPaperWidth[]).map((w) => (
-                            <button
-                              key={w}
-                              type="button"
-                              onClick={() => setPrinterPaperWidth(w)}
-                              className={`py-2 px-3 rounded-xl border text-xs font-bold transition-colors ${
-                                printerPaperWidth === w
-                                  ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
-                                  : 'bg-[#191612] border-[#2D261E] text-[#E6DCCB]'
-                              }`}
-                            >
-                              {w} {w === '80mm' ? (isAr ? '(كاشير قياسي)' : '(Standard)') : (isAr ? '(محمول)' : '(Mini)')}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-[#E6DCCB] mb-1.5">
-                          {isAr ? 'عدد النسخ لكل طلب' : 'Copies per Order'}
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={5}
-                          value={printerCopies}
-                          onChange={(e) => setPrinterCopies(Math.max(1, Math.min(5, Number(e.target.value) || 1)))}
-                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Auto Print & Auto Cut toggles */}
-                    <div className="space-y-2.5 text-xs text-[#E6DCCB]">
-                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
-                        <div>
-                          <div className="font-bold text-[#F5EFE6]">
-                            {isAr ? 'طباعة تلقائية فور قبول أي طلب جديد' : 'Auto-Print Accepted Orders'}
-                          </div>
-                          <div className="text-[11px] text-[#A89D8D]">
-                            {isAr
-                              ? 'تُرسل الفاتورة مباشرة للطابعة بمجرد قبول الطلب في لوحة المطعم.'
-                              : 'Automatically dispatches accepted orders to your registered printer.'}
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={printerAutoPrint}
-                          onChange={(e) => setPrinterAutoPrint(e.target.checked)}
-                          className="accent-[#D4AF6A] w-4 h-4"
-                        />
-                      </label>
-
-                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
-                        <div>
-                          <div className="font-bold text-[#F5EFE6]">
-                            {isAr ? 'قص الورق تلقائياً بعد الفاتورة (Auto Cut)' : 'Auto-Cut Receipt Paper'}
-                          </div>
-                          <div className="text-[11px] text-[#A89D8D]">
-                            {isAr
-                              ? 'يرسل أمر قص الورق لطابعات الكاشير ESC/POS بعد كل فاتورة.'
-                              : 'Sends hardware ESC/POS cut command after printing.'}
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={printerAutoCut}
-                          onChange={(e) => setPrinterAutoCut(e.target.checked)}
-                          className="accent-[#D4AF6A] w-4 h-4"
-                        />
-                      </label>
-                    </div>
-
-                    {/* Header & Footer receipt text */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-xs font-bold text-[#E6DCCB] mb-1.5">
-                          {isAr ? 'نص إضافي أعلى الفاتورة (اختياري)' : 'Header Note (Optional)'}
-                        </label>
-                        <input
-                          type="text"
-                          value={printerHeaderNote}
-                          onChange={(e) => setPrinterHeaderNote(e.target.value)}
-                          placeholder={isAr ? 'مثال: الرقم الضريبي أو ترحيب' : 'e.g. VAT #12345'}
-                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-bold text-[#E6DCCB] mb-1.5">
-                          {isAr ? 'رسالة أسفل الفاتورة (اختياري)' : 'Footer Message (Optional)'}
-                        </label>
-                        <input
-                          type="text"
-                          value={printerFooterNote}
-                          onChange={(e) => setPrinterFooterNote(e.target.value)}
-                          placeholder={isAr ? 'مثال: أهلاً بكم — نتمنى لكم وجبة شهية' : 'e.g. Enjoy your meal!'}
-                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Actions */}
-                    <div className="flex flex-wrap items-center gap-3 pt-2">
-                      <button
-                        type="button"
-                        disabled={printerBusy || isExpired}
-                        onClick={() => {
-                          setPrinterRegistered(true);
-                          handleSavePrinter({ registered: true });
-                        }}
-                        className="px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-50"
-                      >
-                        {printerBusy
-                          ? '...'
-                          : isAr
-                          ? 'حفظ وتسجيل الطابعة'
-                          : 'Save & Register Printer'}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={printerBusy}
-                        onClick={handlePrintTestReceipt}
-                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#2D261E] hover:border-[#D4AF6A] text-[#F5EFE6] text-xs font-bold bg-[#191612]"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                        <span>{isAr ? 'طباعة ورقة تجريبية الآن' : 'Print Test Paper'}</span>
-                      </button>
-
-                      {printerRegistered && (
-                        <button
-                          type="button"
-                          disabled={printerBusy || isExpired}
-                          onClick={() => {
-                            setPrinterRegistered(false);
-                            handleSavePrinter({ registered: false });
-                          }}
-                          className="px-3.5 py-2.5 rounded-xl text-xs font-semibold text-red-400 hover:bg-red-950/60"
-                        >
-                          {isAr ? 'إلغاء التسجيل' : 'Unregister'}
-                        </button>
-                      )}
-                    </div>
                   </div>
                 );
               })()}
             </div>
           )}
 
-          {/* TAB 7: TEAM & ACTIVITY LOG */}
+          {/* TAB 7: TEAM (MULTI-ADMIN SUPERVISORS + WAITERS) & ACTIVITY LOG */}
           {tab === 'team' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-xs text-[#A89D8D]">
-                    {isAr ? 'الرئيسية / إدارة المشرفين' : 'Home / Admins'}
+                    {isAr ? 'الرئيسية / المشرفون والويتر' : 'Home / Admins & Waiters'}
                   </div>
                   <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
-                    {isAr ? 'إدارة المشرفين' : 'Admins Management'}
+                    {isAr ? 'إدارة المشرفين والويتر' : 'Supervisors & Waiters Management'}
                   </h2>
                   <p className="text-xs text-[#A89D8D] mt-0.5 font-mono-tabular">
-                    {isAr ? 'المشرفون: 1 / 3' : 'Admins: 1 / 3'}
+                    {isAr
+                      ? `الفريق الإداري: ${supervisors.length + 1} · الويتر: ${waiters.length}`
+                      : `Admins: ${supervisors.length + 1} · Waiters: ${waiters.length}`}
                   </p>
                 </div>
               </div>
@@ -5428,8 +7390,209 @@ export function RestaurantDashboard({
                   </div>
                 </div>
                 <span className="px-3 py-1 rounded-full bg-[#D4AF6A]/15 border border-[#D4AF6A]/30 text-[#D4AF6A] text-xs font-bold">
-                  {isAr ? 'المالك' : 'Owner'}
+                  {isOwner ? (isAr ? 'المالك الأصلي' : 'Owner') : isAr ? 'مشرف مطعم' : 'Supervisor'}
                 </span>
+              </div>
+
+              {/* Invite Supervisors (Owner Only Add & Delete) */}
+              <div className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-4">
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#F5EFE6]">
+                    {isAr ? 'المشرفون المدعوون على المنيو والطلبات' : 'Menu & Orders Supervisors'}
+                  </h3>
+                  <p className="text-xs text-[#A89D8D] mt-0.5">
+                    {isOwner
+                      ? isAr
+                        ? 'أضف أي عدد من المشرفين ببريدهم الإلكتروني؛ يدخلون مباشرة برابط الدعوة أو بحساب Google/البريد. إزالة أي مشرف صلاحية حصرية لك كمالك.'
+                        : 'Invite multiple supervisors by email. Only the original owner can invite or remove supervisors.'
+                      : isAr
+                      ? 'دعوة أو إزالة المشرفين صلاحية حصرية للمالك الأصلي للمطعم فقط.'
+                      : 'Inviting or removing supervisors is restricted to the restaurant owner.'}
+                  </p>
+                </div>
+
+                {isOwner && (
+                  <form onSubmit={handleInviteSupervisor} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input
+                      type="text"
+                      required
+                      value={supName}
+                      onChange={(e) => setSupName(e.target.value)}
+                      placeholder={isAr ? 'اسم المشرف (مثلاً: خالد)' : 'Supervisor name'}
+                      className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064]"
+                    />
+                    <input
+                      type="email"
+                      required
+                      dir="ltr"
+                      value={supEmail}
+                      onChange={(e) => setSupEmail(e.target.value)}
+                      placeholder="supervisor@email.com"
+                      className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={supBusy}
+                      className="py-2 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-50"
+                    >
+                      {supBusy ? '...' : isAr ? '+ إرسال دعوة مشرف' : '+ Invite Supervisor'}
+                    </button>
+                  </form>
+                )}
+
+                {supervisors.length === 0 ? (
+                  <p className="text-xs text-[#7A7064]">
+                    {isAr ? 'لا يوجد مشرفون مضافون بعد.' : 'No supervisors added yet.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {supervisors.map((sup) => {
+                      const inviteUrl = `${window.location.origin}/?invite=${encodeURIComponent(
+                        sup.inviteCode
+                      )}&email=${encodeURIComponent(sup.email)}`;
+                      return (
+                        <div
+                          key={sup.id}
+                          className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="font-bold text-[#F5EFE6] flex items-center gap-2">
+                              <span>{sup.name}</span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  sup.status === 'active'
+                                    ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/35'
+                                    : 'bg-amber-950/70 text-amber-300 border border-amber-500/35'
+                                }`}
+                              >
+                                {sup.status === 'active'
+                                  ? isAr
+                                    ? 'نشط الآن'
+                                    : 'Active'
+                                  : isAr
+                                  ? 'بانتظار قبول الدعوة'
+                                  : 'Pending'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono-tabular text-[#A89D8D]" dir="ltr">
+                              {sup.email} · {sup.inviteCode}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await navigator.clipboard.writeText(inviteUrl).catch(() => undefined);
+                                setCopiedInviteId(sup.id);
+                                setTimeout(() => setCopiedInviteId(null), 2000);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] font-bold"
+                            >
+                              {copiedInviteId === sup.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                              )}
+                              <span>
+                                {copiedInviteId === sup.id
+                                  ? isAr
+                                    ? 'تم نسخ الدعوة'
+                                    : 'Copied'
+                                  : isAr
+                                  ? 'نسخ رابط الدعوة'
+                                  : 'Copy Invite'}
+                              </span>
+                            </button>
+
+                            {isOwner && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSupervisor(sup.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-950/60 border border-red-500/35 text-red-300 hover:bg-red-900/60 font-bold"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'إزالة' : 'Remove'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Restaurant Waiters (ويتر المطعم) */}
+              <div className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-4">
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#F5EFE6]">
+                    {isAr ? 'طاقم ويتر المطعم (Waiters)' : 'Restaurant Waiters'}
+                  </h3>
+                  <p className="text-xs text-[#A89D8D] mt-0.5">
+                    {isAr
+                      ? 'أضف الويتر بالاسم ورقم الهاتف ويُنشأ لكل ويتر كود تعريفي خاص تلقائياً من المنصة.'
+                      : 'Add waiters by name & phone to automatically issue a unique platform waiter code (W-1001, ...).'}
+                  </p>
+                </div>
+
+                <form onSubmit={handleAddWaiter} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={waiterName}
+                    onChange={(e) => setWaiterName(e.target.value)}
+                    placeholder={isAr ? 'اسم الويتر' : 'Waiter name'}
+                    className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064]"
+                  />
+                  <input
+                    type="tel"
+                    required
+                    dir="ltr"
+                    value={waiterPhone}
+                    onChange={(e) => setWaiterPhone(e.target.value)}
+                    placeholder="+971500000000"
+                    className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={waiterBusy}
+                    className="py-2 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-50"
+                  >
+                    {waiterBusy ? '...' : isAr ? '+ إضافة ويتر وتوليد كود' : '+ Add Waiter'}
+                  </button>
+                </form>
+
+                {waiters.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {waiters.map((w) => (
+                      <div
+                        key={w.id}
+                        className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-bold text-[#F5EFE6] truncate">{w.name}</div>
+                          <div className="text-[11px] font-mono-tabular text-[#A89D8D]" dir="ltr">
+                            {w.phone}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="px-2 py-1 rounded-lg bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 font-mono-tabular font-black text-[#D4AF6A]">
+                            {w.waiterCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWaiter(w.id)}
+                            aria-label="Delete waiter"
+                            className="p-1.5 rounded-lg text-[#A89D8D] hover:text-red-400 hover:bg-red-950/50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-3">
@@ -5665,9 +7828,14 @@ export function RestaurantDashboard({
                 {SUBSCRIPTION_PLANS.map((plan) => {
                   const price = billingCycle === 'annual' ? plan.annualPrice : plan.monthlyPrice;
                   const isCurrent =
+                    !isTrial &&
+                    !isExpired &&
                     restaurant.planId === plan.id &&
                     restaurant.billingCycle === billingCycle &&
                     restaurant.subscriptionStatus === 'active';
+                  const allowRenewHere = isCurrent && subscriptionDaysLeft <= 3;
+                  const hideButtonOnHigherActive =
+                    isPaidEnterprise && !isCurrent;
                   return (
                     <div
                       key={plan.id}
@@ -5704,26 +7872,32 @@ export function RestaurantDashboard({
                         </ul>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={isCurrent}
-                        onClick={() => setCheckoutPlan(plan.id)}
-                        className={`mt-6 w-full py-2.5 px-4 rounded-xl text-xs font-bold transition-colors ${
-                          isCurrent
-                            ? 'bg-[#191612] text-[#8E8272] border border-[#2D261E] cursor-default'
-                            : plan.featured
-                            ? 'bg-[#D4AF6A] text-[#090807] hover:bg-[#DFBE7D]'
-                            : 'bg-[#191612] text-[#D4AF6A] border border-[#D4AF6A]/40 hover:bg-[#D4AF6A] hover:text-[#090807]'
-                        }`}
-                      >
-                        {isCurrent
-                          ? isAr
-                            ? 'الباقة الحالية النشطة'
-                            : 'Current Active Plan'
-                          : isAr
-                          ? 'تفعيل فوري عبر PayPal'
-                          : 'Subscribe with PayPal'}
-                      </button>
+                      {!hideButtonOnHigherActive && (
+                        <button
+                          type="button"
+                          disabled={isCurrent && !allowRenewHere}
+                          onClick={() => setCheckoutPlan(plan.id)}
+                          className={`mt-6 w-full py-2.5 px-4 rounded-xl text-xs font-bold transition-colors ${
+                            isCurrent && !allowRenewHere
+                              ? 'bg-[#191612] text-[#8E8272] border border-[#2D261E] cursor-default'
+                              : plan.featured
+                              ? 'bg-[#D4AF6A] text-[#090807] hover:bg-[#DFBE7D]'
+                              : 'bg-[#191612] text-[#D4AF6A] border border-[#D4AF6A]/40 hover:bg-[#D4AF6A] hover:text-[#090807]'
+                          }`}
+                        >
+                          {allowRenewHere
+                            ? isAr
+                              ? 'تجديد الاشتراك الآن'
+                              : 'Renew Now'
+                            : isCurrent
+                            ? isAr
+                              ? 'الباقة الحالية النشطة'
+                              : 'Current Active Plan'
+                            : isAr
+                            ? 'تفعيل فوري عبر PayPal'
+                            : 'Subscribe with PayPal'}
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -5788,14 +7962,16 @@ export function RestaurantDashboard({
                       className="w-full bg-[#191612] border border-[#2D261E] focus:border-[#D4AF6A] rounded-xl pr-10 pl-4 py-2.5 text-xs text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none"
                     />
                   </div>
-                  <button
-                    type="button"
-                    onClick={openMinePlusAssistantDrawer}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] transition-colors"
-                  >
-                    <Bot className="w-4 h-4" />
-                    <span>{isAr ? 'تحدث مع المساعد الذكي الآن' : 'Chat with Smart Assistant'}</span>
-                  </button>
+                  {Boolean(restaurant?.id) && (
+                    <button
+                      type="button"
+                      onClick={openMinePlusAssistantDrawer}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] transition-colors"
+                    >
+                      <Bot className="w-4 h-4" />
+                      <span>{isAr ? 'تحدث مع المساعد الذكي الآن' : 'Chat with Smart Assistant'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -5895,15 +8071,31 @@ export function RestaurantDashboard({
                 </div>
               </div>
               {onOpenLegal && (
-                <div className="pt-4 border-t border-[#2D261E] flex items-center justify-between text-xs text-[#A89D8D]">
+                <div className="pt-4 border-t border-[#2D261E] flex flex-wrap items-center justify-between gap-3 text-xs text-[#A89D8D]">
                   <span>{isAr ? 'لوائح وسياسات استخدام منصة Menu Plus' : 'Menu Plus Platform Policies'}</span>
-                  <button
-                    type="button"
-                    onClick={onOpenLegal}
-                    className="font-bold text-[#D4AF6A] hover:underline"
-                  >
-                    {isAr ? 'الشروط والأحكام · الخصوصية والدفع' : 'Terms, Privacy & Payments'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onOpenLegal('privacy')}
+                      className="font-bold text-[#D4AF6A] hover:underline"
+                    >
+                      {isAr ? 'سياسة الخصوصية' : 'Privacy Policy'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenLegal('terms')}
+                      className="font-bold text-[#D4AF6A] hover:underline"
+                    >
+                      {isAr ? 'الأحكام والشروط' : 'Terms & Conditions'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenLegal('payment')}
+                      className="font-bold text-[#D4AF6A] hover:underline"
+                    >
+                      {isAr ? 'سياسة الدفع والباقات' : 'Billing Policy'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -5911,19 +8103,21 @@ export function RestaurantDashboard({
         </main>
       </div>
 
-      {/* Free Built-In Smart Assistant: مساعد Menu Plus الذكي */}
-      <MinePlusAssistant
-        lang={lang}
-        surface="dashboard"
-        restaurantName={restaurant.name}
-        onNavigate={(targetTab, sec) => {
-          if (sec) {
-            openSettingsCard(sec);
-          } else {
-            switchTab(targetTab);
-          }
-        }}
-      />
+      {/* Built-In Smart Assistant: available exclusively when owner has created a restaurant */}
+      {Boolean(restaurant?.id) && (
+        <MinePlusAssistant
+          lang={lang}
+          surface="dashboard"
+          restaurantName={restaurant.name}
+          onNavigate={(targetTab, sec) => {
+            if (sec) {
+              openSettingsCard(sec);
+            } else {
+              switchTab(targetTab);
+            }
+          }}
+        />
+      )}
 
       {/* Floating Bottom-Left Help FAB Button */}
       <button
@@ -6419,8 +8613,127 @@ export function RestaurantDashboard({
         lang={lang}
         onClose={() => setReceiptOrder(null)}
       />
+      {/* Order Cancellation PIN Modal */}
+      {cancelModalOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 no-print">
+          <form
+            onSubmit={handleConfirmCancelOrderWithPin}
+            className="w-full max-w-sm bg-[#12100E] border border-rose-500/50 rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-300 text-[11px] font-bold">
+                  <Lock className="w-3 h-3" />
+                  <span>{isAr ? 'تحقق قبل الإلغاء' : 'Cancellation Verification'}</span>
+                </div>
+                <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                  {isAr
+                    ? `إلغاء الطلب #${cancelModalOrder.orderNumber}`
+                    : `Cancel Order #${cancelModalOrder.orderNumber}`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelModalOrder(null)}
+                className="p-1 text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#A89D8D]">
+              {isAr
+                ? 'أدخل كود إلغاء الطلبات المعتمد لإتمام إلغاء هذا الطلب:'
+                : 'Enter the platform cancellation code to cancel this order:'}
+            </p>
+
+            <input
+              type="password"
+              dir="ltr"
+              required
+              autoFocus
+              value={cancelPinInput}
+              onChange={(e) => setCancelPinInput(e.target.value)}
+              placeholder="••••"
+              className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2.5 text-center text-sm font-mono-tabular tracking-widest text-[#F5EFE6] focus:outline-none focus:border-rose-400"
+            />
+
+            {cancelPinError && (
+              <div className="text-xs text-rose-300 font-semibold">{cancelPinError}</div>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={cancelPinBusy}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold disabled:opacity-50"
+              >
+                {cancelPinBusy ? '...' : isAr ? 'تأكيد الإلغاء' : 'Confirm Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCancelModalOrder(null)}
+                className="py-2.5 px-4 rounded-xl border border-[#2D261E] text-xs text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                {isAr ? 'تراجع' : 'Back'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Table Reservation Cancel Reason Modal */}
+      {cancelResModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 no-print">
+          <form
+            onSubmit={handleConfirmCancelReservation}
+            className="w-full max-w-sm bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                {isAr
+                  ? `إلغاء حجز طاولة ${cancelResModal.tableNumber}`
+                  : `Cancel Table ${cancelResModal.tableNumber} Booking`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCancelResModal(null)}
+                className="p-1 text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <textarea
+              rows={3}
+              value={cancelResReason}
+              onChange={(e) => setCancelResReason(e.target.value)}
+              placeholder={isAr ? 'سبب الإلغاء (اختياري، مثل: تعديل موعد)' : 'Cancellation reason (optional)'}
+              className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+            />
+
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={cancelResBusy}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold disabled:opacity-50"
+              >
+                {cancelResBusy ? '...' : isAr ? 'إلغاء الحجز وتحرير الطاولة' : 'Cancel Booking'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCancelResModal(null)}
+                className="py-2.5 px-4 rounded-xl border border-[#2D261E] text-xs text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                {isAr ? 'تراجع' : 'Back'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Upgrade Required Modal */}
-      {upgradePrompt && (
+      {upgradePrompt && canShowUpgrade && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 no-print">
           <div className="w-full max-w-md bg-[#12100E] border border-[#D4AF6A]/60 rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">

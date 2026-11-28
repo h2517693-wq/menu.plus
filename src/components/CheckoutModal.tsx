@@ -9,7 +9,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  activatePreviewPlan,
   capturePayPalOrder,
   createPayPalOrder,
 } from '../lib/api';
@@ -81,8 +80,12 @@ export function CheckoutModal({
   const price = billingCycle === 'annual' ? plan.annualPrice : plan.monthlyPrice;
   const isAr = lang === 'ar';
 
+  const isPayPalReady = Boolean(
+    config.paypalClientId && config.paypalSecretConfigured && !config.paypalDetached
+  );
+
   const prepareHostedCheckout = useCallback(async () => {
-    if (!config.paypalClientId || !config.paypalSecretConfigured) return;
+    if (!isPayPalReady) return;
     setPreparingHosted(true);
     try {
       const originUrl =
@@ -109,8 +112,7 @@ export function CheckoutModal({
     restaurant.id,
     planId,
     billingCycle,
-    config.paypalClientId,
-    config.paypalSecretConfigured,
+    isPayPalReady,
   ]);
 
   useEffect(() => {
@@ -128,8 +130,7 @@ export function CheckoutModal({
   useEffect(() => {
     if (
       !open ||
-      !config.paypalClientId ||
-      !config.paypalSecretConfigured ||
+      !isPayPalReady ||
       !paypalContainerRef.current
     ) {
       return;
@@ -254,8 +255,8 @@ export function CheckoutModal({
     };
   }, [
     open,
+    isPayPalReady,
     config.paypalClientId,
-    config.paypalSecretConfigured,
     token,
     restaurant.id,
     planId,
@@ -289,24 +290,6 @@ export function CheckoutModal({
       );
     } finally {
       setVerifyingHosted(false);
-    }
-  };
-
-  const handleSandboxActivate = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await activatePreviewPlan(token, {
-        restaurantId: restaurant.id,
-        planId,
-        billingCycle,
-      });
-      setDone(true);
-      onSuccessRef.current(res.restaurant);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تفعيل الباقة.');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -394,7 +377,7 @@ export function CheckoutModal({
                 </div>
               )}
 
-              {config.paypalClientId && config.paypalSecretConfigured ? (
+              {isPayPalReady ? (
                 <div className="space-y-4">
                   <div className="p-3.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/35 space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#D4AF6A]">
@@ -499,31 +482,28 @@ export function CheckoutModal({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-xl bg-amber-950/45 border border-amber-500/35 text-xs text-[#E6DCCB] space-y-2 leading-relaxed">
+                  <div className="p-4 rounded-xl bg-amber-950/45 border border-amber-500/35 text-xs text-[#E6DCCB] space-y-2.5 leading-relaxed">
                     <div className="flex items-center gap-2 font-bold text-[#D4AF6A]">
-                      <CreditCard className="w-4 h-4" />
-                      <span>{isAr ? 'تفعيل الباقة الفوري' : 'Instant Plan Activation'}</span>
+                      <Lock className="w-4 h-4 shrink-0" />
+                      <span>
+                        {isAr
+                          ? 'بوابة الدفع PayPal مفصولة أو بانتظار مفاتيح الإنتاج'
+                          : 'PayPal Gateway Detached / Awaiting Live Credentials'}
+                      </span>
                     </div>
                     <p>
                       {isAr
-                        ? 'يمكنك تفعيل الباقة الآن بالوضع التجريبي لمعاينة جميع المزايا وإزالة عبارة «طُوّر بواسطة Menu Plus» من قائمتك.'
-                        : 'Activate this plan in preview mode to unlock all features and remove "Powered by Menu Plus" from your menu.'}
+                        ? 'تم فصل مفاتيح PayPal API من بيئة التطوير مؤقتاً للحماية. لا يمكن تفعيل أي باقة مدفوعة مجاناً؛ يرجى ربط PAYPAL_CLIENT_ID و PAYPAL_CLIENT_SECRET على الاستضافة لإتمام الدفع والتحقق الآمن.'
+                        : 'PayPal credentials are currently detached from this environment. Paid plans cannot be activated without a verified PayPal payment; attach PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET on the host server to accept payments.'}
                     </p>
                   </div>
 
                   <button
                     type="button"
-                    disabled={loading}
-                    onClick={handleSandboxActivate}
-                    className="w-full py-3 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60 transition-colors"
+                    onClick={onClose}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#191612] border border-[#2D261E] text-[#F5EFE6] text-xs font-bold hover:border-[#D4AF6A] transition-colors"
                   >
-                    {loading
-                      ? isAr
-                        ? 'جاري التفعيل...'
-                        : 'Activating...'
-                      : isAr
-                      ? `تفعيل الباقة الآن ($${price.toFixed(2)})`
-                      : `Activate Plan Now ($${price.toFixed(2)})`}
+                    {isAr ? 'إغلاق والعودة للوحة التحكم' : 'Close & Return'}
                   </button>
                 </div>
               )}

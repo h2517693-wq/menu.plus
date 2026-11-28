@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import type {
   AccentTheme,
   BillingCycle,
+  CloudPrintJob,
   CustomerOrder,
   MenuCategory,
   MenuItem,
@@ -13,22 +14,33 @@ import type {
   PrinterConfig,
   Restaurant,
   RestaurantNotification,
+  RestaurantSupervisor,
   RestaurantTable,
+  RestaurantWaiter,
   TableReservation,
   TableType,
 } from '../types.ts';
 
 export function createDefaultPrinterConfig(): PrinterConfig {
   return {
+    id: 'prt_primary',
     registered: false,
     printerName: '',
-    connectionType: 'system',
+    connectionType: 'bridge',
     paperWidth: '80mm',
-    autoPrintNewOrders: false,
+    autoPrintNewOrders: true,
     autoCut: true,
     copies: 1,
+    isPrimary: true,
+    categoryIds: [],
+    orderTypes: ['delivery', 'pickup', 'dine_in'],
+    printTrigger: 'on_create',
     headerNote: '',
     footerNote: '',
+    ipAddress: '',
+    port: 9100,
+    useLocalBridge: true,
+    bridgeUrl: 'http://127.0.0.1:9191',
     serialBaudRate: 9600,
   };
 }
@@ -60,6 +72,9 @@ export interface PlatformSettings {
   instagramUrl: string;
   paypalClientId: string;
   paypalMode: 'sandbox' | 'live';
+  paypalDetached?: boolean;
+  mapsDetached?: boolean;
+  orderCancellationCode?: string;
   googleClientId: string;
   firebaseConfig: FirebaseWebConfig | null;
   adminPasscodeHash: string;
@@ -77,6 +92,9 @@ export interface DatabaseSchema {
   orders: CustomerOrder[];
   reservations: TableReservation[];
   notifications: RestaurantNotification[];
+  supervisors: RestaurantSupervisor[];
+  waiters: RestaurantWaiter[];
+  printJobs: CloudPrintJob[];
   platformSettings: PlatformSettings;
 }
 
@@ -302,6 +320,8 @@ function buildInitialSeed(): DatabaseSchema {
     allowDineIn: true,
     orderAcceptanceMode: 'manual',
     printerConfig: createDefaultPrinterConfig(),
+    printers: [],
+    nextOrderSeq: 1,
     planId: 'pro',
     billingCycle: 'annual',
     subscriptionStatus: 'active',
@@ -320,11 +340,16 @@ function buildInitialSeed(): DatabaseSchema {
     orders: [],
     reservations: [],
     notifications: [],
+    supervisors: [],
+    waiters: [],
+    printJobs: [],
     platformSettings: {
       whatsappChannelUrl: 'https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46',
       instagramUrl: 'https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr',
       paypalClientId: '',
       paypalMode: 'sandbox',
+      paypalDetached: false,
+      orderCancellationCode: '0000',
       googleClientId: '',
       firebaseConfig: null,
       adminPasscodeHash: '',
@@ -345,33 +370,63 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
     imageUrl: t.imageUrl || getDefaultTableImage(t.tableType || 'indoor'),
   }));
   const rawRestaurants = Array.isArray(parsed.restaurants) ? parsed.restaurants : seed.restaurants;
-  const restaurants = rawRestaurants.map((r) => ({
-    ...r,
-    email: r.email || '',
-    menuBgColor: r.menuBgColor || '#090807',
-    menuTextColor: r.menuTextColor || '',
-    menuPriceColor: r.menuPriceColor || '',
-    menuDescColor: r.menuDescColor || '',
-    coverImageUrl: r.coverImageUrl || '',
-    whatsappNumber: r.whatsappNumber ?? r.phone ?? '',
-    socialLinks: r.socialLinks || {},
-    workingHours: r.workingHours || '',
-    aboutText: r.aboutText || '',
-    address: r.address || '',
-    locationLat: typeof r.locationLat === 'number' ? r.locationLat : null,
-    locationLng: typeof r.locationLng === 'number' ? r.locationLng : null,
-    googleMapsUrl: r.googleMapsUrl || '',
-    defaultDriverName: r.defaultDriverName || '',
-    defaultDriverPhone: r.defaultDriverPhone || '',
-    allowDelivery: r.allowDelivery !== false,
-    allowPickup: r.allowPickup !== false,
-    allowDineIn: r.allowDineIn !== false,
-    orderAcceptanceMode: (r.orderAcceptanceMode === 'auto' ? 'auto' : 'manual') as OrderAcceptanceMode,
-    printerConfig: {
+  const rawOrders = Array.isArray(parsed.orders) ? parsed.orders : [];
+  const ordersByRest = new Map<string, number>();
+  for (const ord of rawOrders) {
+    const num = Number.parseInt(String(ord.orderNumber || '').replace(/[^\d]/g, ''), 10);
+    if (Number.isFinite(num) && num > 0) {
+      ordersByRest.set(ord.restaurantId, Math.max(ordersByRest.get(ord.restaurantId) || 0, num));
+    }
+  }
+  const restaurants = rawRestaurants.map((r) => {
+    const basePrinter = {
       ...createDefaultPrinterConfig(),
       ...(r.printerConfig || {}),
-    },
-  }));
+    };
+    const rawPrinters = Array.isArray(r.printers) ? r.printers : [];
+    const normalizedPrinters: PrinterConfig[] =
+      rawPrinters.length > 0
+        ? rawPrinters.map((p, idx) => ({
+            ...createDefaultPrinterConfig(),
+            ...p,
+            id: p.id || `prt_${idx + 1}`,
+            isPrimary: typeof p.isPrimary === 'boolean' ? p.isPrimary : idx === 0,
+            categoryIds: Array.isArray(p.categoryIds) ? p.categoryIds : [],
+          }))
+        : basePrinter.registered
+        ? [basePrinter]
+        : [];
+
+    const maxExistingSeq = ordersByRest.get(r.id) || 0;
+    const nextOrderSeq = Math.max(typeof r.nextOrderSeq === 'number' ? r.nextOrderSeq : 1, maxExistingSeq + 1);
+
+    return {
+      ...r,
+      email: r.email || '',
+      menuBgColor: r.menuBgColor || '#090807',
+      menuTextColor: r.menuTextColor || '',
+      menuPriceColor: r.menuPriceColor || '',
+      menuDescColor: r.menuDescColor || '',
+      coverImageUrl: r.coverImageUrl || '',
+      whatsappNumber: r.whatsappNumber ?? r.phone ?? '',
+      socialLinks: r.socialLinks || {},
+      workingHours: r.workingHours || '',
+      aboutText: r.aboutText || '',
+      address: r.address || '',
+      locationLat: typeof r.locationLat === 'number' ? r.locationLat : null,
+      locationLng: typeof r.locationLng === 'number' ? r.locationLng : null,
+      googleMapsUrl: r.googleMapsUrl || '',
+      defaultDriverName: r.defaultDriverName || '',
+      defaultDriverPhone: r.defaultDriverPhone || '',
+      allowDelivery: r.allowDelivery !== false,
+      allowPickup: r.allowPickup !== false,
+      allowDineIn: r.allowDineIn !== false,
+      orderAcceptanceMode: (r.orderAcceptanceMode === 'auto' ? 'auto' : 'manual') as OrderAcceptanceMode,
+      printerConfig: basePrinter,
+      printers: normalizedPrinters,
+      nextOrderSeq,
+    };
+  });
   const rawItems = Array.isArray(parsed.menuItems) ? parsed.menuItems : seed.menuItems;
   const menuItems = rawItems.map((it) => {
     const cleanUrls = Array.isArray(it.imageUrls)
@@ -393,12 +448,21 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
     menuItems,
     payments: Array.isArray(parsed.payments) ? parsed.payments : [],
     tables,
-    orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+    orders: rawOrders,
     reservations: Array.isArray(parsed.reservations) ? parsed.reservations : [],
     notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+    supervisors: Array.isArray(parsed.supervisors) ? parsed.supervisors : [],
+    waiters: Array.isArray(parsed.waiters) ? parsed.waiters : [],
+    printJobs: Array.isArray(parsed.printJobs) ? parsed.printJobs : [],
     platformSettings: {
       ...seed.platformSettings,
       ...(parsed.platformSettings || {}),
+      orderCancellationCode:
+        typeof parsed.platformSettings?.orderCancellationCode === 'string' &&
+        parsed.platformSettings.orderCancellationCode.trim().length > 0
+          ? parsed.platformSettings.orderCancellationCode.trim()
+          : '0000',
+      paypalDetached: Boolean(parsed.platformSettings?.paypalDetached),
       firebaseConfig: parsed.platformSettings?.firebaseConfig
         ? {
             apiKey: parsed.platformSettings.firebaseConfig.apiKey || '',
