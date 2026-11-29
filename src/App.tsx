@@ -19,6 +19,7 @@ import type {
   RestaurantSupervisor,
   RestaurantTable,
   RestaurantWaiter,
+  SupervisorPermissions,
   TableReservation,
 } from './types';
 import { LandingPage } from './components/LandingPage';
@@ -64,6 +65,7 @@ export default function App() {
   const [supervisors, setSupervisors] = useState<RestaurantSupervisor[]>([]);
   const [waiters, setWaiters] = useState<RestaurantWaiter[]>([]);
   const [isOwner, setIsOwner] = useState<boolean>(true);
+  const [supervisorPermissions, setSupervisorPermissions] = useState<SupervisorPermissions | null>(null);
   const [trialDaysRemaining, setTrialDaysRemaining] = useState<number>(7);
   const [isSubscriptionExpired, setIsSubscriptionExpired] = useState<boolean>(false);
 
@@ -161,6 +163,7 @@ export default function App() {
     setReservations(data.reservations || []);
     setNotifications(data.notifications || []);
     setSupervisors(data.supervisors || []);
+    setSupervisorPermissions(data.supervisorPermissions || null);
     setWaiters(data.waiters || []);
     setIsOwner(data.isOwner !== false);
     setTrialDaysRemaining(data.trialDaysRemaining ?? 7);
@@ -201,6 +204,7 @@ export default function App() {
     setReservations([]);
     setNotifications([]);
     setSupervisors([]);
+    setSupervisorPermissions(null);
     setWaiters([]);
     setIsOwner(true);
     setTrialDaysRemaining(7);
@@ -306,6 +310,7 @@ export default function App() {
           reservations={reservations}
           notifications={notifications}
           supervisors={supervisors}
+          supervisorPermissions={supervisorPermissions}
           waiters={waiters}
           isOwner={isOwner}
           trialDaysRemaining={trialDaysRemaining}

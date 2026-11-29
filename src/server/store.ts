@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import type {
   AccentTheme,
   BillingCycle,
+  BusinessActivityType,
   CloudPrintJob,
   CustomerOrder,
   MenuCategory,
@@ -50,6 +51,7 @@ export interface StoredUser {
   email: string;
   name: string;
   phone?: string;
+  businessType?: BusinessActivityType;
   passwordHash: string;
   salt: string;
   provider: 'email' | 'google';
@@ -98,7 +100,7 @@ export interface DatabaseSchema {
   platformSettings: PlatformSettings;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const DB_FILE = path.join(DATA_DIR, 'menuplus.json');
 
 function ensureDataDir(): void {

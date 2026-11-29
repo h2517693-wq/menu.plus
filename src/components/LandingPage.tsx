@@ -376,8 +376,8 @@ const PLATFORM_FAQS = [
   {
     qAr: 'ما الفرق بين الباقات الشهرية والسنوية وهل توجد فترة مجانية؟',
     qEn: 'What are the plan limits and trial details?',
-    aAr: 'تبدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً، وتبقى الطابعات مقفلة حتى الاشتراك)، ثم تختار بين الأساسية ($9.99: حتى 30 صنفاً وطابعة واحدة)، الاحترافية ($14.99: حتى 75 صنفاً + 20 طاولة + تعدد الطابعات)، والأعمال ($19.99: أصناف غير محدودة + تعدد طابعات الأقسام + 15 فرعاً). الدفع عبر PayPal وتختفي عبارة المنصة تلقائياً.',
-    aEn: 'Start with a 7-day free trial (15 dishes max, printers locked until subscribing), then choose Starter ($9.99: 30 items + 1 printer), Pro ($14.99: 75 items + 20 tables + multi-printers), or Enterprise ($19.99: unlimited items + department routing + 15 branches).',
+    aAr: 'تبدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً مع طابعة كاشير مفتوحة مجاناً خلال التجربة)، ثم تختار بين الأساسية ($9.99: حتى 30 صنفاً وطابعة واحدة)، الاحترافية ($14.99: حتى 75 صنفاً + 20 طاولة + تعدد الطابعات)، والأعمال ($19.99: أصناف غير محدودة + تعدد طابعات الأقسام + 15 فرعاً). الدفع عبر PayPal وتختفي عبارة المنصة تلقائياً.',
+    aEn: 'Start with a 7-day free trial (15 dishes max + 1 POS printer unlocked free during trial), then choose Starter ($9.99: 30 items + 1 printer), Pro ($14.99: 75 items + 20 tables + multi-printers), or Enterprise ($19.99: unlimited items + department routing + 15 branches).',
   },
   {
     qAr: 'أين يقع المقر الرئيسي للمنصة وهل تدعم العملات المتعددة والنطاق الخاص؟',
@@ -1542,8 +1542,8 @@ export function LandingPage({
             </h2>
             <p className="mt-1.5 text-sm text-[#A89D8D]">
               {isAr
-                ? 'ابدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً · الطابعات مقفلة حتى الاشتراك)، وعند الاشتراك في أي باقة تُفتح الطابعات وتختفي عبارة «طُوّر بواسطة Menu Plus».'
-                : 'Start with a 7-day free trial (up to 15 dishes · printers locked until subscribing). Any paid plan unlocks printers & removes Menu Plus branding.'}
+                ? 'ابدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً + الطابعات مفتوحة مجاناً خلال التجربة)، وعند الاشتراك في أي باقة تختفي عبارة «طُوّر بواسطة Menu Plus» وتزيد حدود الأصناف والطابعات.'
+                : 'Start with a 7-day free trial (up to 15 dishes + POS printer free during trial). Any paid plan expands item limits & removes Menu Plus branding.'}
             </p>
           </div>
 

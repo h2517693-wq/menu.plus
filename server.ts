@@ -23,9 +23,13 @@ import {
   type FirebaseWebConfig,
 } from './src/server/store.ts';
 import {
+  BUSINESS_ACTIVITIES,
   FREE_TRIAL_LIMITS,
+  FULL_SUPERVISOR_PERMISSIONS,
+  MAX_SUPERVISORS_PER_RESTAURANT,
   SUBSCRIPTION_PLANS,
   type BillingCycle,
+  type BusinessActivityType,
   type CloudPrintJob,
   type CustomerOrder,
   type FulfillmentType,
@@ -46,6 +50,7 @@ import {
   type RestaurantSupervisor,
   type RestaurantTable,
   type RestaurantWaiter,
+  type SupervisorPermissions,
   type TableReservation,
   type TableStatus,
   type TableType,
@@ -253,18 +258,18 @@ function sanitizeString(val: unknown, maxLen: number): string {
   return val.trim().slice(0, maxLen);
 }
 
-function normalizeDigits(val: string): string {
-  return val.replace(/\D+/g, '');
+function normalizeDigits(val?: string): string {
+  return (val || '').replace(/\D+/g, '').replace(/^00/, '');
 }
 
-function phonesMatch(a: string, b: string): boolean {
+function phonesMatch(a?: string, b?: string): boolean {
   const da = normalizeDigits(a);
   const db = normalizeDigits(b);
   if (da.length < 5 || db.length < 5) return false;
   if (da === db) return true;
   const tailA = da.slice(-8);
   const tailB = db.slice(-8);
-  return tailA.length >= 6 && tailA === tailB;
+  return tailA.length >= 6 && (da.endsWith(tailB) || db.endsWith(tailA));
 }
 
 function normalizeSocialUrl(
@@ -298,11 +303,19 @@ function normalizeSocialUrl(
   return isSafeHttpUrl(candidate) ? candidate : '';
 }
 
+function sanitizeBusinessActivity(val: unknown): BusinessActivityType {
+  if (typeof val === 'string' && BUSINESS_ACTIVITIES.some((b) => b.id === val)) {
+    return val as BusinessActivityType;
+  }
+  return 'restaurant';
+}
+
 function toPublicUser(u: {
   id: string;
   email: string;
   name: string;
   phone?: string;
+  businessType?: BusinessActivityType;
   provider: 'email' | 'google';
   role: 'restaurant_owner' | 'platform_admin';
   createdAt: string;
@@ -312,6 +325,7 @@ function toPublicUser(u: {
     email: u.email,
     name: u.name,
     phone: u.phone || '',
+    businessType: u.businessType,
     provider: u.provider,
     role: u.role,
     createdAt: u.createdAt,
@@ -408,7 +422,7 @@ function getRestaurantPlanCapabilities(rest: Restaurant): {
       maxBranches: FREE_TRIAL_LIMITS.maxBranches,
       maxTables: FREE_TRIAL_LIMITS.maxTables,
       canUseTablesAndReservations: true,
-      canUseThermalPrinter: false,
+      canUseThermalPrinter: true,
       canUseMultiPrinter: false,
       canUseChefFeatured: true,
       canUseEnterpriseAnalytics: false,
@@ -428,6 +442,55 @@ function getRestaurantPlanCapabilities(rest: Restaurant): {
     canUseChefFeatured: effectiveTier === 'pro' || effectiveTier === 'enterprise',
     canUseEnterpriseAnalytics: effectiveTier === 'enterprise',
   };
+}
+
+
+function sanitizeSupervisorPermissions(raw: unknown): SupervisorPermissions {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    manageMenu: obj.manageMenu !== false,
+    manageOrders: obj.manageOrders !== false,
+    cancelOrders: Boolean(obj.cancelOrders),
+    manageTables: obj.manageTables !== false,
+    managePrinters: obj.managePrinters !== false,
+    manageSettings: Boolean(obj.manageSettings),
+    manageWaiters: Boolean(obj.manageWaiters),
+    viewStats: obj.viewStats !== false,
+  };
+}
+
+function getMemberPermissions(
+  db: DatabaseSchema,
+  rest: Restaurant,
+  userId: string
+): SupervisorPermissions | null {
+  if (rest.ownerId === userId) return { ...FULL_SUPERVISOR_PERMISSIONS };
+  const sup = db.supervisors.find(
+    (s) => s.restaurantId === rest.id && s.status === 'active' && s.userId === userId
+  );
+  if (!sup) return null;
+  return sup.permissions
+    ? {
+        manageMenu: Boolean(sup.permissions.manageMenu),
+        manageOrders: Boolean(sup.permissions.manageOrders),
+        cancelOrders: Boolean(sup.permissions.cancelOrders),
+        manageTables: Boolean(sup.permissions.manageTables),
+        managePrinters: Boolean(sup.permissions.managePrinters),
+        manageSettings: Boolean(sup.permissions.manageSettings),
+        manageWaiters: Boolean(sup.permissions.manageWaiters),
+        viewStats: Boolean(sup.permissions.viewStats),
+      }
+    : { ...FULL_SUPERVISOR_PERMISSIONS };
+}
+
+function hasRestaurantPermission(
+  db: DatabaseSchema,
+  rest: Restaurant,
+  userId: string,
+  perm: keyof SupervisorPermissions
+): boolean {
+  const perms = getMemberPermissions(db, rest, userId);
+  return Boolean(perms && perms[perm]);
 }
 
 function canManageRestaurant(db: DatabaseSchema, rest: Restaurant, userId: string): boolean {
@@ -490,7 +553,8 @@ function createStarterRestaurantData(
   ownerId: string,
   restaurantName: string,
   restaurantNameEn: string,
-  phone = ''
+  phone = '',
+  businessType: BusinessActivityType = 'restaurant'
 ): {
   restaurant: Restaurant;
   categories: MenuCategory[];
@@ -509,6 +573,7 @@ function createStarterRestaurantData(
     slug,
     name: restaurantName.slice(0, 80),
     nameEn: (restaurantNameEn || restaurantName).slice(0, 80),
+    businessType,
     tagline: 'تجربة ضيافة رقمية فاخرة',
     phone: cleanPhone,
     whatsappNumber: cleanPhone,
@@ -1636,6 +1701,7 @@ async function startServer(): Promise<void> {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const name = sanitizeString(req.body?.name, 80);
     const phone = sanitizeString(req.body?.phone, 32);
+    const businessType = sanitizeBusinessActivity(req.body?.businessType);
     const restaurantName = sanitizeString(req.body?.restaurantName, 80) || (name ? `مطعم ${name}` : 'مطعمي');
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -1648,6 +1714,10 @@ async function startServer(): Promise<void> {
     }
     if (name.length < 2) {
       res.status(400).json({ error: 'يرجى إدخال الاسم الكامل.' });
+      return;
+    }
+    if (!phone || phone.replace(/\D+/g, '').length < 6) {
+      res.status(400).json({ error: 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.' });
       return;
     }
 
@@ -1666,6 +1736,7 @@ async function startServer(): Promise<void> {
       email,
       name,
       phone,
+      businessType,
       passwordHash: hash,
       salt,
       provider: 'email' as const,
@@ -1678,7 +1749,7 @@ async function startServer(): Promise<void> {
     );
     const starter = hasPendingSupervisorInvite
       ? null
-      : createStarterRestaurantData(userId, restaurantName, restaurantName, phone);
+      : createStarterRestaurantData(userId, restaurantName, restaurantName, phone, businessType);
 
     await mutateDb((draft) => {
       draft.users.push(newUser);
@@ -1726,6 +1797,46 @@ async function startServer(): Promise<void> {
     res.json({ token, user: toPublicUser(user) });
   });
 
+  // Dedicated Supervisor Login (requires Email + Password + Registered Phone Number)
+  app.post('/api/auth/supervisor-login', async (req, res) => {
+    const email = sanitizeString(req.body?.email, 120).toLowerCase();
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const phone = sanitizeString(req.body?.phone, 32);
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password || normalizeDigits(phone).length < 6) {
+      res.status(400).json({ error: 'يرجى إدخال البريد الإلكتروني وكلمة المرور ورقم الهاتف المسجل للمشرف.' });
+      return;
+    }
+
+    const db = readDb();
+    const user = db.users.find((u) => u.email.toLowerCase() === email);
+    if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash, user.salt)) {
+      res.status(401).json({ error: 'بيانات دخول المشرف غير صحيحة (البريد أو كلمة المرور).' });
+      return;
+    }
+
+    const matchingSup = db.supervisors.find(
+      (s) =>
+        s.email.toLowerCase() === email &&
+        (phonesMatch(s.phone, phone) || (!s.phone && phonesMatch(user.phone, phone)))
+    );
+    if (!matchingSup) {
+      res.status(403).json({
+        error: 'رقم الهاتف غير مطابق لحساب المشرف أو لم تتم إضافتك كمشرف لأي منيو بعد.',
+      });
+      return;
+    }
+
+    if (matchingSup.status === 'pending' || !matchingSup.userId) {
+      await mutateDb((draft) => {
+        activateSupervisorsForUser(draft, user);
+      });
+    }
+
+    const token = signToken({ sub: user.id, email: user.email, role: user.role });
+    res.json({ token, user: toPublicUser(user) });
+  });
+
   // Continue with Google (verifies real Google ID Token via Google tokeninfo endpoint)
   app.post('/api/auth/google', async (req, res) => {
     const credential = typeof req.body?.credential === 'string' ? req.body.credential.trim() : '';
@@ -1763,15 +1874,24 @@ async function startServer(): Promise<void> {
 
       const email = info.email.toLowerCase();
       const displayName = sanitizeString(info.name || email.split('@')[0], 80);
+      const requestedPhone = sanitizeString(req.body?.phone, 32);
+      const requestedRestName = sanitizeString(req.body?.restaurantName, 80);
+      const requestedBiz = req.body?.businessType
+        ? sanitizeBusinessActivity(req.body.businessType)
+        : undefined;
 
       let user = readDb().users.find((u) => u.email === email);
+      let isNewUser = false;
       if (!user) {
+        isNewUser = true;
         const userId = `usr_${crypto.randomUUID().slice(0, 10)}`;
         const now = new Date().toISOString();
         const newUser = {
           id: userId,
           email,
           name: displayName,
+          phone: requestedPhone,
+          businessType: requestedBiz,
           passwordHash: '',
           salt: '',
           provider: 'google' as const,
@@ -1781,9 +1901,16 @@ async function startServer(): Promise<void> {
         const hasInvite = readDb().supervisors.some(
           (s) => s.email.toLowerCase() === email && s.status === 'pending'
         );
+        const restName = requestedRestName || `مطعم ${displayName}`;
         const starter = hasInvite
           ? null
-          : createStarterRestaurantData(userId, `مطعم ${displayName}`, `${displayName} Kitchen`);
+          : createStarterRestaurantData(
+              userId,
+              restName,
+              restName,
+              requestedPhone,
+              requestedBiz || 'restaurant'
+            );
         await mutateDb((draft) => {
           draft.users.push(newUser);
           activateSupervisorsForUser(draft, newUser);
@@ -1801,8 +1928,12 @@ async function startServer(): Promise<void> {
         });
       }
 
+      const needsOnboarding =
+        isNewUser &&
+        !readDb().supervisors.some((s) => s.email.toLowerCase() === email) &&
+        (!user.phone || !user.businessType);
       const token = signToken({ sub: user.id, email: user.email, role: user.role });
-      res.json({ token, user: toPublicUser(user) });
+      res.json({ token, user: toPublicUser(user), needsOnboarding });
     } catch {
       res.status(502).json({ error: 'حدث خطأ أثناء الاتصال بخادم التحقق من Google.' });
     }
@@ -1814,6 +1945,9 @@ async function startServer(): Promise<void> {
     const requestedName = sanitizeString(req.body?.name, 80);
     const requestedRestName = sanitizeString(req.body?.restaurantName, 80);
     const requestedPhone = sanitizeString(req.body?.phone, 32);
+    const requestedBiz = req.body?.businessType
+      ? sanitizeBusinessActivity(req.body.businessType)
+      : undefined;
     const db = readDb();
     const fbApiKey = (process.env.FIREBASE_WEB_API_KEY || db.platformSettings.firebaseConfig?.apiKey || '').trim();
 
@@ -1866,7 +2000,9 @@ async function startServer(): Promise<void> {
       );
 
       let user = readDb().users.find((u) => u.email === email);
+      let isNewUser = false;
       if (!user) {
+        isNewUser = true;
         const userId = `usr_${crypto.randomUUID().slice(0, 10)}`;
         const now = new Date().toISOString();
         const newUser = {
@@ -1874,6 +2010,7 @@ async function startServer(): Promise<void> {
           email,
           name: displayName,
           phone: requestedPhone,
+          businessType: requestedBiz,
           passwordHash: '',
           salt: '',
           provider: isGoogleProvider ? ('google' as const) : ('email' as const),
@@ -1886,7 +2023,13 @@ async function startServer(): Promise<void> {
         const restName = requestedRestName || `مطعم ${displayName}`;
         const starter = hasInvite
           ? null
-          : createStarterRestaurantData(userId, restName, restName, requestedPhone);
+          : createStarterRestaurantData(
+              userId,
+              restName,
+              restName,
+              requestedPhone,
+              requestedBiz || 'restaurant'
+            );
         await mutateDb((draft) => {
           draft.users.push(newUser);
           activateSupervisorsForUser(draft, newUser);
@@ -1904,11 +2047,50 @@ async function startServer(): Promise<void> {
         });
       }
 
+      const needsOnboarding =
+        isNewUser &&
+        !readDb().supervisors.some((s) => s.email.toLowerCase() === email) &&
+        (!user.phone || !user.businessType);
       const token = signToken({ sub: user.id, email: user.email, role: user.role });
-      res.json({ token, user: toPublicUser(user) });
+      res.json({ token, user: toPublicUser(user), needsOnboarding });
     } catch {
       res.status(502).json({ error: 'حدث خطأ أثناء الاتصال بخدمة التحقق من Firebase.' });
     }
+  });
+
+  // Complete Business Activity + Phone onboarding after Google sign-up
+  app.post('/api/auth/onboarding', requireAuth, async (req: AuthedRequest, res) => {
+    const businessType = sanitizeBusinessActivity(req.body?.businessType);
+    const phone = sanitizeString(req.body?.phone, 32);
+    const restaurantName = sanitizeString(req.body?.restaurantName, 80);
+    if (!phone || phone.replace(/\D+/g, '').length < 6) {
+      res.status(400).json({ error: 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.' });
+      return;
+    }
+
+    const result = await mutateDb((draft) => {
+      const user = draft.users.find((u) => u.id === req.auth!.sub);
+      if (!user) return null;
+      user.businessType = businessType;
+      user.phone = phone;
+      const owned = draft.restaurants.find((r) => r.ownerId === user.id);
+      if (owned) {
+        owned.businessType = businessType;
+        owned.phone = phone;
+        owned.whatsappNumber = owned.whatsappNumber || phone;
+        if (restaurantName.length >= 2) {
+          owned.name = restaurantName;
+          owned.nameEn = restaurantName;
+        }
+      }
+      return { user: toPublicUser(user), restaurant: owned || null };
+    });
+
+    if (!result) {
+      res.status(404).json({ error: 'الحساب غير موجود.' });
+      return;
+    }
+    res.json(result);
   });
 
   // Get current authenticated owner/supervisor workspace
@@ -1986,6 +2168,10 @@ async function startServer(): Promise<void> {
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       : [];
 
+    const supervisorPermissions = activeRestaurant
+      ? getMemberPermissions(freshDb, activeRestaurant, user.id)
+      : null;
+
     res.json({
       user: toPublicUser(user),
       restaurants,
@@ -1999,6 +2185,7 @@ async function startServer(): Promise<void> {
       reservations,
       notifications,
       supervisors,
+      supervisorPermissions,
       waiters,
       trialDaysRemaining: access?.daysRemaining ?? 0,
       isSubscriptionExpired: access?.isExpired ?? false,
@@ -2061,6 +2248,20 @@ async function startServer(): Promise<void> {
     const target = db.restaurants.find((r) => r.id === id && canManageRestaurant(db, r, req.auth!.sub));
     if (!target) {
       res.status(404).json({ error: 'المطعم غير موجود أو لا تملك صلاحية تعديله.' });
+      return;
+    }
+    const bodyKeys = Object.keys(req.body || {});
+    const isPrinterOnlyUpdate =
+      bodyKeys.length > 0 && bodyKeys.every((k) => k === 'printerConfig' || k === 'printers');
+    if (
+      !hasRestaurantPermission(
+        db,
+        target,
+        req.auth!.sub,
+        isPrinterOnlyUpdate ? 'managePrinters' : 'manageSettings'
+      )
+    ) {
+      res.status(403).json({ error: 'لا تملك صلاحية تعديل هذا القسم من إعدادات المطعم.' });
       return;
     }
     if (getRestaurantAccessState(target).isExpired) {
@@ -2363,7 +2564,7 @@ async function startServer(): Promise<void> {
 
     if (!caps.canUseThermalPrinter && anyPrinterEnabled) {
       res.status(403).json({
-        error: 'الطابعات مقفلة في الخطة المجانية — اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لفتح الطابعات والطباعة التلقائية.',
+        error: 'انتهت الفترة التجريبية المجانية — اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لاستعادة الطابعات والطباعة التلقائية.',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -2435,7 +2636,7 @@ async function startServer(): Promise<void> {
 
     const db = readDb();
     const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
       res.status(403).json({ error: 'غير مصرح لك بإضافة تصنيف لهذا المطعم.' });
       return;
     }
@@ -2478,6 +2679,45 @@ async function startServer(): Promise<void> {
     res.status(201).json({ category });
   });
 
+  app.patch('/api/categories/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const name = sanitizeString(req.body?.name, 60);
+    const nameEn = sanitizeString(req.body?.nameEn, 60) || name;
+
+    if (!id || !name) {
+      res.status(400).json({ error: 'اسم القسم مطلوب.' });
+      return;
+    }
+
+    const db = readDb();
+    const cat = db.categories.find((c) => c.id === id);
+    if (!cat) {
+      res.status(404).json({ error: 'التصنيف غير موجود.' });
+      return;
+    }
+    const rest = db.restaurants.find((r) => r.id === cat.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
+      res.status(403).json({ error: 'غير مصرح لك بتعديل هذا التصنيف.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(402).json({ error: 'انتهت الفترة التجريبية (7 أيام). يرجى الاشتراك لاستعادة التعديل.' });
+      return;
+    }
+
+    let updated: MenuCategory | null = null;
+    await mutateDb((draft) => {
+      const target = draft.categories.find((c) => c.id === id);
+      if (target) {
+        target.name = name;
+        target.nameEn = nameEn;
+        updated = target;
+      }
+    });
+
+    res.json({ category: updated });
+  });
+
   app.delete('/api/categories/:id', requireAuth, async (req: AuthedRequest, res) => {
     const id = sanitizeString(req.params.id, 60);
     const db = readDb();
@@ -2487,7 +2727,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const rest = db.restaurants.find((r) => r.id === cat.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
       res.status(403).json({ error: 'غير مصرح لك بحذف هذا التصنيف.' });
       return;
     }
@@ -2526,8 +2766,8 @@ async function startServer(): Promise<void> {
     const db = readDb();
     const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
     const cat = db.categories.find((c) => c.id === categoryId && c.restaurantId === restaurantId);
-    if (!rest || !cat) {
-      res.status(403).json({ error: 'المطعم أو التصنيف غير صالح.' });
+    if (!rest || !cat || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
+      res.status(403).json({ error: 'المطعم أو التصنيف غير صالح أو لا تملك صلاحية إدارة المنيو.' });
       return;
     }
 
@@ -2626,7 +2866,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
       res.status(403).json({ error: 'غير مصرح لك بتعديل هذا الصنف.' });
       return;
     }
@@ -2737,7 +2977,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
       res.status(403).json({ error: 'غير مصرح لك بحذف هذا الصنف.' });
       return;
     }
@@ -2769,7 +3009,7 @@ async function startServer(): Promise<void> {
 
     const db = readDb();
     const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageTables')) {
       res.status(403).json({ error: 'غير مصرح لك بإضافة طاولات لهذا المطعم.' });
       return;
     }
@@ -2824,7 +3064,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageTables')) {
       res.status(403).json({ error: 'غير مصرح لك بتعديل هذه الطاولة.' });
       return;
     }
@@ -2957,7 +3197,7 @@ async function startServer(): Promise<void> {
         );
     if (!canPrintAny) {
       res.status(403).json({
-        error: 'الطابعات مقفلة في الخطة المجانية — اشترك في أي باقة لفتح الطابعات وفحص الاتصال.',
+        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات وفحص الاتصال.',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -3007,18 +3247,18 @@ async function startServer(): Promise<void> {
     const canPrintAny = reqRestId
       ? (() => {
           const r = dbCheck.restaurants.find(
-            (x) => x.id === reqRestId && canManageRestaurant(dbCheck, x, req.auth!.sub)
+            (x) => x.id === reqRestId && hasRestaurantPermission(dbCheck, x, req.auth!.sub, 'managePrinters')
           );
           return Boolean(r && getRestaurantPlanCapabilities(r).canUseThermalPrinter);
         })()
       : dbCheck.restaurants.some(
           (x) =>
-            canManageRestaurant(dbCheck, x, req.auth!.sub) &&
+            hasRestaurantPermission(dbCheck, x, req.auth!.sub, 'managePrinters') &&
             getRestaurantPlanCapabilities(x).canUseThermalPrinter
         );
     if (!canPrintAny) {
       res.status(403).json({
-        error: 'الطابعات مقفلة في الخطة المجانية — اشترك في أي باقة لفتح الطابعات وإرسال الفواتير.',
+        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات وإرسال الفواتير.',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -3077,15 +3317,15 @@ async function startServer(): Promise<void> {
     const forceNew = Boolean(req.body?.rotate);
     const db = readDb();
     const rest = db.restaurants.find(
-      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+      (r) => r.id === restaurantId && hasRestaurantPermission(db, r, req.auth!.sub, 'managePrinters')
     );
     if (!rest) {
-      res.status(404).json({ error: 'المطعم غير موجود.' });
+      res.status(403).json({ error: 'غير مصرح لك بإدارة طابعات هذا المطعم.' });
       return;
     }
     if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
       res.status(403).json({
-        error: 'الطابعات مقفلة في الخطة المجانية — اشترك في أي باقة لتوليد رمز ربط الطابعة.',
+        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لتوليد رمز ربط الطابعة.',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -3124,15 +3364,15 @@ async function startServer(): Promise<void> {
 
     const db = readDb();
     const rest = db.restaurants.find(
-      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+      (r) => r.id === restaurantId && hasRestaurantPermission(db, r, req.auth!.sub, 'managePrinters')
     );
     if (!rest) {
-      res.status(404).json({ error: 'المطعم غير موجود.' });
+      res.status(403).json({ error: 'غير مصرح لك بإرسال فواتير الطباعة لهذا المطعم.' });
       return;
     }
     if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
       res.status(403).json({
-        error: 'الطابعات مقفلة في الخطة المجانية — اشترك في أي باقة لإرسال الفواتير للطابعة.',
+        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لإرسال الفواتير للطابعة.',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -3182,7 +3422,7 @@ async function startServer(): Promise<void> {
       return;
     }
     if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
-      res.status(403).json({ error: 'الطابعات مقفلة في الخطة المجانية — اشترك في أي باقة لفتح الطابعات.' });
+      res.status(403).json({ error: 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات.' });
       return;
     }
     const pendingJobs = (db.printJobs || []).filter(
@@ -3262,7 +3502,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageOrders')) {
       res.status(403).json({ error: 'غير مصرح لك بتحديث هذا الطلب.' });
       return;
     }
@@ -3272,6 +3512,10 @@ async function startServer(): Promise<void> {
     }
 
     if (validStatus === 'cancelled') {
+      if (!hasRestaurantPermission(db, rest, req.auth!.sub, 'cancelOrders')) {
+        res.status(403).json({ error: 'لا تملك صلاحية إلغاء الطلبات.' });
+        return;
+      }
       const providedCode = sanitizeString(req.body?.cancellationCode, 32);
       const expectedCode = (db.platformSettings.orderCancellationCode || '0000').trim();
       if (!providedCode || providedCode !== expectedCode) {
@@ -3349,7 +3593,7 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'الحجز غير موجود.' });
       return;
     }
-    const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
+    const rest = db.restaurants.find((r) => r.id === existing.restaurantId && hasRestaurantPermission(db, r, req.auth!.sub, 'manageTables'));
     if (!rest) {
       res.status(403).json({ error: 'غير مصرح لك بتعديل هذا الحجز.' });
       return;
@@ -3442,21 +3686,36 @@ async function startServer(): Promise<void> {
     res.json({ cleared: true });
   });
 
-  // Restaurant Supervisors CRUD (Owner can invite & remove; supervisors cannot remove others)
+  // Restaurant Supervisors CRUD (Owner can add up to 3 supervisors with credentials & permissions; owner-only edit/remove)
   app.post('/api/supervisors', requireAuth, async (req: AuthedRequest, res) => {
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
     const name = sanitizeString(req.body?.name, 80);
     const email = sanitizeString(req.body?.email, 120).toLowerCase();
+    const phone = sanitizeString(req.body?.phone, 32);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const permissions = sanitizeSupervisorPermissions(req.body?.permissions);
 
-    if (!restaurantId || name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      res.status(400).json({ error: 'يرجى إدخال اسم المشرف وبريده الإلكتروني الصحيح.' });
+    if (
+      !restaurantId ||
+      name.length < 2 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      normalizeDigits(phone).length < 6
+    ) {
+      res.status(400).json({ error: 'يرجى إدخال اسم المشرف، رقم هاتفه الصحيح، وبريده الإلكتروني.' });
       return;
     }
 
     const db = readDb();
     const rest = db.restaurants.find((r) => r.id === restaurantId && r.ownerId === req.auth!.sub);
     if (!rest) {
-      res.status(403).json({ error: 'فقط المالك الأصلي للمطعم يمكنه دعوة مشرفين.' });
+      res.status(403).json({ error: 'فقط المالك الأصلي للمطعم يمكنه إضافة المشرفين.' });
+      return;
+    }
+    const existingForRest = db.supervisors.filter((s) => s.restaurantId === rest.id);
+    if (existingForRest.length >= MAX_SUPERVISORS_PER_RESTAURANT) {
+      res.status(400).json({
+        error: `وصلت للحد الأقصى للمشرفين (${MAX_SUPERVISORS_PER_RESTAURANT} مشرفين مع المالك لإدارة المنيو).`,
+      });
       return;
     }
     const ownerUser = db.users.find((u) => u.id === rest.ownerId);
@@ -3464,33 +3723,129 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'لا يمكن إضافة بريد المالك كمشرف.' });
       return;
     }
-    if (db.supervisors.some((s) => s.restaurantId === rest.id && s.email.toLowerCase() === email)) {
-      res.status(409).json({ error: 'هذا البريد مدعو أو نشط كمشرف لهذا المطعم مسبقاً.' });
+    if (existingForRest.some((s) => s.email.toLowerCase() === email)) {
+      res.status(409).json({ error: 'هذا البريد مضاف كمشرف لهذا المطعم مسبقاً.' });
       return;
     }
 
     const existingUser = db.users.find((u) => u.email.toLowerCase() === email);
+    if (!existingUser && (password.length < 6 || password.length > 100)) {
+      res.status(400).json({ error: 'يرجى تعيين كلمة مرور للمشرف من 6 أحرف على الأقل.' });
+      return;
+    }
+
     const now = new Date().toISOString();
     const inviteCode = `SUP-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    let userId = existingUser?.id;
+    let newUserRecord: DatabaseSchema['users'][number] | null = null;
+
+    if (!existingUser) {
+      userId = `usr_${crypto.randomUUID().slice(0, 10)}`;
+      const { hash, salt } = hashPassword(password);
+      newUserRecord = {
+        id: userId,
+        email,
+        name,
+        phone,
+        passwordHash: hash,
+        salt,
+        provider: 'email',
+        role: 'restaurant_owner',
+        createdAt: now,
+      };
+    }
 
     const supervisor: RestaurantSupervisor = {
       id: `sup_${crypto.randomUUID().slice(0, 8)}`,
       restaurantId: rest.id,
       ownerId: rest.ownerId,
-      userId: existingUser?.id,
+      userId,
       name,
       email,
+      phone,
+      permissions,
       inviteCode,
-      status: existingUser ? 'active' : 'pending',
+      status: 'active',
       createdAt: now,
-      acceptedAt: existingUser ? now : undefined,
+      acceptedAt: now,
     };
 
     await mutateDb((draft) => {
+      if (newUserRecord) {
+        draft.users.push(newUserRecord);
+      } else if (existingUser) {
+        const u = draft.users.find((x) => x.id === existingUser.id);
+        if (u && !u.phone) u.phone = phone;
+        if (u && password.length >= 6 && !draft.restaurants.some((r) => r.ownerId === u.id)) {
+          const { hash, salt } = hashPassword(password);
+          u.passwordHash = hash;
+          u.salt = salt;
+          u.provider = 'email';
+        }
+      }
       draft.supervisors.push(supervisor);
     });
 
     res.status(201).json({ supervisor });
+  });
+
+  app.patch('/api/supervisors/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const db = readDb();
+    const existing = db.supervisors.find((s) => s.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'المشرف غير موجود.' });
+      return;
+    }
+    const rest = db.restaurants.find((r) => r.id === existing.restaurantId && r.ownerId === req.auth!.sub);
+    if (!rest) {
+      res.status(403).json({ error: 'تعديل صلاحيات المشرفين صلاحية حصرية للمالك الأصلي للمطعم فقط.' });
+      return;
+    }
+
+    const nextName = req.body?.name !== undefined ? sanitizeString(req.body.name, 80) : existing.name;
+    const nextPhone = req.body?.phone !== undefined ? sanitizeString(req.body.phone, 32) : existing.phone || '';
+    const nextPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (nextName.length < 2) {
+      res.status(400).json({ error: 'اسم المشرف مطلوب.' });
+      return;
+    }
+    if (nextPhone && normalizeDigits(nextPhone).length < 6) {
+      res.status(400).json({ error: 'رقم هاتف المشرف غير صالح.' });
+      return;
+    }
+    if (nextPassword && (nextPassword.length < 6 || nextPassword.length > 100)) {
+      res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.' });
+      return;
+    }
+    const nextPermissions =
+      req.body?.permissions !== undefined
+        ? sanitizeSupervisorPermissions(req.body.permissions)
+        : existing.permissions;
+
+    const updated = await mutateDb((draft) => {
+      const sup = draft.supervisors.find((s) => s.id === id)!;
+      sup.name = nextName;
+      sup.phone = nextPhone;
+      if (nextPermissions) sup.permissions = nextPermissions;
+      if (sup.userId) {
+        const u = draft.users.find((x) => x.id === sup.userId);
+        if (u) {
+          u.name = nextName;
+          if (nextPhone) u.phone = nextPhone;
+          if (nextPassword && !draft.restaurants.some((r) => r.ownerId === u.id)) {
+            const { hash, salt } = hashPassword(nextPassword);
+            u.passwordHash = hash;
+            u.salt = salt;
+            u.provider = 'email';
+          }
+        }
+      }
+      return sup;
+    });
+
+    res.json({ supervisor: updated });
   });
 
   app.delete('/api/supervisors/:id', requireAuth, async (req: AuthedRequest, res) => {
@@ -3564,7 +3919,7 @@ async function startServer(): Promise<void> {
 
     const db = readDb();
     const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageWaiters')) {
       res.status(403).json({ error: 'غير مصرح لك بإضافة ويتر لهذا المطعم.' });
       return;
     }
@@ -3602,7 +3957,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
-    if (!rest) {
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageWaiters')) {
       res.status(403).json({ error: 'غير مصرح لك بحذف هذا الويتر.' });
       return;
     }
@@ -3872,16 +4227,16 @@ async function startServer(): Promise<void> {
     const db = readDb();
 
     let valid = false;
-    if (envPasscode) {
-      const a = Buffer.from(passcode, 'utf-8');
-      const b = Buffer.from(envPasscode, 'utf-8');
-      valid = a.length === b.length && crypto.timingSafeEqual(a, b);
-    } else if (db.platformSettings.adminPasscodeHash) {
+    if (db.platformSettings.adminPasscodeHash) {
       valid = verifyPassword(
         passcode,
         db.platformSettings.adminPasscodeHash,
         db.platformSettings.adminSalt
       );
+    } else if (envPasscode) {
+      const a = Buffer.from(passcode, 'utf-8');
+      const b = Buffer.from(envPasscode, 'utf-8');
+      valid = a.length === b.length && crypto.timingSafeEqual(a, b);
     }
 
     if (!valid) {
@@ -3891,6 +4246,55 @@ async function startServer(): Promise<void> {
 
     const token = signToken({ sub: 'platform_admin', email: 'admin@menuplus', role: 'platform_admin' });
     res.json({ token });
+  });
+
+  // Change / Reset Platform Admin Passcode (requires Old Passcode + New Passcode)
+  app.post('/api/admin/change-passcode', async (req, res) => {
+    const oldPasscode = typeof req.body?.oldPasscode === 'string' ? req.body.oldPasscode.trim() : '';
+    const newPasscode = typeof req.body?.newPasscode === 'string' ? req.body.newPasscode.trim() : '';
+
+    if (!oldPasscode) {
+      res.status(400).json({ error: 'يرجى إدخال كلمة المرور القديمة.' });
+      return;
+    }
+    if (newPasscode.length < 6 || newPasscode.length > 64) {
+      res.status(400).json({ error: 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.' });
+      return;
+    }
+
+    const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+    const db = readDb();
+
+    let oldValid = false;
+    if (db.platformSettings.adminPasscodeHash) {
+      oldValid = verifyPassword(
+        oldPasscode,
+        db.platformSettings.adminPasscodeHash,
+        db.platformSettings.adminSalt
+      );
+    } else if (envPasscode) {
+      const a = Buffer.from(oldPasscode, 'utf-8');
+      const b = Buffer.from(envPasscode, 'utf-8');
+      oldValid = a.length === b.length && crypto.timingSafeEqual(a, b);
+    } else {
+      res.status(400).json({ error: 'لم يتم تعيين كلمة مرور أولية بعد — اختر كلمة مرور جديدة مباشرة.' });
+      return;
+    }
+
+    if (!oldValid) {
+      res.status(401).json({ error: 'كلمة المرور القديمة غير صحيحة.' });
+      return;
+    }
+
+    const { hash, salt } = hashPassword(newPasscode);
+    await mutateDb((draft) => {
+      draft.platformSettings.adminPasscodeHash = hash;
+      draft.platformSettings.adminSalt = salt;
+      draft.platformSettings.updatedAt = new Date().toISOString();
+    });
+
+    const token = signToken({ sub: 'platform_admin', email: 'admin@menuplus', role: 'platform_admin' });
+    res.json({ ok: true, token });
   });
 
   // Update Platform Integrations & Social Media Channels (Admin only)
@@ -4109,6 +4513,32 @@ async function startServer(): Promise<void> {
     }
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-full-tour.mp4"');
+    res.sendFile(videoFile);
+  });
+
+  app.get('/api/printer-tutorial-video', (req, res) => {
+    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-printer-tutorial.mp4');
+    if (!fs.existsSync(videoFile)) {
+      res.status(404).json({ error: 'الفيديو التعليمي للطابعات قيد التجهيز.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'video/mp4');
+    if (req.query?.download === '1') {
+      res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-printer-tutorial.mp4"');
+    }
+    res.sendFile(videoFile);
+  });
+
+  app.get('/api/supervisor-tutorial-video', (req, res) => {
+    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-supervisor-tutorial.mp4');
+    if (!fs.existsSync(videoFile)) {
+      res.status(404).json({ error: 'الفيديو التعليمي للمشرفين قيد التجهيز.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'video/mp4');
+    if (req.query?.download === '1') {
+      res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-supervisor-tutorial.mp4"');
+    }
     res.sendFile(videoFile);
   });
 

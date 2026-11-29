@@ -2,6 +2,7 @@ import type {
   AccentTheme,
   AdminOverviewResponse,
   BillingCycle,
+  BusinessActivityType,
   CloudPrintJob,
   CustomerOrder,
   FulfillmentType,
@@ -21,6 +22,7 @@ import type {
   RestaurantSupervisor,
   RestaurantTable,
   RestaurantWaiter,
+  SupervisorPermissions,
   TableReservation,
   TableStatus,
   TableType,
@@ -216,6 +218,7 @@ export function authRegister(payload: {
   email: string;
   password: string;
   restaurantName: string;
+  businessType?: BusinessActivityType;
   phone?: string;
 }): Promise<{ token: string; user: PublicUser; restaurant: Restaurant }> {
   return apiRequest('/api/auth/register', {
@@ -234,10 +237,28 @@ export function authLogin(payload: {
   });
 }
 
-export function authGoogle(credential: string): Promise<{ token: string; user: PublicUser }> {
+export function authSupervisorLogin(payload: {
+  email: string;
+  password: string;
+  phone: string;
+}): Promise<{ token: string; user: PublicUser }> {
+  return apiRequest('/api/auth/supervisor-login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function authGoogle(
+  credential: string,
+  extras?: {
+    businessType?: BusinessActivityType;
+    restaurantName?: string;
+    phone?: string;
+  }
+): Promise<{ token: string; user: PublicUser; needsOnboarding?: boolean }> {
   return apiRequest('/api/auth/google', {
     method: 'POST',
-    body: JSON.stringify({ credential }),
+    body: JSON.stringify({ credential, ...(extras || {}) }),
   });
 }
 
@@ -245,12 +266,31 @@ export function authFirebase(payload: {
   idToken: string;
   name?: string;
   restaurantName?: string;
+  businessType?: BusinessActivityType;
   phone?: string;
-}): Promise<{ token: string; user: PublicUser }> {
+}): Promise<{ token: string; user: PublicUser; needsOnboarding?: boolean }> {
   return apiRequest('/api/auth/firebase', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function completeAuthOnboarding(
+  token: string,
+  payload: {
+    businessType: BusinessActivityType;
+    restaurantName?: string;
+    phone: string;
+  }
+): Promise<{ user: PublicUser; restaurant?: Restaurant | null }> {
+  return apiRequest(
+    '/api/auth/onboarding',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
 }
 
 export function fetchMyWorkspace(
@@ -269,6 +309,7 @@ export function fetchMyWorkspace(
   reservations: TableReservation[];
   notifications: RestaurantNotification[];
   supervisors?: RestaurantSupervisor[];
+  supervisorPermissions?: SupervisorPermissions | null;
   waiters?: RestaurantWaiter[];
   trialDaysRemaining?: number;
   isSubscriptionExpired?: boolean;
@@ -358,6 +399,21 @@ export function createCategory(
     '/api/categories',
     {
       method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function updateCategory(
+  token: string,
+  id: string,
+  payload: { name: string; nameEn?: string }
+): Promise<{ category: MenuCategory }> {
+  return apiRequest(
+    `/api/categories/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     },
     token
@@ -634,12 +690,39 @@ export function updateReservationStatus(
 
 export function inviteSupervisor(
   token: string,
-  payload: { restaurantId: string; name: string; email: string }
+  payload: {
+    restaurantId: string;
+    name: string;
+    email: string;
+    phone: string;
+    password: string;
+    permissions: SupervisorPermissions;
+  }
 ): Promise<{ supervisor: RestaurantSupervisor }> {
   return apiRequest(
     '/api/supervisors',
     {
       method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function updateSupervisor(
+  token: string,
+  id: string,
+  payload: {
+    name?: string;
+    phone?: string;
+    password?: string;
+    permissions?: SupervisorPermissions;
+  }
+): Promise<{ supervisor: RestaurantSupervisor }> {
+  return apiRequest(
+    `/api/supervisors/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     },
     token
@@ -750,6 +833,16 @@ export function adminLogin(passcode: string): Promise<{ token: string }> {
   return apiRequest('/api/admin/login', {
     method: 'POST',
     body: JSON.stringify({ passcode }),
+  });
+}
+
+export function adminChangePasscode(
+  oldPasscode: string,
+  newPasscode: string
+): Promise<{ ok: boolean; token: string }> {
+  return apiRequest('/api/admin/change-passcode', {
+    method: 'POST',
+    body: JSON.stringify({ oldPasscode, newPasscode }),
   });
 }
 

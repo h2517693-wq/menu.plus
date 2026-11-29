@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Circle,
   DollarSign,
+  Eye,
+  EyeOff,
   FileDown,
   Globe,
   KeyRound,
@@ -18,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  adminChangePasscode,
   adminClaim,
   adminLogin,
   adminUpdateRestaurant,
@@ -53,6 +56,12 @@ export function AdminIntegrationsModal({
 }: AdminIntegrationsModalProps) {
   const [adminToken, setAdminToken] = useState<string>('');
   const [passcode, setPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
+  const [forgotPasscodeMode, setForgotPasscodeMode] = useState(false);
+  const [oldPasscode, setOldPasscode] = useState('');
+  const [newPasscode, setNewPasscode] = useState('');
+  const [showOldPasscode, setShowOldPasscode] = useState(false);
+  const [showNewPasscode, setShowNewPasscode] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -89,6 +98,10 @@ export function AdminIntegrationsModal({
     setMapsDetached(Boolean(config.mapsDetached));
     setSaveError('');
     setSaveMessage('');
+    setAuthError('');
+    setForgotPasscodeMode(false);
+    setOldPasscode('');
+    setNewPasscode('');
   }, [open, config]);
 
   const loadOverview = useCallback(
@@ -204,6 +217,24 @@ export function AdminIntegrationsModal({
       await onConfigUpdated();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'تعذر التحقق من رمز المسؤول.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleChangeAdminPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const res = await adminChangePasscode(oldPasscode, newPasscode);
+      setAdminToken(res.token);
+      setForgotPasscodeMode(false);
+      setOldPasscode('');
+      setNewPasscode('');
+      await onConfigUpdated();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'تعذر تغيير كلمة مرور إدارة المنصة.');
     } finally {
       setAuthLoading(false);
     }
@@ -367,70 +398,187 @@ export function AdminIntegrationsModal({
         </div>
 
         {!adminToken ? (
-          <form onSubmit={handleAdminAuth} className="space-y-4 max-w-md">
-            <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-xs text-[#E6DCCB] space-y-1.5">
-              <div className="flex items-center gap-2 font-semibold text-[#D4AF6A]">
-                <Shield className="w-4 h-4" />
-                <span>
+          forgotPasscodeMode ? (
+            <form onSubmit={handleChangeAdminPasscode} className="space-y-4 max-w-md">
+              <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-xs text-[#E6DCCB] space-y-1.5">
+                <div className="flex items-center gap-2 font-semibold text-[#D4AF6A]">
+                  <KeyRound className="w-4 h-4" />
+                  <span>{isAr ? 'تغيير كلمة مرور إدارة المنصة' : 'Reset Platform Admin Passcode'}</span>
+                </div>
+                <p className="text-[#A89D8D]">
+                  {isAr
+                    ? 'أدخل كلمة المرور القديمة ثم كلمة المرور الجديدة لحفظها فوراً والدخول إلى لوحة الإدارة.'
+                    : 'Enter your old passcode followed by the new passcode to save and unlock.'}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                  {isAr ? 'كلمة المرور القديمة' : 'Old Passcode'}
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                  <input
+                    type={showOldPasscode ? 'text' : 'password'}
+                    required
+                    dir="ltr"
+                    value={oldPasscode}
+                    onChange={(e) => setOldPasscode(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-10 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOldPasscode((p) => !p)}
+                    aria-label={isAr ? 'إظهار/إخفاء' : 'Toggle visibility'}
+                    className="absolute top-2 left-2 p-1.5 rounded-md text-[#A89D8D] hover:text-[#D4AF6A]"
+                  >
+                    {showOldPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                  {isAr ? 'كلمة المرور الجديدة (6 أحرف فأكثر)' : 'New Passcode (6+ chars)'}
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                  <input
+                    type={showNewPasscode ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    dir="ltr"
+                    value={newPasscode}
+                    onChange={(e) => setNewPasscode(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-10 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPasscode((p) => !p)}
+                    aria-label={isAr ? 'إظهار/إخفاء' : 'Toggle visibility'}
+                    className="absolute top-2 left-2 p-1.5 rounded-md text-[#A89D8D] hover:text-[#D4AF6A]"
+                  >
+                    {showNewPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {authError && (
+                <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+                  {authError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="px-6 py-2.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60"
+                >
+                  {authLoading ? '...' : isAr ? 'حفظ كلمة المرور الجديدة والدخول' : 'Save New Passcode & Unlock'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotPasscodeMode(false);
+                    setAuthError('');
+                  }}
+                  className="px-4 py-2.5 rounded-lg border border-[#2D261E] text-xs font-semibold text-[#A89D8D] hover:text-[#F5EFE6]"
+                >
+                  {isAr ? 'العودة لتسجيل الدخول' : 'Back'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleAdminAuth} className="space-y-4 max-w-md">
+              <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-xs text-[#E6DCCB] space-y-1.5">
+                <div className="flex items-center gap-2 font-semibold text-[#D4AF6A]">
+                  <Shield className="w-4 h-4" />
+                  <span>
+                    {config.needsAdminClaim
+                      ? isAr
+                        ? 'الإعداد الأول لمالك المنصة'
+                        : 'First-Run Admin Setup'
+                      : isAr
+                      ? 'تحقق مالك المنصة'
+                      : 'Platform Owner Verification'}
+                  </span>
+                </div>
+                <p className="text-[#A89D8D]">
                   {config.needsAdminClaim
                     ? isAr
-                      ? 'الإعداد الأول لمالك المنصة'
-                      : 'First-Run Admin Setup'
+                      ? 'اختر رمز مرور خاصاً بك (6 أحرف فأكثر) لقفل لوحة تحكم المنصة والمشتركين.'
+                      : 'Set your owner passcode (6+ chars) to protect the platform console.'
                     : isAr
-                    ? 'تحقق مالك المنصة'
-                    : 'Platform Owner Verification'}
-                </span>
+                    ? 'هذه اللوحة خاصة بمالك المنصة فقط ولا يمكن لأي عميل مطعم فتحها. أدخل رمز المسؤول للمتابعة.'
+                    : 'Restricted to the platform owner. Enter your passcode to continue.'}
+                </p>
               </div>
-              <p className="text-[#A89D8D]">
-                {config.needsAdminClaim
-                  ? isAr
-                    ? 'اختر رمز مرور خاصاً بك (6 أحرف فأكثر) لقفل لوحة تحكم المنصة والمشتركين.'
-                    : 'Set your owner passcode (6+ chars) to protect the platform console.'
-                  : isAr
-                  ? 'هذه اللوحة خاصة بمالك المنصة فقط ولا يمكن لأي عميل مطعم فتحها. أدخل رمز المسؤول للمتابعة.'
-                  : 'Restricted to the platform owner. Enter your passcode to continue.'}
-              </p>
-            </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
-                {config.needsAdminClaim
-                  ? isAr
-                    ? 'تعيين رمز مالك المنصة'
-                    : 'New Owner Passcode'
-                  : isAr
-                  ? 'رمز مالك المنصة'
-                  : 'Owner Passcode'}
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  dir="ltr"
-                  value={passcode}
-                  onChange={(e) => setPasscode(e.target.value)}
-                  placeholder="••••••"
-                  className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                />
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-medium text-[#E6DCCB]">
+                    {config.needsAdminClaim
+                      ? isAr
+                        ? 'تعيين رمز مالك المنصة'
+                        : 'New Owner Passcode'
+                      : isAr
+                      ? 'رمز مالك المنصة'
+                      : 'Owner Passcode'}
+                  </label>
+                  {!config.needsAdminClaim && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotPasscodeMode(true);
+                        setAuthError('');
+                      }}
+                      className="text-xs font-bold text-[#D4AF6A] hover:underline"
+                    >
+                      {isAr ? 'نسيت كلمة المرور؟' : 'Forgot Passcode?'}
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                  <input
+                    type={showPasscode ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    dir="ltr"
+                    value={passcode}
+                    onChange={(e) => setPasscode(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-10 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPasscode((p) => !p)}
+                    aria-label={isAr ? 'إظهار/إخفاء' : 'Toggle visibility'}
+                    className="absolute top-2 left-2 p-1.5 rounded-md text-[#A89D8D] hover:text-[#D4AF6A]"
+                  >
+                    {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {authError && (
-              <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
-                {authError}
-              </div>
-            )}
+              {authError && (
+                <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+                  {authError}
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="px-6 py-2.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60"
-            >
-              {authLoading ? '...' : isAr ? 'فتح لوحة تحكم المنصة' : 'Unlock Platform Console'}
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="px-6 py-2.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60"
+              >
+                {authLoading ? '...' : isAr ? 'فتح لوحة تحكم المنصة' : 'Unlock Platform Console'}
+              </button>
+            </form>
+          )
         ) : (
           <div className="space-y-5">
             {/* Console Sub-tabs */}

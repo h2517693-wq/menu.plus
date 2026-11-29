@@ -19,6 +19,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  EyeOff,
   FileDown,
   FileText,
   Flame,
@@ -38,6 +39,7 @@ import {
   Navigation,
   Palette,
   Phone,
+  PlayCircle,
   Plus,
   Printer,
   QrCode,
@@ -85,11 +87,13 @@ import {
   releaseTableEarly,
   removeSupervisor,
   testNetworkPrinter,
+  updateCategory,
   updateItem,
   updateOrderStatus,
   updateOrderTracking,
   updateReservationStatus,
   updateRestaurant,
+  updateSupervisor,
   updateTable,
 } from '../lib/api';
 import { SUPPORTED_CURRENCIES } from '../lib/currencies';
@@ -110,8 +114,13 @@ import {
   uint8ArrayToBase64,
 } from '../lib/thermalPrinter';
 import {
+  COUNTRY_DIAL_CODES,
+  DEFAULT_SUPERVISOR_PERMISSIONS,
   FREE_TRIAL_LIMITS,
+  FULL_SUPERVISOR_PERMISSIONS,
+  MAX_SUPERVISORS_PER_RESTAURANT,
   SUBSCRIPTION_PLANS,
+  SUPERVISOR_PERMISSION_ITEMS,
   type AccentTheme,
   type BillingCycle,
   type CustomerOrder,
@@ -134,6 +143,7 @@ import {
   type RestaurantSupervisor,
   type RestaurantTable,
   type RestaurantWaiter,
+  type SupervisorPermissions,
   type TableReservation,
   type TableStatus,
   type TableType,
@@ -166,6 +176,7 @@ interface RestaurantDashboardProps {
   supervisors?: RestaurantSupervisor[];
   waiters?: RestaurantWaiter[];
   isOwner?: boolean;
+  supervisorPermissions?: SupervisorPermissions | null;
   trialDaysRemaining?: number;
   isSubscriptionExpired?: boolean;
   config: PublicPlatformConfig;
@@ -334,6 +345,7 @@ export function RestaurantDashboard({
   supervisors = [],
   waiters = [],
   isOwner = true,
+  supervisorPermissions = null,
   trialDaysRemaining = 7,
   isSubscriptionExpired = false,
   config,
@@ -349,8 +361,40 @@ export function RestaurantDashboard({
   const isExpired = Boolean(isSubscriptionExpired || restaurant.subscriptionStatus === 'expired');
   const isTrial = restaurant.subscriptionStatus === 'trial' && !isExpired;
   const isAr = lang === 'ar';
+  const memberPerms: SupervisorPermissions = isOwner
+    ? FULL_SUPERVISOR_PERMISSIONS
+    : supervisorPermissions || FULL_SUPERVISOR_PERMISSIONS;
+  const canCancelOrders = isOwner || memberPerms.cancelOrders;
 
-  const [tab, setTab] = useState<DashTab>(initialPlanSelection ? 'billing' : 'overview');
+  const canAccessTab = (nextTab: DashTab): boolean => {
+    if (isOwner) return true;
+    switch (nextTab) {
+      case 'overview':
+        return memberPerms.viewStats;
+      case 'orders':
+        return memberPerms.manageOrders;
+      case 'menu':
+        return memberPerms.manageMenu;
+      case 'qr':
+        return memberPerms.manageSettings;
+      case 'tables':
+        return memberPerms.manageTables;
+      case 'settings':
+        return memberPerms.manageSettings || memberPerms.managePrinters;
+      case 'team':
+        return memberPerms.manageWaiters;
+      case 'billing':
+        return false;
+      case 'store':
+        return memberPerms.manageSettings;
+      case 'help':
+        return true;
+      default:
+        return true;
+    }
+  };
+
+  const [tab, setTab] = useState<DashTab>(initialPlanSelection && isOwner ? 'billing' : 'overview');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const prevCountsRef = useRef<{ restId: string; orders: number; reservations: number } | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('hub');
@@ -405,10 +449,15 @@ export function RestaurantDashboard({
   const [catFilter, setCatFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Category creation
+  // Category creation & editing
   const [newCatName, setNewCatName] = useState('');
   const [newCatNameEn, setNewCatNameEn] = useState('');
   const [catBusy, setCatBusy] = useState(false);
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatNameEn, setEditCatNameEn] = useState('');
+  const [inlineModalCatName, setInlineModalCatName] = useState('');
+  const [inlineModalCatBusy, setInlineModalCatBusy] = useState(false);
 
   // Table creation
   const [newTableNumber, setNewTableNumber] = useState('');
@@ -558,6 +607,9 @@ export function RestaurantDashboard({
   const [copiedPairingToken, setCopiedPairingToken] = useState(false);
   const [androidQrDataUrl, setAndroidQrDataUrl] = useState<string>('');
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [printerVideoModalOpen, setPrinterVideoModalOpen] = useState(false);
+  const [supervisorVideoModalOpen, setSupervisorVideoModalOpen] = useState(false);
+  const [customDomainNoticeOpen, setCustomDomainNoticeOpen] = useState(false);
   const [editingPrinterId, setEditingPrinterId] = useState<string | null>(null);
   const [modalPrinterName, setModalPrinterName] = useState('');
   const [modalConnectionType, setModalConnectionType] = useState<PrinterConnectionType>('bridge');
@@ -607,8 +659,20 @@ export function RestaurantDashboard({
 
   // Multi-Admin Supervisors & Waiters state
   const [supName, setSupName] = useState('');
+  const [supDial, setSupDial] = useState('+971');
+  const [supPhoneLocal, setSupPhoneLocal] = useState('');
   const [supEmail, setSupEmail] = useState('');
+  const [supPassword, setSupPassword] = useState('');
+  const [showSupPassword, setShowSupPassword] = useState(false);
+  const [supPerms, setSupPerms] = useState<SupervisorPermissions>({ ...DEFAULT_SUPERVISOR_PERMISSIONS });
   const [supBusy, setSupBusy] = useState(false);
+  const [editingSupId, setEditingSupId] = useState<string | null>(null);
+  const [editSupName, setEditSupName] = useState('');
+  const [editSupPhone, setEditSupPhone] = useState('');
+  const [editSupPassword, setEditSupPassword] = useState('');
+  const [showEditSupPassword, setShowEditSupPassword] = useState(false);
+  const [editSupPerms, setEditSupPerms] = useState<SupervisorPermissions>({ ...DEFAULT_SUPERVISOR_PERMISSIONS });
+  const [editSupBusy, setEditSupBusy] = useState(false);
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
   const [waiterName, setWaiterName] = useState('');
   const [waiterPhone, setWaiterPhone] = useState('');
@@ -618,6 +682,14 @@ export function RestaurantDashboard({
     setOptimisticReadAt(0);
     setDeletedNotifIds(new Set());
   }, [restaurant.id]);
+
+  useEffect(() => {
+    if (!canAccessTab(tab)) {
+      const orderPriority: DashTab[] = ['orders', 'menu', 'tables', 'overview', 'settings', 'qr', 'team', 'help'];
+      const fallback = orderPriority.find((t) => canAccessTab(t)) || 'help';
+      setTab(fallback);
+    }
+  }, [isOwner, supervisorPermissions, restaurant.id]);
 
   useEffect(() => {
     if (tab !== 'orders' && tab !== 'tables') return;
@@ -817,7 +889,7 @@ export function RestaurantDashboard({
     ? FREE_TRIAL_LIMITS
     : basePlanLimits;
   const canUseTables = !isExpired && (isTrial || restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
-  const canUseThermalPrinter = !isTrial && !isExpired;
+  const canUseThermalPrinter = !isExpired;
   const canUseMultiPrinter =
     !isTrial && !isExpired && (restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
   const canUseChefFeatured =
@@ -1074,12 +1146,17 @@ export function RestaurantDashboard({
   };
 
   const openSettingsCard = (sec: SettingsSection) => {
+    if (!canAccessTab('settings')) return;
     setTab('settings');
     setSettingsSection(sec);
     setMobileDrawerOpen(false);
   };
 
   const switchTab = (next: DashTab) => {
+    if (!canAccessTab(next)) {
+      setStatusError(isAr ? 'ليست لديك صلاحية للوصول إلى هذا القسم.' : 'You do not have permission to open this section.');
+      return;
+    }
     setTab(next);
     if (next === 'settings') setSettingsSection('hub');
     setMobileDrawerOpen(false);
@@ -1208,16 +1285,63 @@ export function RestaurantDashboard({
     }
   };
 
+  const handleSaveCategoryEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (guardExpired() || !editingCatId || !editCatName.trim()) return;
+    setCatBusy(true);
+    setStatusError('');
+    try {
+      await updateCategory(token, editingCatId, {
+        name: editCatName.trim(),
+        nameEn: editCatNameEn.trim() || editCatName.trim(),
+      });
+      setEditingCatId(null);
+      setEditCatName('');
+      setEditCatNameEn('');
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حفظ تعديل القسم.' : 'Category updated.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر تعديل القسم.');
+    } finally {
+      setCatBusy(false);
+    }
+  };
+
+  const handleQuickCreateCategoryInModal = async () => {
+    if (guardExpired() || !inlineModalCatName.trim()) return;
+    setInlineModalCatBusy(true);
+    setStatusError('');
+    try {
+      const res = await createCategory(token, {
+        restaurantId: restaurant.id,
+        name: inlineModalCatName.trim(),
+        nameEn: inlineModalCatName.trim(),
+      });
+      setInlineModalCatName('');
+      setItemCategoryId(res.category.id);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حفظ القسم واختياره.' : 'Category saved and selected.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حفظ القسم.');
+    } finally {
+      setInlineModalCatBusy(false);
+    }
+  };
+
   const handleDeleteCategory = async (catId: string) => {
     if (guardExpired()) return;
+    setCatBusy(true);
     setStatusError('');
     try {
       await deleteCategory(token, catId);
       if (catFilter === catId) setCatFilter('all');
+      if (editingCatId === catId) setEditingCatId(null);
       await onRefresh(restaurant.id);
       showNotice(isAr ? 'تم حذف القسم.' : 'Category removed.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حذف القسم.');
+    } finally {
+      setCatBusy(false);
     }
   };
 
@@ -1384,6 +1508,10 @@ export function RestaurantDashboard({
     if (guardExpired()) return;
     const targetOrder = orders.find((o) => o.id === orderId);
     if (status === 'cancelled') {
+      if (!canCancelOrders) {
+        setStatusError(isAr ? 'ليست لديك صلاحية إلغاء الطلبات.' : 'You do not have permission to cancel orders.');
+        return;
+      }
       if (targetOrder) {
         setCancelModalOrder(targetOrder);
         setCancelPinInput('');
@@ -1559,7 +1687,24 @@ export function RestaurantDashboard({
 
   const handleInviteSupervisor = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOwner || !supName.trim() || !supEmail.trim()) return;
+    if (!isOwner) return;
+    if (supervisors.length >= MAX_SUPERVISORS_PER_RESTAURANT) {
+      setStatusError(
+        isAr
+          ? `الحد الأقصى هو ${MAX_SUPERVISORS_PER_RESTAURANT} مشرفين مع المالك.`
+          : `Maximum ${MAX_SUPERVISORS_PER_RESTAURANT} supervisors allowed.`
+      );
+      return;
+    }
+    const cleanLocalPhone = supPhoneLocal.replace(/[^\d]/g, '').replace(/^0+/, '');
+    if (!supName.trim() || !supEmail.trim() || cleanLocalPhone.length < 5 || supPassword.length < 6) {
+      setStatusError(
+        isAr
+          ? 'يرجى إدخال اسم المشرف، رقم الجوال الصحيح، البريد الإلكتروني، وكلمة مرور من 6 أحرف على الأقل.'
+          : 'Please enter name, valid phone, email, and a password of at least 6 characters.'
+      );
+      return;
+    }
     setSupBusy(true);
     setStatusError('');
     try {
@@ -1567,15 +1712,71 @@ export function RestaurantDashboard({
         restaurantId: restaurant.id,
         name: supName.trim(),
         email: supEmail.trim(),
+        phone: `${supDial}${cleanLocalPhone}`,
+        password: supPassword,
+        permissions: supPerms,
       });
       setSupName('');
+      setSupPhoneLocal('');
       setSupEmail('');
+      setSupPassword('');
+      setShowSupPassword(false);
+      setSupPerms({ ...DEFAULT_SUPERVISOR_PERMISSIONS });
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تم إنشاء دعوة المشرف وإضافته بنجاح.' : 'Supervisor invited successfully.');
+      showNotice(
+        isAr
+          ? 'تمت إضافة المشرف وتفعيل دخوله بالبريد والرقم وكلمة المرور بنجاح.'
+          : 'Supervisor added and activated successfully.'
+      );
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'تعذر دعوة المشرف.');
+      setStatusError(err instanceof Error ? err.message : 'تعذر إضافة المشرف.');
     } finally {
       setSupBusy(false);
+    }
+  };
+
+  const handleStartEditSupervisor = (sup: RestaurantSupervisor) => {
+    setEditingSupId(sup.id);
+    setEditSupName(sup.name);
+    setEditSupPhone(sup.phone || '');
+    setEditSupPassword('');
+    setShowEditSupPassword(false);
+    setEditSupPerms({
+      ...DEFAULT_SUPERVISOR_PERMISSIONS,
+      ...(sup.permissions || {}),
+    });
+  };
+
+  const handleSaveSupervisorEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner || !editingSupId) return;
+    if (!editSupName.trim() || !editSupPhone.trim()) {
+      setStatusError(isAr ? 'الاسم ورقم الهاتف مطلوبان.' : 'Name and phone are required.');
+      return;
+    }
+    if (editSupPassword && editSupPassword.length < 6) {
+      setStatusError(
+        isAr ? 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.' : 'New password must be at least 6 characters.'
+      );
+      return;
+    }
+    setEditSupBusy(true);
+    setStatusError('');
+    try {
+      await updateSupervisor(token, editingSupId, {
+        name: editSupName.trim(),
+        phone: editSupPhone.trim(),
+        ...(editSupPassword ? { password: editSupPassword } : {}),
+        permissions: editSupPerms,
+      });
+      setEditingSupId(null);
+      setEditSupPassword('');
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حفظ صلاحيات وبيانات المشرف بنجاح.' : 'Supervisor permissions updated.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر تحديث بيانات المشرف.');
+    } finally {
+      setEditSupBusy(false);
     }
   };
 
@@ -1584,6 +1785,7 @@ export function RestaurantDashboard({
     setStatusError('');
     try {
       await removeSupervisor(token, supId);
+      if (editingSupId === supId) setEditingSupId(null);
       await onRefresh(restaurant.id);
       showNotice(isAr ? 'تمت إزالة المشرف من المطعم.' : 'Supervisor removed.');
     } catch (err) {
@@ -1752,21 +1954,32 @@ export function RestaurantDashboard({
     if (!canUseThermalPrinter) {
       requestUpgrade(
         'starter',
-        'الطابعات مقفلة في الخطة المجانية',
-        'Printers Locked on Free Trial',
-        'لا يمكن استخدام الطابعات في الخطة المجانية. اشترك في أي باقة ($9.99 الأساسية لطابعة واحدة، أو $14.99 / $19.99 لتعدد الطابعات) لفتح القفل فوراً.',
-        'Printers are locked during the Free Trial. Subscribe to any paid plan to unlock POS thermal printing.'
+        'انتهت الفترة التجريبية — اشترك لفتح الطابعات',
+        'Trial Ended — Subscribe for Printers',
+        'انتهت فترة التجربة المجانية. اشترك في أي باقة ($9.99 الأساسية لطابعة واحدة، أو $14.99 / $19.99 لتعدد الطابعات) لاستعادة الطابعات فوراً.',
+        'Your free trial ended. Subscribe to any paid plan to restore POS thermal printing.'
       );
       return;
     }
-    if (!canUseMultiPrinter && printersList.length >= 1) {
+    const configuredPrinters = printersList.filter(
+      (p) => Boolean(p.registered) || Boolean(p.printerName && p.printerName.trim())
+    );
+    if (!canUseMultiPrinter && configuredPrinters.length >= 1) {
       requestUpgrade(
         'pro',
         'تعدد الطابعات للباقة الاحترافية والأعمال',
         'Multi-Printer Routing Requires Pro',
-        'الباقة الأساسية ($9.99) تدعم طابعة كاشير واحدة فقط. قم بالترقية للباقة الاحترافية ($14.99) لإضافة طابعات أقسام متعددة.',
-        'The Starter plan supports 1 primary printer. Upgrade to Pro ($14.99) to add multiple department printers.'
+        'الخطة المجانية والباقة الأساسية ($9.99) تدعمان طابعة كاشير واحدة. قم بالترقية للباقة الاحترافية ($14.99) لإضافة طابعات أقسام متعددة.',
+        'Free Trial & Starter support 1 primary printer. Upgrade to Pro ($14.99) to add multiple department printers.'
       );
+      return;
+    }
+    if (
+      printersList.length === 1 &&
+      !printersList[0].registered &&
+      !printersList[0].printerName?.trim()
+    ) {
+      openEditPrinterModal(printersList[0]);
       return;
     }
     setEditingPrinterId(null);
@@ -1782,7 +1995,7 @@ export function RestaurantDashboard({
     setModalPaperWidth('80mm');
     setModalCopies(1);
     setModalAutoCut(true);
-    setModalIsDefault(printersList.length === 0);
+    setModalIsDefault(configuredPrinters.length === 0);
     setModalEnabled(true);
     setModalCategoryIds([]);
     setModalHeaderNote('');
@@ -2042,10 +2255,10 @@ export function RestaurantDashboard({
     if (!canUseThermalPrinter) {
       requestUpgrade(
         'starter',
-        'الطابعات مقفلة في الخطة المجانية',
-        'Printers Locked on Free Trial',
-        'ميزة إرسال الفواتير إلى الطابعة الحرارية مقفلة في الخطة المجانية. اشترك في أي باقة لفتح الطابعات والطباعة التلقائية.',
-        'Thermal printing is locked on the Free Trial. Subscribe to any paid plan to unlock printing.'
+        'انتهت الفترة التجريبية المجانية',
+        'Trial Ended — Subscribe for Printing',
+        'انتهت فترة التجربة المجانية. اشترك في أي باقة لاستعادة الطباعة الحرارية والطباعة التلقائية.',
+        'Your free trial ended. Subscribe to any paid plan to restore thermal printing.'
       );
       return;
     }
@@ -2348,11 +2561,11 @@ export function RestaurantDashboard({
       titleAr: 'الطابعات',
       titleEn: 'Printers & Receipts',
       descAr: canUseThermalPrinter
-        ? 'تسجيل الطابعات وإعداد الطباعة التلقائية لفواتير الطلبات 80mm.'
-        : 'مقفلة في الخطة المجانية — اشترك في أي باقة لفتح الطابعات.',
+        ? 'تسجيل الطابعات وإعداد الطباعة التلقائية لفواتير الطلبات 80mm (متاحة مجاناً خلال التجربة).'
+        : 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات.',
       descEn: canUseThermalPrinter
-        ? 'Configure 80mm thermal POS order receipt printing.'
-        : 'Locked on Free Trial — subscribe to any plan to unlock.',
+        ? 'Configure 80mm thermal POS order receipt printing (free during trial).'
+        : 'Trial ended — subscribe to any plan to restore printers.',
       badgeAr: canUseThermalPrinter ? undefined : 'مقفل 🔒',
       badgeEn: canUseThermalPrinter ? undefined : 'Locked 🔒',
     },
@@ -2367,6 +2580,10 @@ export function RestaurantDashboard({
   ];
 
   const filteredSettingsCards = settingsCards.filter((c) => {
+    if (!isOwner) {
+      if (c.id === 'printers' && !memberPerms.managePrinters) return false;
+      if (c.id !== 'printers' && !memberPerms.manageSettings) return false;
+    }
     const q = settingsSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -2531,7 +2748,13 @@ export function RestaurantDashboard({
 
         {/* Grouped Navigation */}
         <nav className="space-y-4">
-          {navGroups.map((group) => (
+          {navGroups
+            .map((group) => ({
+              ...group,
+              items: group.items.filter((item) => canAccessTab(item.id)),
+            }))
+            .filter((group) => group.items.length > 0)
+            .map((group) => (
             <div key={group.groupEn} className="space-y-1">
               <div className="px-2.5 text-[11px] font-semibold text-[#7A7064]">
                 {isAr ? group.groupAr : group.groupEn}
@@ -3799,14 +4022,16 @@ export function RestaurantDashboard({
                             >
                               {isAr ? 'تحضير' : 'Prepare'}
                             </button>
-                            <button
-                              type="button"
-                              disabled={isExpired}
-                              onClick={() => handleOrderStatusChange(ord.id, 'cancelled')}
-                              className="py-1.5 px-3 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 hover:bg-red-900/60 text-xs font-bold disabled:opacity-50"
-                            >
-                              {isAr ? 'إلغاء' : 'Cancel'}
-                            </button>
+                            {canCancelOrders && (
+                              <button
+                                type="button"
+                                disabled={isExpired}
+                                onClick={() => handleOrderStatusChange(ord.id, 'cancelled')}
+                                className="py-1.5 px-3 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 hover:bg-red-900/60 text-xs font-bold disabled:opacity-50"
+                              >
+                                {isAr ? 'إلغاء' : 'Cancel'}
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -3960,8 +4185,8 @@ export function RestaurantDashboard({
                       <div className="font-bold text-[#F5EFE6]">
                         {!canUseThermalPrinter
                           ? isAr
-                            ? 'الطابعات مقفلة في الخطة المجانية 🔒'
-                            : 'Printers Locked on Free Trial 🔒'
+                            ? 'انتهت التجربة — الطابعات متوقفة 🔒'
+                            : 'Trial Ended — Printers Paused 🔒'
                           : restaurant.printerConfig?.registered
                           ? isAr
                             ? `الطابعة: ${restaurant.printerConfig.printerName} (${restaurant.printerConfig.paperWidth})`
@@ -3973,8 +4198,8 @@ export function RestaurantDashboard({
                       <div className="text-[11px] text-[#A89D8D]">
                         {!canUseThermalPrinter
                           ? isAr
-                            ? 'اشترك في أي باقة ($9.99 / $14.99 / $19.99) لفتح الطابعات والطباعة التلقائية.'
-                            : 'Subscribe to any paid plan to unlock POS printers & auto-printing.'
+                            ? 'اشترك في أي باقة ($9.99 / $14.99 / $19.99) لاستعادة الطابعات والطباعة التلقائية.'
+                            : 'Subscribe to any paid plan to restore POS printers & auto-printing.'
                           : restaurant.printerConfig?.registered
                           ? restaurant.printerConfig.autoPrintNewOrders
                             ? isAr
@@ -3995,10 +4220,10 @@ export function RestaurantDashboard({
                       !canUseThermalPrinter
                         ? requestUpgrade(
                             'starter',
-                            'الطابعات مقفلة في الخطة المجانية',
-                            'Printers Locked on Free Trial',
-                            'العميل على الخطة المجانية لا يمكنه استخدام الطابعات. اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لإزالة القفل فوراً.',
-                            'Printers are locked on Free Trial. Subscribe to any paid plan to unlock them immediately.'
+                            'انتهت التجربة — اشترك لاستعادة الطابعات',
+                            'Trial Ended — Subscribe for Printers',
+                            'انتهت الفترة التجريبية المجانية. اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لإزالة القفل فوراً.',
+                            'Your free trial ended. Subscribe to any paid plan to restore printers.'
                           )
                         : openSettingsCard('printers')
                     }
@@ -4008,8 +4233,8 @@ export function RestaurantDashboard({
                     <span>
                       {!canUseThermalPrinter
                         ? isAr
-                          ? 'اشترك لفتح الطابعات'
-                          : 'Subscribe to Unlock'
+                          ? 'اشترك لاستعادة الطابعات'
+                          : 'Subscribe to Restore'
                         : restaurant.printerConfig?.registered
                         ? isAr
                           ? 'إعدادات الطابعة'
@@ -4279,7 +4504,7 @@ export function RestaurantDashboard({
                                   <span>{isAr ? 'جاري التوصيل' : 'Out for Delivery'}</span>
                                 </button>
                               )}
-                            {order.status !== 'cancelled' && order.status !== 'completed' && (
+                            {canCancelOrders && order.status !== 'cancelled' && order.status !== 'completed' && (
                               <button
                                 type="button"
                                 disabled={isExpired}
@@ -4305,7 +4530,9 @@ export function RestaurantDashboard({
                               <option value="ready">{isAr ? 'جاهز' : 'Ready'}</option>
                               <option value="out_for_delivery">{isAr ? 'جاري التوصيل' : 'Out for Delivery'}</option>
                               <option value="completed">{isAr ? 'مكتمل' : 'Completed'}</option>
-                              <option value="cancelled">{isAr ? 'ملغى' : 'Cancelled'}</option>
+                              {canCancelOrders && (
+                                <option value="cancelled">{isAr ? 'ملغى' : 'Cancelled'}</option>
+                              )}
                             </select>
 
                             <button
@@ -4802,8 +5029,8 @@ export function RestaurantDashboard({
                     <span className="font-bold text-[#D4AF6A]">
                       {isTrial
                         ? isAr
-                          ? 'الخطة المجانية (حتى 15 صنفاً · الطابعات مقفلة 🔒)'
-                          : 'Free Trial (15 dishes max · Printers Locked 🔒)'
+                          ? 'الخطة المجانية (حتى 15 صنفاً · طابعة الكاشير متاحة مجاناً خلال التجربة)'
+                          : 'Free Trial (15 dishes max · 1 POS Printer Free During Trial)'
                         : isAr
                         ? currentPlan.nameAr
                         : currentPlan.nameEn}
@@ -4852,19 +5079,19 @@ export function RestaurantDashboard({
                   value={newCatName}
                   onChange={(e) => setNewCatName(e.target.value)}
                   placeholder={isAr ? 'اسم قسم جديد (مثلاً: المشويات، المقبلات، العصائر)' : 'New category name'}
-                  className="flex-1 min-w-[200px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                  className="flex-1 min-w-[200px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                 />
                 <input
                   type="text"
                   value={newCatNameEn}
                   onChange={(e) => setNewCatNameEn(e.target.value)}
                   placeholder={isAr ? 'الاسم بالإنجليزية (اختياري)' : 'English name (optional)'}
-                  className="flex-1 min-w-[160px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                  className="flex-1 min-w-[160px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                 />
                 <button
                   type="submit"
                   disabled={catBusy || isExpired}
-                  className="px-4 py-2 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/45 text-xs font-bold text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] whitespace-nowrap transition-colors disabled:opacity-50"
+                  className="px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] whitespace-nowrap transition-colors disabled:opacity-50"
                 >
                   {catBusy
                     ? '...'
@@ -4873,17 +5100,68 @@ export function RestaurantDashboard({
                       ? 'الحد الأقصى للأقسام — ترقية'
                       : 'Limit — Upgrade'
                     : isAr
-                    ? '+ إضافة قسم'
-                    : '+ Add Category'}
+                    ? 'حفظ وإضافة القسم'
+                    : 'Save & Add Category'}
                 </button>
               </form>
 
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {editingCatId && (
+                <form
+                  onSubmit={handleSaveCategoryEdit}
+                  className="p-4 rounded-2xl bg-[#191612] border border-[#D4AF6A]/45 flex flex-wrap items-center gap-3"
+                >
+                  <span className="text-xs font-bold text-[#D4AF6A] whitespace-nowrap">
+                    {isAr ? 'تعديل القسم:' : 'Edit Category:'}
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={editCatName}
+                    onChange={(e) => setEditCatName(e.target.value)}
+                    placeholder={isAr ? 'اسم القسم بالعربية' : 'Arabic Name'}
+                    className="flex-1 min-w-[160px] bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <input
+                    type="text"
+                    value={editCatNameEn}
+                    onChange={(e) => setEditCatNameEn(e.target.value)}
+                    placeholder={isAr ? 'الاسم بالإنجليزية' : 'English Name'}
+                    className="flex-1 min-w-[150px] bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={catBusy || isExpired}
+                      className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                    >
+                      {catBusy ? '...' : isAr ? 'حفظ التعديل' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={catBusy || isExpired}
+                      onClick={() => handleDeleteCategory(editingCatId)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-bold hover:bg-red-900/60 disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'حذف القسم' : 'Delete Category'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingCatId(null)}
+                      className="px-3 py-2 rounded-xl border border-[#2D261E] text-xs text-[#A89D8D] hover:text-[#F5EFE6]"
+                    >
+                      {isAr ? 'إلغاء' : 'Cancel'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setCatFilter('all')}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap ${
                       catFilter === 'all'
                         ? 'bg-[#D4AF6A] text-[#090807] font-bold'
                         : 'bg-[#12100E] border border-[#2D261E] text-[#E6DCCB] hover:border-[#D4AF6A]/50'
@@ -4892,26 +5170,45 @@ export function RestaurantDashboard({
                     {isAr ? `الكل (${items.length})` : `All (${items.length})`}
                   </button>
                   {categories.map((cat) => (
-                    <div key={cat.id} className="inline-flex items-center gap-1 shrink-0">
+                    <div
+                      key={cat.id}
+                      className={`inline-flex items-center rounded-xl border overflow-hidden ${
+                        catFilter === cat.id
+                          ? 'border-[#D4AF6A] bg-[#D4AF6A]/15'
+                          : 'border-[#2D261E] bg-[#12100E]'
+                      }`}
+                    >
                       <button
                         type="button"
                         onClick={() => setCatFilter(cat.id)}
-                        className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap ${
-                          catFilter === cat.id
-                            ? 'bg-[#D4AF6A] text-[#090807] font-bold'
-                            : 'bg-[#12100E] border border-[#2D261E] text-[#E6DCCB] hover:border-[#D4AF6A]/50'
+                        className={`px-3 py-2 text-xs font-semibold whitespace-nowrap ${
+                          catFilter === cat.id ? 'text-[#D4AF6A] font-bold' : 'text-[#E6DCCB]'
                         }`}
                       >
                         {isAr ? cat.name : cat.nameEn}
                       </button>
                       <button
                         type="button"
-                        disabled={isExpired}
+                        disabled={isExpired || catBusy}
+                        onClick={() => {
+                          setEditingCatId(cat.id);
+                          setEditCatName(cat.name);
+                          setEditCatNameEn(cat.nameEn || '');
+                        }}
+                        title={isAr ? 'تعديل القسم' : 'Edit category'}
+                        className="px-2 py-2 text-[#A89D8D] hover:text-[#D4AF6A] border-s border-[#2D261E] disabled:opacity-40"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isExpired || catBusy}
                         onClick={() => handleDeleteCategory(cat.id)}
                         title={isAr ? 'حذف القسم' : 'Delete category'}
-                        className="p-1.5 text-[#7A7064] hover:text-red-400 disabled:opacity-40"
+                        className="inline-flex items-center gap-1 px-2.5 py-2 text-red-400 hover:bg-red-950/60 border-s border-[#2D261E] text-[11px] font-bold disabled:opacity-40"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'حذف' : 'Delete'}</span>
                       </button>
                     </div>
                   ))}
@@ -4944,7 +5241,99 @@ export function RestaurantDashboard({
                   </button>
                 </div>
               ) : (
-                <div className="border border-[#2D261E] rounded-2xl bg-[#12100E] overflow-hidden">
+                <>
+                  {/* Mobile cards with always-visible Edit/Save & Delete actions */}
+                  <div className="grid grid-cols-1 gap-3 md:hidden">
+                    {filteredItems.map((item) => {
+                      const cat = categories.find((c) => c.id === item.categoryId);
+                      const hiddenByExpiry = isExpired && !activeFourItemIds.has(item.id);
+                      return (
+                        <div
+                          key={`m_${item.id}`}
+                          className={`p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-3 ${
+                            hiddenByExpiry ? 'opacity-50' : ''
+                          }`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <img
+                              src={
+                                (item.imageUrls && item.imageUrls[0]) ||
+                                item.imageUrl ||
+                                PRESET_DISH_IMAGES[0].url
+                              }
+                              alt={item.name}
+                              referrerPolicy="no-referrer"
+                              className="w-14 h-14 rounded-xl object-cover border border-[#2D261E] shrink-0"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="font-bold text-sm text-[#F5EFE6] truncate">
+                                  {isAr ? item.name : item.nameEn}
+                                </div>
+                                <div className="text-sm font-extrabold font-mono-tabular text-[#D4AF6A] shrink-0">
+                                  {restaurant.currency}
+                                  {item.discountedPrice.toFixed(2)}
+                                </div>
+                              </div>
+                              <div className="text-[11px] text-[#A89D8D] mt-0.5">
+                                {cat ? (isAr ? cat.name : cat.nameEn) : '—'}
+                              </div>
+                              {item.description && (
+                                <p className="text-xs text-[#A89D8D] line-clamp-2 mt-1">
+                                  {item.description}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2D261E]">
+                            <button
+                              type="button"
+                              disabled={isExpired}
+                              onClick={() => handleToggleAvailable(item)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
+                                item.available
+                                  ? 'bg-[#D4AF6A]/15 border-[#D4AF6A]/40 text-[#D4AF6A]'
+                                  : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                              }`}
+                            >
+                              {item.available
+                                ? isAr
+                                  ? 'ظاهر بالمنيو'
+                                  : 'Visible'
+                                : isAr
+                                ? 'موقوف مؤقتاً'
+                                : 'Paused'}
+                            </button>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isExpired}
+                                onClick={() => openEditItemModal(item)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 text-[#D4AF6A] text-xs font-bold"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'تعديل / حفظ' : 'Edit'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isExpired}
+                                onClick={() => handleDeleteItem(item.id)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-bold"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'حذف الصنف' : 'Delete'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop table */}
+                  <div className="hidden md:block border border-[#2D261E] rounded-2xl bg-[#12100E] overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-start border-collapse">
                       <thead>
@@ -5098,16 +5487,16 @@ export function RestaurantDashboard({
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#D4AF6A] bg-[#D4AF6A]/15 border border-[#D4AF6A]/35 hover:bg-[#D4AF6A] hover:text-[#090807] transition-colors disabled:opacity-40"
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />
-                                    <span>{isAr ? 'تعديل السعر' : 'Edit'}</span>
+                                    <span>{isAr ? 'تعديل' : 'Edit'}</span>
                                   </button>
                                   <button
                                     type="button"
                                     disabled={isExpired}
                                     onClick={() => handleDeleteItem(item.id)}
-                                    aria-label="Delete"
-                                    className="p-1.5 rounded-lg text-[#A89D8D] hover:text-red-300 hover:bg-red-950/60 disabled:opacity-40"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-300 bg-red-950/50 border border-red-500/35 hover:bg-red-900/70 transition-colors disabled:opacity-40"
                                   >
-                                    <Trash2 className="w-4 h-4" />
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>{isAr ? 'حذف' : 'Delete'}</span>
                                   </button>
                                 </div>
                               </td>
@@ -5118,6 +5507,7 @@ export function RestaurantDashboard({
                     </table>
                   </div>
                 </div>
+                </>
               )}
             </div>
           )}
@@ -6022,14 +6412,14 @@ export function RestaurantDashboard({
                     <Lock className="w-5 h-5 text-[#D4AF6A]" />
                     <span>
                       {isAr
-                        ? 'الطابعات مقفلة حتى الاشتراك في إحدى الباقات'
-                        : 'POS Printers Locked Until Subscribing'}
+                        ? 'انتهت التجربة المجانية — اشترك لاستعادة الطابعات'
+                        : 'Trial Ended — Subscribe to Restore POS Printers'}
                     </span>
                   </h3>
                   <p className="text-xs text-[#A89D8D] leading-relaxed">
                     {isAr
-                      ? 'في الخطة المجانية (15 صنفاً) تكون إدارة الطابعات، أداة الربط التلقائي، وطباعة الفواتير الحرارية مقفلة. اشترك الآن في أي باقة — الأساسية ($9.99: طابعة كاشير واحدة وحتى 30 صنفاً) أو الاحترافية ($14.99: عدة طابعات وحتى 75 صنفاً) أو الأعمال ($19.99: غير محدود) — لإزالة القفل وتشغيل الطابعات فوراً.'
-                      : 'Free Trial accounts (up to 15 dishes) have POS printers and auto-printing locked. Subscribe to Starter ($9.99: 1 printer, 30 dishes), Pro ($14.99: multi-printer, 75 dishes), or Enterprise ($19.99: unlimited) to unlock printers immediately.'}
+                      ? 'طابعة الكاشير متاحة مجاناً خلال فترة التجربة (7 أيام). بعد انتهاء التجربة، اشترك الآن في أي باقة — الأساسية ($9.99: طابعة كاشير واحدة وحتى 30 صنفاً) أو الاحترافية ($14.99: عدة طابعات وحتى 75 صنفاً) أو الأعمال ($19.99: غير محدود) — لاستعادة الطابعات والطباعة التلقائية فوراً.'
+                      : '1 POS printer is free during your 7-day trial. Subscribe to Starter ($9.99: 1 printer, 30 dishes), Pro ($14.99: multi-printer, 75 dishes), or Enterprise ($19.99: unlimited) to restore printers immediately.'}
                   </p>
                   <div className="flex flex-wrap items-center gap-2.5 pt-1">
                     {canShowUpgrade && (
@@ -6042,6 +6432,17 @@ export function RestaurantDashboard({
                         <span>{isAr ? 'اختر باقة واشترك لفتح الطابعات' : 'Choose a Plan & Unlock Printers'}</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setPrinterVideoModalOpen(true)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#F5EFE6] text-xs font-bold hover:border-[#D4AF6A] transition-colors"
+                    >
+                      <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
+                      <span>{isAr ? 'مشاهدة الفيديو التعليمي' : 'Watch Tutorial Video'}</span>
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#D4AF6A]/15 text-[#D4AF6A] text-[10px] font-extrabold">
+                        {isAr ? 'فيديو 2 د · عربي + EN' : '2m · AR + EN'}
+                      </span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -6098,6 +6499,17 @@ export function RestaurantDashboard({
                       <div className="flex flex-wrap items-center gap-2.5">
                         <button
                           type="button"
+                          onClick={() => setPrinterVideoModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6] transition-colors"
+                        >
+                          <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
+                          <span>{isAr ? 'مشاهدة الفيديو التعليمي' : 'Watch Tutorial Video'}</span>
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#D4AF6A]/15 text-[#D4AF6A] text-[10px] font-extrabold">
+                            {isAr ? 'عربي + EN' : 'AR + EN'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void handleCheckLocalBridge()}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
                         >
@@ -6145,14 +6557,27 @@ export function RestaurantDashboard({
                                   : 'Click "Add Printer" to pair your cashier or kitchen thermal printer.'}
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={openAddPrinterModal}
-                              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
-                            >
-                              <Plus className="w-4 h-4" />
-                              <span>{isAr ? 'إضافة طابعة جديدة' : 'Add New Printer'}</span>
-                            </button>
+                            <div className="flex flex-wrap items-center justify-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={openAddPrinterModal}
+                                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                              >
+                                <Plus className="w-4 h-4" />
+                                <span>{isAr ? 'إضافة طابعة جديدة' : 'Add New Printer'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPrinterVideoModalOpen(true)}
+                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#F5EFE6] text-xs font-bold hover:border-[#D4AF6A]"
+                              >
+                                <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
+                                <span>{isAr ? 'مشاهدة الفيديو التعليمي' : 'Watch Tutorial Video'}</span>
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#D4AF6A]/15 text-[#D4AF6A] text-[10px] font-extrabold">
+                                  {isAr ? 'فيديو 2 د · عربي + EN' : '2m · AR + EN'}
+                                </span>
+                              </button>
+                            </div>
                           </div>
                         ) : (
                           <div className="space-y-3">
@@ -6549,6 +6974,36 @@ export function RestaurantDashboard({
                                 placeholder={isAr ? 'مثال: طابعة الكاشير' : 'e.g. Cashier Printer'}
                                 className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                               />
+                            </div>
+
+                            {/* Quick Educational Video Banner inside Add/Register Printer modal */}
+                            <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/40">
+                              <div className="space-y-0.5 flex-1 min-w-[200px]">
+                                <div className="flex items-center gap-2 font-extrabold text-[#F5EFE6]">
+                                  <PlayCircle className="w-4 h-4 text-[#D4AF6A] shrink-0" />
+                                  <span>
+                                    {isAr
+                                      ? 'شرح خطوة بخطوة: ربط الطابعة الحقيقية (Wi-Fi / LAN / USB / بلوتوث)'
+                                      : 'Step-by-step: Real Thermal Printer Setup (Wi-Fi / LAN / USB / Bluetooth)'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-[#A89D8D]">
+                                  {isAr
+                                    ? 'فيديو تعليمي بصوت عربي واضح ومترجم بالكامل إلى الإنجليزية.'
+                                    : 'Clear Arabic voiceover with full English subtitle translation.'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setPrinterVideoModalOpen(true)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] font-extrabold hover:bg-[#E2C285] shrink-0"
+                              >
+                                <PlayCircle className="w-4 h-4" />
+                                <span>{isAr ? 'مشاهدة الفيديو التعليمي' : 'Watch Video'}</span>
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#090807]/15 text-[10px] font-extrabold">
+                                  2:05
+                                </span>
+                              </button>
                             </div>
 
                             {/* How will this printer print? (3 Radio Cards matching screenshot) */}
@@ -7350,6 +7805,119 @@ export function RestaurantDashboard({
                   </div>
                 );
               })()}
+
+              {/* Printer Tutorial Video Modal (Works from locked, unlocked, empty-state, and Add Printer modal) */}
+              {printerVideoModalOpen && (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+                  <div className="w-full max-w-4xl bg-[#0F0D0B] border border-[#D4AF6A]/45 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+                    <div className="px-5 py-4 border-b border-[#2D261E] flex items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/35 flex items-center justify-center text-[#D4AF6A]">
+                          <PlayCircle className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm sm:text-base font-extrabold text-[#F5EFE6]">
+                            {isAr
+                              ? 'فيديو تعليمي: كيفية ربط الطابعة الحرارية الحقيقية خطوة بخطوة'
+                              : 'Educational Video: How to Connect a Real Thermal POS Printer'}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-[#A89D8D]">
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-950/75 border border-emerald-500/40 text-emerald-300 font-bold">
+                              {isAr ? 'صوت عربي واضح' : 'Clear Arabic Audio'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] text-[#D4AF6A] font-bold">
+                              {isAr ? 'مترجم بالإنجليزية بالكامل (EN Subtitles)' : 'Full English Subtitles'}
+                            </span>
+                            <span>02:05</span>
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPrinterVideoModalOpen(false)}
+                        className="p-2 rounded-xl text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612]"
+                        aria-label={isAr ? 'إغلاق الفيديو' : 'Close video'}
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
+                      <div className="rounded-xl overflow-hidden border border-[#2D261E] bg-black">
+                        <video
+                          controls
+                          autoPlay
+                          playsInline
+                          preload="metadata"
+                          className="w-full aspect-video bg-black"
+                          src="/api/printer-tutorial-video"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px]">
+                        <div className="p-3 rounded-xl bg-[#161310] border border-[#2D261E] space-y-1">
+                          <div className="font-bold text-[#D4AF6A]">
+                            {isAr ? '1. شبكة Wi-Fi و LAN IP' : '1. Wi-Fi & LAN IP'}
+                          </div>
+                          <div className="text-[#A89D8D]">
+                            {isAr
+                              ? 'عنوان IP الثابت مع المنفذ 9100 أو 9200 وفحص TCP.'
+                              : 'Static printer IP + Port 9100/9200 + Test TCP.'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-[#161310] border border-[#2D261E] space-y-1">
+                          <div className="font-bold text-[#D4AF6A]">
+                            {isAr ? '2. أداة الطباعة Menu Plus' : '2. Print Bridge (.bat/.sh)'}
+                          </div>
+                          <div className="text-[#A89D8D]">
+                            {isAr
+                              ? 'ملف ويندوز أو ماك للطباعة التلقائية الفورية الصامتة.'
+                              : 'Silent background auto-printing on Windows or Mac.'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-[#161310] border border-[#2D261E] space-y-1">
+                          <div className="font-bold text-[#D4AF6A]">
+                            {isAr ? '3. كيبل USB وبلوتوث' : '3. USB Cable & Bluetooth'}
+                          </div>
+                          <div className="text-[#A89D8D]">
+                            {isAr
+                              ? 'ربط مباشر عبر WebUSB أو منفذ COM/Serial.'
+                              : 'Direct WebUSB pairing or Bluetooth Serial COM.'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-[#161310] border border-[#2D261E] space-y-1">
+                          <div className="font-bold text-[#D4AF6A]">
+                            {isAr ? '4. محطة الأندرويد بالباركود' : '4. Android QR Print Station'}
+                          </div>
+                          <div className="text-[#A89D8D]">
+                            {isAr
+                              ? 'مسح الباركود على جوال أو تابلت واختبار فاتورة تجريبية.'
+                              : 'Scan QR on Android phone/tablet & print test receipt.'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <a
+                          href="/api/printer-tutorial-video?download=1"
+                          download="menu-plus-printer-tutorial.mp4"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
+                        >
+                          <FileDown className="w-4 h-4 text-[#D4AF6A]" />
+                          <span>{isAr ? 'تحميل الفيديو (MP4)' : 'Download Video (MP4)'}</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => setPrinterVideoModalOpen(false)}
+                          className="px-5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                        >
+                          {isAr ? 'إغلاق والعودة للطابعات' : 'Close & Back to Printers'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -7394,128 +7962,485 @@ export function RestaurantDashboard({
                 </span>
               </div>
 
-              {/* Invite Supervisors (Owner Only Add & Delete) */}
-              <div className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-4">
-                <div>
-                  <h3 className="text-sm font-extrabold text-[#F5EFE6]">
-                    {isAr ? 'المشرفون المدعوون على المنيو والطلبات' : 'Menu & Orders Supervisors'}
-                  </h3>
-                  <p className="text-xs text-[#A89D8D] mt-0.5">
-                    {isOwner
-                      ? isAr
-                        ? 'أضف أي عدد من المشرفين ببريدهم الإلكتروني؛ يدخلون مباشرة برابط الدعوة أو بحساب Google/البريد. إزالة أي مشرف صلاحية حصرية لك كمالك.'
-                        : 'Invite multiple supervisors by email. Only the original owner can invite or remove supervisors.'
-                      : isAr
-                      ? 'دعوة أو إزالة المشرفين صلاحية حصرية للمالك الأصلي للمطعم فقط.'
-                      : 'Inviting or removing supervisors is restricted to the restaurant owner.'}
-                  </p>
+              {/* Up to 3 Supervisors alongside the Owner (Owner Only Add, Edit Permissions & Delete) */}
+              <div className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#F5EFE6]">
+                      {isAr ? 'المشرفون على المنيو والطلبات (حتى 3 مشرفين مع المالك)' : 'Menu Supervisors (Up to 3 + Owner)'}
+                    </h3>
+                    <p className="text-xs text-[#A89D8D] mt-0.5">
+                      {isOwner
+                        ? isAr
+                          ? 'أضف حتى 3 مشرفين باسمهم ورقمهم وإيميلهم وكلمة مرورهم، وتحكم بصلاحيات كل مشرف بشكل كامل أو مخصص. يدخل المشرف بعدها من صفحة تسجيل الدخول (دخول المشرفين).'
+                          : 'Add up to 3 supervisors with name, phone, email, password, and granular or full permissions. They sign in via Supervisor Login.'
+                        : isAr
+                        ? 'إضافة أو تعديل صلاحيات أو إزالة المشرفين صلاحية حصرية للمالك الأصلي للمطعم فقط.'
+                        : 'Managing supervisors is restricted to the restaurant owner.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setSupervisorVideoModalOpen(true)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6] transition-colors"
+                    >
+                      <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
+                      <span>{isAr ? 'أنقر للمشاهدة — شرح المشرفين' : 'Click to Watch — Supervisors Guide'}</span>
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#D4AF6A]/15 text-[#D4AF6A] text-[10px] font-extrabold">
+                        {isAr ? '30 ث · عربي + EN' : '30s · AR + EN'}
+                      </span>
+                    </button>
+                    <span className="px-3 py-1.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/40 text-xs font-extrabold text-[#D4AF6A] font-mono-tabular">
+                      {isAr
+                        ? `المشرفون: ${supervisors.length} / ${MAX_SUPERVISORS_PER_RESTAURANT} (مع المالك)`
+                        : `Supervisors: ${supervisors.length} / ${MAX_SUPERVISORS_PER_RESTAURANT} (+ Owner)`}
+                    </span>
+                  </div>
                 </div>
 
-                {isOwner && (
-                  <form onSubmit={handleInviteSupervisor} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input
-                      type="text"
-                      required
-                      value={supName}
-                      onChange={(e) => setSupName(e.target.value)}
-                      placeholder={isAr ? 'اسم المشرف (مثلاً: خالد)' : 'Supervisor name'}
-                      className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064]"
-                    />
-                    <input
-                      type="email"
-                      required
-                      dir="ltr"
-                      value={supEmail}
-                      onChange={(e) => setSupEmail(e.target.value)}
-                      placeholder="supervisor@email.com"
-                      className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={supBusy}
-                      className="py-2 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-50"
+                {isOwner &&
+                  (supervisors.length >= MAX_SUPERVISORS_PER_RESTAURANT ? (
+                    <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/35 text-xs text-amber-200 font-semibold">
+                      {isAr
+                        ? `تم الوصول للحد الأقصى (${MAX_SUPERVISORS_PER_RESTAURANT} مشرفين مع المالك). يمكنك تعديل صلاحيات المشرفين الحاليين أو إزالة مشرف لإضافة آخر.`
+                        : `Maximum of ${MAX_SUPERVISORS_PER_RESTAURANT} supervisors reached. Edit existing supervisors or remove one to add another.`}
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleInviteSupervisor}
+                      className="p-4 rounded-2xl bg-[#191612] border border-[#2D261E] space-y-4"
                     >
-                      {supBusy ? '...' : isAr ? '+ إرسال دعوة مشرف' : '+ Invite Supervisor'}
-                    </button>
-                  </form>
-                )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-[#A89D8D] block">
+                            {isAr ? 'اسم المشرف' : 'Supervisor Name'}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={supName}
+                            onChange={(e) => setSupName(e.target.value)}
+                            placeholder={isAr ? 'مثال: خالد العتيبي' : 'Supervisor name'}
+                            className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-[#A89D8D] block">
+                            {isAr ? 'رقم هاتف المشرف' : 'Supervisor Phone'}
+                          </label>
+                          <div className="flex gap-1.5" dir="ltr">
+                            <select
+                              value={supDial}
+                              onChange={(e) => setSupDial(e.target.value)}
+                              className="w-28 bg-[#12100E] border border-[#2D261E] rounded-xl px-2 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                            >
+                              {COUNTRY_DIAL_CODES.map((c) => (
+                                <option key={c.code} value={c.dial}>
+                                  {c.flag} {c.dial}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="tel"
+                              required
+                              value={supPhoneLocal}
+                              onChange={(e) => setSupPhoneLocal(e.target.value)}
+                              placeholder="501234567"
+                              className="flex-1 min-w-0 bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-[#A89D8D] block">
+                            {isAr ? 'البريد الإلكتروني للمشرف' : 'Supervisor Email'}
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            dir="ltr"
+                            value={supEmail}
+                            onChange={(e) => setSupEmail(e.target.value)}
+                            placeholder="supervisor@restaurant.com"
+                            className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-[#A89D8D] block">
+                            {isAr ? 'كلمة مرور دخول المشرف (6+ أحرف)' : 'Supervisor Password (6+ chars)'}
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showSupPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              dir="ltr"
+                              value={supPassword}
+                              onChange={(e) => setSupPassword(e.target.value)}
+                              placeholder="••••••••"
+                              className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl pl-3 pr-9 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowSupPassword((p) => !p)}
+                              aria-label={showSupPassword ? 'Hide password' : 'Show password'}
+                              className="absolute inset-y-0 right-2.5 flex items-center text-[#A89D8D] hover:text-[#D4AF6A]"
+                            >
+                              {showSupPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Granular & Full Permissions Selector */}
+                      <div className="p-3.5 rounded-xl bg-[#12100E] border border-[#2D261E] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-[#F5EFE6]">
+                            {isAr ? 'تحديد صلاحيات المشرف:' : 'Supervisor Permissions:'}
+                          </span>
+                          {(() => {
+                            const allSelected = SUPERVISOR_PERMISSION_ITEMS.every((item) => supPerms[item.key]);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSupPerms(
+                                    allSelected
+                                      ? {
+                                          manageMenu: false,
+                                          manageOrders: false,
+                                          cancelOrders: false,
+                                          manageTables: false,
+                                          managePrinters: false,
+                                          manageSettings: false,
+                                          manageWaiters: false,
+                                          viewStats: false,
+                                        }
+                                      : { ...FULL_SUPERVISOR_PERMISSIONS }
+                                  )
+                                }
+                                className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                  allSelected
+                                    ? 'bg-[#D4AF6A] text-[#090807] border-[#D4AF6A]'
+                                    : 'bg-[#191612] text-[#D4AF6A] border-[#D4AF6A]/45 hover:border-[#D4AF6A]'
+                                }`}
+                              >
+                                {allSelected
+                                  ? isAr
+                                    ? '✓ صلاحيات كاملة مفعلة (إلغاء الكل)'
+                                    : '✓ Full Permissions Selected'
+                                  : isAr
+                                  ? 'تحديد كل الصلاحيات (صلاحيات كاملة)'
+                                  : 'Select All Permissions (Full Control)'}
+                              </button>
+                            );
+                          })()}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                          {SUPERVISOR_PERMISSION_ITEMS.map((perm) => {
+                            const checked = Boolean(supPerms[perm.key]);
+                            return (
+                              <label
+                                key={perm.key}
+                                className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                                  checked
+                                    ? 'bg-[#D4AF6A]/15 border-[#D4AF6A]/50 text-[#F5EFE6] font-bold'
+                                    : 'bg-[#191612] border-[#2D261E] text-[#A89D8D] hover:border-[#3A3127]'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setSupPerms((prev) => ({
+                                      ...prev,
+                                      [perm.key]: e.target.checked,
+                                    }))
+                                  }
+                                  className="accent-[#D4AF6A] w-3.5 h-3.5 rounded"
+                                />
+                                <span className="leading-snug">{isAr ? perm.labelAr : perm.labelEn}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={supBusy}
+                          className="py-2.5 px-5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                        >
+                          {supBusy
+                            ? '...'
+                            : isAr
+                            ? '+ إضافة المشرف وتفعيل دخوله'
+                            : '+ Add Supervisor & Activate Login'}
+                        </button>
+                      </div>
+                    </form>
+                  ))}
 
                 {supervisors.length === 0 ? (
                   <p className="text-xs text-[#7A7064]">
                     {isAr ? 'لا يوجد مشرفون مضافون بعد.' : 'No supervisors added yet.'}
                   </p>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-3">
                     {supervisors.map((sup) => {
                       const inviteUrl = `${window.location.origin}/?invite=${encodeURIComponent(
                         sup.inviteCode
                       )}&email=${encodeURIComponent(sup.email)}`;
+                      const effPerms = sup.permissions || DEFAULT_SUPERVISOR_PERMISSIONS;
+                      const isAllPerms = SUPERVISOR_PERMISSION_ITEMS.every((p) => effPerms[p.key]);
+                      const grantedItems = SUPERVISOR_PERMISSION_ITEMS.filter((p) => effPerms[p.key]);
+                      const isEditing = editingSupId === sup.id;
+
                       return (
                         <div
                           key={sup.id}
-                          className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3 text-xs"
+                          className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-3 text-xs"
                         >
-                          <div className="space-y-0.5">
-                            <div className="font-bold text-[#F5EFE6] flex items-center gap-2">
-                              <span>{sup.name}</span>
-                              <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                  sup.status === 'active'
-                                    ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/35'
-                                    : 'bg-amber-950/70 text-amber-300 border border-amber-500/35'
-                                }`}
-                              >
-                                {sup.status === 'active'
-                                  ? isAr
-                                    ? 'نشط الآن'
-                                    : 'Active'
-                                  : isAr
-                                  ? 'بانتظار قبول الدعوة'
-                                  : 'Pending'}
-                              </span>
-                            </div>
-                            <div className="text-[11px] font-mono-tabular text-[#A89D8D]" dir="ltr">
-                              {sup.email} · {sup.inviteCode}
-                            </div>
-                          </div>
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1.5">
+                              <div className="font-bold text-[#F5EFE6] flex flex-wrap items-center gap-2">
+                                <span className="text-sm">{sup.name}</span>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    sup.status === 'active'
+                                      ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/35'
+                                      : 'bg-amber-950/70 text-amber-300 border border-amber-500/35'
+                                  }`}
+                                >
+                                  {sup.status === 'active'
+                                    ? isAr
+                                      ? 'نشط — يمكنه الدخول'
+                                      : 'Active'
+                                    : isAr
+                                    ? 'بانتظار التفعيل'
+                                    : 'Pending'}
+                                </span>
+                                {isAllPerms && (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#D4AF6A]/20 text-[#D4AF6A] border border-[#D4AF6A]/40">
+                                    {isAr ? 'صلاحيات كاملة' : 'Full Control'}
+                                  </span>
+                                )}
+                              </div>
 
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await navigator.clipboard.writeText(inviteUrl).catch(() => undefined);
-                                setCopiedInviteId(sup.id);
-                                setTimeout(() => setCopiedInviteId(null), 2000);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] font-bold"
-                            >
-                              {copiedInviteId === sup.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                              )}
-                              <span>
-                                {copiedInviteId === sup.id
-                                  ? isAr
-                                    ? 'تم نسخ الدعوة'
-                                    : 'Copied'
-                                  : isAr
-                                  ? 'نسخ رابط الدعوة'
-                                  : 'Copy Invite'}
-                              </span>
-                            </button>
+                              <div className="text-[11px] font-mono-tabular text-[#A89D8D] flex flex-wrap items-center gap-2" dir="ltr">
+                                <span>{sup.email}</span>
+                                {sup.phone && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="text-[#E6DCCB]">{sup.phone}</span>
+                                  </>
+                                )}
+                                <span>·</span>
+                                <span>{sup.inviteCode}</span>
+                              </div>
 
-                            {isOwner && (
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {grantedItems.length === 0 ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-red-950/40 border border-red-500/30 text-[10px] text-red-300">
+                                    {isAr ? 'بدون صلاحيات نشطة' : 'No active permissions'}
+                                  </span>
+                                ) : (
+                                  grantedItems.map((g) => (
+                                    <span
+                                      key={g.key}
+                                      className="px-2 py-0.5 rounded-md bg-[#12100E] border border-[#2D261E] text-[10px] text-[#E6DCCB]"
+                                    >
+                                      {isAr ? g.labelAr : g.labelEn}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleRemoveSupervisor(sup.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-950/60 border border-red-500/35 text-red-300 hover:bg-red-900/60 font-bold"
+                                onClick={async () => {
+                                  await navigator.clipboard.writeText(inviteUrl).catch(() => undefined);
+                                  setCopiedInviteId(sup.id);
+                                  setTimeout(() => setCopiedInviteId(null), 2000);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] font-bold"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>{isAr ? 'إزالة' : 'Remove'}</span>
+                                {copiedInviteId === sup.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                                )}
+                                <span>
+                                  {copiedInviteId === sup.id
+                                    ? isAr
+                                      ? 'تم النسخ'
+                                      : 'Copied'
+                                    : isAr
+                                    ? 'نسخ الرابط'
+                                    : 'Copy Link'}
+                                </span>
                               </button>
-                            )}
+
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    isEditing ? setEditingSupId(null) : handleStartEditSupervisor(sup)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#12100E] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A]/15 font-bold"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>{isEditing ? (isAr ? 'إغلاق' : 'Close') : isAr ? 'تعديل الصلاحيات' : 'Edit'}</span>
+                                </button>
+                              )}
+
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveSupervisor(sup.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-950/60 border border-red-500/35 text-red-300 hover:bg-red-900/60 font-bold"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{isAr ? 'إزالة' : 'Remove'}</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
+
+                          {isOwner && isEditing && (
+                            <form
+                              onSubmit={handleSaveSupervisorEdit}
+                              className="p-3.5 rounded-xl bg-[#12100E] border border-[#D4AF6A]/35 space-y-3"
+                            >
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <input
+                                  type="text"
+                                  required
+                                  value={editSupName}
+                                  onChange={(e) => setEditSupName(e.target.value)}
+                                  placeholder={isAr ? 'اسم المشرف' : 'Supervisor name'}
+                                  className="bg-[#191612] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6]"
+                                />
+                                <input
+                                  type="tel"
+                                  required
+                                  dir="ltr"
+                                  value={editSupPhone}
+                                  onChange={(e) => setEditSupPhone(e.target.value)}
+                                  placeholder="+971501234567"
+                                  className="bg-[#191612] border border-[#2D261E] rounded-lg px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6]"
+                                />
+                                <div className="relative">
+                                  <input
+                                    type={showEditSupPassword ? 'text' : 'password'}
+                                    dir="ltr"
+                                    value={editSupPassword}
+                                    onChange={(e) => setEditSupPassword(e.target.value)}
+                                    placeholder={isAr ? 'كلمة مرور جديدة (اختياري)' : 'New password (optional)'}
+                                    className="w-full bg-[#191612] border border-[#2D261E] rounded-lg pl-3 pr-9 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowEditSupPassword((p) => !p)}
+                                    className="absolute inset-y-0 right-2.5 flex items-center text-[#A89D8D] hover:text-[#D4AF6A]"
+                                  >
+                                    {showEditSupPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-[#A89D8D]">
+                                  {isAr ? 'صلاحيات المشرف:' : 'Permissions:'}
+                                </span>
+                                {(() => {
+                                  const allEditSelected = SUPERVISOR_PERMISSION_ITEMS.every(
+                                    (item) => editSupPerms[item.key]
+                                  );
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditSupPerms(
+                                          allEditSelected
+                                            ? {
+                                                manageMenu: false,
+                                                manageOrders: false,
+                                                cancelOrders: false,
+                                                manageTables: false,
+                                                managePrinters: false,
+                                                manageSettings: false,
+                                                manageWaiters: false,
+                                                viewStats: false,
+                                              }
+                                            : { ...FULL_SUPERVISOR_PERMISSIONS }
+                                        )
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-[#191612] border border-[#D4AF6A]/45 text-[11px] font-bold text-[#D4AF6A]"
+                                    >
+                                      {allEditSelected
+                                        ? isAr
+                                          ? 'إلغاء تحديد الكل'
+                                          : 'Clear All'
+                                        : isAr
+                                        ? 'تحديد كل الصلاحيات'
+                                        : 'Select All Permissions'}
+                                    </button>
+                                  );
+                                })()}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                                {SUPERVISOR_PERMISSION_ITEMS.map((perm) => (
+                                  <label
+                                    key={perm.key}
+                                    className={`flex items-center gap-2 p-2 rounded-lg border text-[11px] cursor-pointer ${
+                                      editSupPerms[perm.key]
+                                        ? 'bg-[#D4AF6A]/15 border-[#D4AF6A]/50 text-[#F5EFE6] font-bold'
+                                        : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(editSupPerms[perm.key])}
+                                      onChange={(e) =>
+                                        setEditSupPerms((prev) => ({
+                                          ...prev,
+                                          [perm.key]: e.target.checked,
+                                        }))
+                                      }
+                                      className="accent-[#D4AF6A] w-3.5 h-3.5 rounded"
+                                    />
+                                    <span>{isAr ? perm.labelAr : perm.labelEn}</span>
+                                  </label>
+                                ))}
+                              </div>
+
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingSupId(null)}
+                                  className="px-3 py-1.5 rounded-lg bg-[#191612] border border-[#2D261E] text-[#A89D8D] font-bold"
+                                >
+                                  {isAr ? 'إلغاء' : 'Cancel'}
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={editSupBusy}
+                                  className="px-4 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                                >
+                                  {editSupBusy ? '...' : isAr ? 'حفظ التعديلات' : 'Save Changes'}
+                                </button>
+                              </div>
+                            </form>
+                          )}
                         </div>
                       );
                     })}
@@ -7524,6 +8449,7 @@ export function RestaurantDashboard({
               </div>
 
               {/* Restaurant Waiters (ويتر المطعم) */}
+              {(isOwner || memberPerms.manageWaiters) && (
               <div className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-4">
                 <div>
                   <h3 className="text-sm font-extrabold text-[#F5EFE6]">
@@ -7594,6 +8520,7 @@ export function RestaurantDashboard({
                   </div>
                 )}
               </div>
+              )}
 
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -7632,6 +8559,108 @@ export function RestaurantDashboard({
                   ))}
                 </div>
               </div>
+
+              {supervisorVideoModalOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+                  <div className="w-full max-w-3xl bg-[#12100E] border border-[#D4AF6A]/40 rounded-2xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+                    <div className="p-4 sm:p-5 border-b border-[#2D261E] flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/35 text-[#D4AF6A] flex items-center justify-center shrink-0">
+                          <PlayCircle className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm sm:text-base font-extrabold text-[#F5EFE6]">
+                            {isAr
+                              ? 'فيديو تعليمي: إضافة المشرفين والصلاحيات وكيفية الدخول'
+                              : 'Tutorial Video: Adding Supervisors, Permissions & Login'}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-[#A89D8D]">
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-950/75 border border-emerald-500/40 text-emerald-300 font-bold">
+                              {isAr ? 'صوت عربي واضح' : 'Clear Arabic Audio'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] text-[#D4AF6A] font-bold">
+                              {isAr ? 'مترجم بالإنجليزية (EN Subtitles)' : 'English Subtitles'}
+                            </span>
+                            <span>0:37</span>
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSupervisorVideoModalOpen(false)}
+                        className="p-2 rounded-xl text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612]"
+                        aria-label={isAr ? 'إغلاق الفيديو' : 'Close video'}
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
+                      <div className="rounded-xl overflow-hidden border border-[#2D261E] bg-black">
+                        <video
+                          controls
+                          autoPlay
+                          playsInline
+                          preload="metadata"
+                          className="w-full aspect-video bg-black"
+                          src="/api/supervisor-tutorial-video"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+                        <div className="p-3 rounded-xl bg-[#161310] border border-[#2D261E] space-y-1">
+                          <div className="font-bold text-[#D4AF6A]">
+                            {isAr ? '1. بيانات المشرف' : '1. Supervisor Info'}
+                          </div>
+                          <div className="text-[#A89D8D]">
+                            {isAr
+                              ? 'الاسم، رقم الهاتف بكود الدولة، البريد الإلكتروني، وكلمة المرور.'
+                              : 'Name, Phone with Country Code, Email & Password.'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-[#161310] border border-[#2D261E] space-y-1">
+                          <div className="font-bold text-[#D4AF6A]">
+                            {isAr ? '2. التحكم بالصلاحيات' : '2. Full/Custom Permissions'}
+                          </div>
+                          <div className="text-[#A89D8D]">
+                            {isAr
+                              ? 'تحديد كل الصلاحيات أو تخصيص المنيو والطلبات والطاولات والطابعات.'
+                              : 'Full control or toggle individual permissions anytime.'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-[#161310] border border-[#2D261E] space-y-1">
+                          <div className="font-bold text-[#D4AF6A]">
+                            {isAr ? '3. دخول المشرفين' : '3. Supervisor Sign In'}
+                          </div>
+                          <div className="text-[#A89D8D]">
+                            {isAr
+                              ? 'من تبويب «دخول المشرفين» بالبريد وكلمة المرور والرقم المسجل.'
+                              : 'Open "Supervisor" login tab using Email, Password & Phone.'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <a
+                          href="/api/supervisor-tutorial-video?download=1"
+                          download="menu-plus-supervisor-tutorial.mp4"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
+                        >
+                          <FileDown className="w-4 h-4 text-[#D4AF6A]" />
+                          <span>{isAr ? 'تحميل الفيديو (MP4)' : 'Download Video (MP4)'}</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => setSupervisorVideoModalOpen(false)}
+                          className="px-5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                        >
+                          {isAr ? 'إغلاق والعودة للمشرفين' : 'Close & Back to Supervisors'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -7710,6 +8739,20 @@ export function RestaurantDashboard({
                     descAr: 'اختر لون خلفية منيو مطعمك وأضف خريطة الموقع وبيانات التواصل وروابط السوشيال ميديا.',
                     descEn: 'Customize menu background hex, restaurant map & connect 6 social platforms.',
                     onClick: () => openSettingsCard('appearance'),
+                    comingSoon: false,
+                  },
+                  {
+                    icon: Globe,
+                    titleAr: 'ربط الدومين الخاص بك بالمنيو',
+                    titleEn: 'Connect Custom Domain to Menu',
+                    priceAr: 'قريباً · قيد التطوير',
+                    priceEn: 'Coming Soon · Under Development',
+                    descAr:
+                      'اربط نطاقك الخاص (مثل menu.yourrestaurant.com) لعرض منيو مطعمك مباشرة بدلاً من الرابط الافتراضي. هذه الميزة قيد التطوير حالياً وتحتاج وقتاً لتتوفر قريباً.',
+                    descEn:
+                      'Point your own custom domain (e.g. menu.yourrestaurant.com) directly to your restaurant menu. Currently under development and launching soon.',
+                    onClick: () => setCustomDomainNoticeOpen((p) => !p),
+                    comingSoon: true,
                   },
                 ].map((card) => {
                   const Icon = card.icon;
@@ -7718,15 +8761,30 @@ export function RestaurantDashboard({
                       key={card.titleEn}
                       type="button"
                       onClick={card.onClick}
-                      className="text-start p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A]/60 transition-colors space-y-3 flex flex-col justify-between"
+                      className={`text-start p-5 rounded-2xl border transition-colors space-y-3 flex flex-col justify-between ${
+                        card.comingSoon
+                          ? 'bg-[#12100E]/80 border-amber-500/35 hover:border-amber-400/60'
+                          : 'bg-[#12100E] border-[#2D261E] hover:border-[#D4AF6A]/60'
+                      }`}
                     >
                       <div className="space-y-3">
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <div className="text-sm font-bold text-[#F5EFE6]">
-                              {isAr ? card.titleAr : card.titleEn}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-[#F5EFE6]">
+                                {isAr ? card.titleAr : card.titleEn}
+                              </span>
+                              {card.comingSoon && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-500/45 text-amber-300 text-[10px] font-extrabold">
+                                  {isAr ? 'قريباً · قيد التطوير' : 'Soon · In Dev'}
+                                </span>
+                              )}
                             </div>
-                            <div className="text-xs font-bold text-[#D4AF6A] mt-0.5">
+                            <div
+                              className={`text-xs font-bold mt-0.5 ${
+                                card.comingSoon ? 'text-amber-300' : 'text-[#D4AF6A]'
+                              }`}
+                            >
                               {isAr ? card.priceAr : card.priceEn}
                             </div>
                           </div>
@@ -7738,14 +8796,50 @@ export function RestaurantDashboard({
                           {isAr ? card.descAr : card.descEn}
                         </p>
                       </div>
-                      <span className="inline-flex items-center gap-1 text-xs font-bold text-[#D4AF6A]">
-                        <span>{isAr ? 'فتح' : 'Open'}</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-bold ${
+                          card.comingSoon ? 'text-amber-300' : 'text-[#D4AF6A]'
+                        }`}
+                      >
+                        <span>
+                          {card.comingSoon
+                            ? isAr
+                              ? 'قيد التطوير — قريباً'
+                              : 'Under Development — Soon'
+                            : isAr
+                            ? 'فتح'
+                            : 'Open'}
+                        </span>
+                        {!card.comingSoon && <ArrowUpRight className="w-3.5 h-3.5" />}
                       </span>
                     </button>
                   );
                 })}
               </div>
+
+              {customDomainNoticeOpen && (
+                <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
+                  <div>
+                    <div className="font-extrabold text-amber-100">
+                      {isAr
+                        ? 'ربط الدومين الخاص بك بالمنيو — قريباً (قيد التطوير)'
+                        : 'Custom Menu Domain — Coming Soon (Under Development)'}
+                    </div>
+                    <p className="mt-1 text-amber-200/90">
+                      {isAr
+                        ? 'نعمل حالياً على تجهيز الربط التلقائي للدومينات وشهادات SSL لكل مطعم. ستتوفر هذه الميزة قريباً في هذا القسم.'
+                        : 'Automatic custom domain & SSL provisioning per restaurant is currently under development and will be available here soon.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCustomDomainNoticeOpen(false)}
+                    className="px-3 py-1.5 rounded-lg bg-[#12100E] border border-amber-500/40 text-amber-200 font-bold"
+                  >
+                    {isAr ? 'حسناً' : 'OK'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -8241,27 +9335,41 @@ export function RestaurantDashboard({
 
       {/* Add / Edit Item Modal */}
       {itemModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto no-print">
-          <div className="w-full max-w-2xl bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 sm:p-8 my-8 relative shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setItemModalOpen(false)}
-              className="absolute top-4 left-4 p-2 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6]"
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 no-print">
+          <div className="w-full max-w-2xl bg-[#12100E] border border-[#2D261E] rounded-2xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
+            {/* Fixed Modal Header */}
+            <div className="px-5 py-4 border-b border-[#2D261E] flex items-center justify-between gap-3 shrink-0 bg-[#0F0D0B]">
+              <h3 className="text-lg sm:text-xl font-extrabold text-[#F5EFE6]">
+                {editingItem
+                  ? isAr
+                    ? 'تعديل بيانات الصنف'
+                    : 'Edit Menu Item'
+                  : isAr
+                  ? 'إضافة صنف جديد للمنيو'
+                  : 'Add New Dish'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setItemModalOpen(false)}
+                className="p-2 rounded-xl text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612]"
+                aria-label={isAr ? 'إغلاق' : 'Close'}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Form Body */}
+            <form
+              id="dish-modal-form"
+              onSubmit={handleSaveItem}
+              className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4"
             >
-              <X className="w-5 h-5" />
-            </button>
+              {statusError && (
+                <div className="p-3 rounded-xl bg-red-950/60 border border-red-500/40 text-xs text-red-200">
+                  {statusError}
+                </div>
+              )}
 
-            <h3 className="text-xl font-extrabold text-[#F5EFE6] mb-5">
-              {editingItem
-                ? isAr
-                  ? 'تعديل بيانات الصنف'
-                  : 'Edit Menu Item'
-                : isAr
-                ? 'إضافة صنف جديد للمنيو'
-                : 'Add New Dish'}
-            </h3>
-
-            <form onSubmit={handleSaveItem} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
@@ -8289,6 +9397,33 @@ export function RestaurantDashboard({
                   />
                 </div>
               </div>
+
+              {categories.length === 0 ? (
+                <div className="p-3.5 rounded-xl bg-amber-950/35 border border-amber-500/40 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-200">
+                    {isAr
+                      ? 'لا يوجد أي قسم بعد — أضف اسماً للقسم واضغط حفظ القسم قبل حفظ الصنف:'
+                      : 'No categories yet — create and save a category below first:'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={inlineModalCatName}
+                      onChange={(e) => setInlineModalCatName(e.target.value)}
+                      placeholder={isAr ? 'مثلاً: المشويات أو المقبلات' : 'e.g. Grills or Starters'}
+                      className="flex-1 min-w-[160px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6]"
+                    />
+                    <button
+                      type="button"
+                      disabled={inlineModalCatBusy || !inlineModalCatName.trim()}
+                      onClick={() => void handleQuickCreateCategoryInModal()}
+                      className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold disabled:opacity-50"
+                    >
+                      {inlineModalCatBusy ? '...' : isAr ? 'حفظ القسم' : 'Save Category'}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
@@ -8564,24 +9699,54 @@ export function RestaurantDashboard({
                   <span>{isAr ? 'نباتي' : 'Vegetarian'}</span>
                 </label>
               </div>
+            </form>
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-[#2D261E]">
+            {/* Sticky Modal Footer — Save Dish, Delete Dish & Cancel are ALWAYS visible on mobile & desktop */}
+            <div className="px-5 py-3.5 border-t border-[#2D261E] bg-[#0F0D0B] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+              <div>
+                {editingItem && (
+                  <button
+                    type="button"
+                    disabled={itemBusy || isExpired}
+                    onClick={async () => {
+                      await handleDeleteItem(editingItem.id);
+                      setItemModalOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-bold hover:bg-red-900/70 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'حذف الصنف' : 'Delete Dish'}</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5 ms-auto">
                 <button
                   type="button"
                   onClick={() => setItemModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[#2D261E] text-xs font-semibold text-[#A89D8D] hover:text-[#F5EFE6]"
+                  className="px-4 py-2.5 rounded-xl border border-[#2D261E] text-xs font-semibold text-[#A89D8D] hover:text-[#F5EFE6]"
                 >
                   {isAr ? 'إلغاء' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
+                  form="dish-modal-form"
                   disabled={itemBusy || categories.length === 0}
-                  className="px-6 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#DFBE7D] disabled:opacity-60"
+                  className="px-6 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#DFBE7D] disabled:opacity-60 shadow-lg"
                 >
-                  {itemBusy ? (isAr ? 'جاري الحفظ...' : 'Saving...') : isAr ? 'حفظ الصنف' : 'Save Dish'}
+                  {itemBusy
+                    ? isAr
+                      ? 'جاري الحفظ...'
+                      : 'Saving...'
+                    : editingItem
+                    ? isAr
+                      ? 'حفظ تعديلات الصنف'
+                      : 'Save Changes'
+                    : isAr
+                    ? 'حفظ الصنف'
+                    : 'Save Dish'}
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         </div>
       )}

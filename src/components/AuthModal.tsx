@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { Lock, Mail, Phone, Store, User, X } from 'lucide-react';
-import { authFirebase, authGoogle, authLogin, authRegister } from '../lib/api';
-import type { Language, PublicPlatformConfig, PublicUser } from '../types';
+import { Briefcase, ChevronDown, Eye, EyeOff, Lock, Mail, Phone, ShieldCheck, Store, User, X } from 'lucide-react';
+import {
+  authFirebase,
+  authGoogle,
+  authLogin,
+  authRegister,
+  authSupervisorLogin,
+  completeAuthOnboarding,
+} from '../lib/api';
+import {
+  BUSINESS_ACTIVITIES,
+  COUNTRY_DIAL_CODES,
+  type BusinessActivityType,
+  type Language,
+  type PublicPlatformConfig,
+  type PublicUser,
+} from '../types';
 
 interface AuthModalProps {
   open: boolean;
@@ -40,6 +54,12 @@ async function getFirebaseClientAuth(cfg: NonNullable<PublicPlatformConfig['fire
   return getAuth(app);
 }
 
+function buildFullPhone(dialCode: string, localNumber: string): string {
+  const digits = localNumber.trim().replace(/^0+/, '');
+  if (!digits) return '';
+  return `${dialCode} ${digits}`;
+}
+
 export function AuthModal({
   open,
   initialMode = 'register',
@@ -52,16 +72,38 @@ export function AuthModal({
   onClose,
   onSuccess,
 }: AuthModalProps) {
-  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
+  const [mode, setMode] = useState<'login' | 'register' | 'supervisor'>(initialMode);
   const [name, setName] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
-  const [phone, setPhone] = useState('');
+  const [businessType, setBusinessType] = useState<BusinessActivityType>('restaurant');
+  const [countryDial, setCountryDial] = useState<string>('+966');
+  const [phoneLocal, setPhoneLocal] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [googleNotice, setGoogleNotice] = useState(false);
+  const [onboardingSession, setOnboardingSession] = useState<{
+    token: string;
+    user: PublicUser;
+  } | null>(null);
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const registerDraftRef = useRef({
+    businessType: 'restaurant' as BusinessActivityType,
+    restaurantName: '',
+    countryDial: '+966',
+    phoneLocal: '',
+  });
+
+  useEffect(() => {
+    registerDraftRef.current = {
+      businessType,
+      restaurantName,
+      countryDial,
+      phoneLocal,
+    };
+  }, [businessType, restaurantName, countryDial, phoneLocal]);
 
   const hasFirebase = Boolean(firebaseConfigured && firebaseConfig?.apiKey && firebaseConfig?.projectId);
 
@@ -69,13 +111,15 @@ export function AuthModal({
     setMode(initialMode);
     setError('');
     setGoogleNotice(false);
+    setShowPassword(false);
+    setOnboardingSession(null);
     if (open && prefillEmail) {
       setEmail(prefillEmail);
     }
   }, [initialMode, open, prefillEmail]);
 
   useEffect(() => {
-    if (!open || hasFirebase || !googleClientId || !googleBtnRef.current) return;
+    if (!open || onboardingSession || hasFirebase || !googleClientId || !googleBtnRef.current) return;
 
     const initGoogle = () => {
       if (!window.google || !googleBtnRef.current) return;
@@ -86,8 +130,19 @@ export function AuthModal({
           setLoading(true);
           setError('');
           try {
-            const data = await authGoogle(response.credential);
-            onSuccess(data.token, data.user);
+            const draft = registerDraftRef.current;
+            const fullPhone = buildFullPhone(draft.countryDial, draft.phoneLocal);
+            const data = await authGoogle(response.credential, {
+              businessType: draft.businessType,
+              restaurantName: draft.restaurantName.trim() || undefined,
+              phone: fullPhone || undefined,
+            });
+            if (data.needsOnboarding) {
+              setRestaurantName((prev) => prev || `مطعم ${data.user.name}`);
+              setOnboardingSession({ token: data.token, user: data.user });
+            } else {
+              onSuccess(data.token, data.user);
+            }
           } catch (err) {
             setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google.');
           } finally {
@@ -115,11 +170,14 @@ export function AuthModal({
     script.defer = true;
     script.onload = initGoogle;
     document.head.appendChild(script);
-  }, [open, hasFirebase, googleClientId, onSuccess]);
+  }, [open, onboardingSession, hasFirebase, googleClientId, onSuccess]);
 
   if (!open) return null;
 
   const isAr = lang === 'ar';
+  const activeActivityLabel =
+    BUSINESS_ACTIVITIES.find((b) => b.id === businessType)?.[isAr ? 'labelAr' : 'labelEn'] ||
+    (isAr ? 'مطعم' : 'Restaurant');
 
   const handleFirebaseGoogle = async () => {
     if (!hasFirebase || !firebaseConfig) {
@@ -134,11 +192,20 @@ export function AuthModal({
       const provider = new GoogleAuthProvider();
       const cred = await signInWithPopup(auth, provider);
       const idToken = await cred.user.getIdToken();
+      const fullPhone = buildFullPhone(countryDial, phoneLocal);
       const res = await authFirebase({
         idToken,
         name: cred.user.displayName || undefined,
+        restaurantName: restaurantName.trim() || undefined,
+        businessType: mode === 'register' ? businessType : undefined,
+        phone: fullPhone || undefined,
       });
-      onSuccess(res.token, res.user);
+      if (res.needsOnboarding) {
+        setRestaurantName((prev) => prev || `مطعم ${res.user.name}`);
+        setOnboardingSession({ token: res.token, user: res.user });
+      } else {
+        onSuccess(res.token, res.user);
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -152,12 +219,63 @@ export function AuthModal({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleCompleteOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!onboardingSession) return;
+    const fullPhone = buildFullPhone(countryDial, phoneLocal);
+    if (!fullPhone || fullPhone.replace(/\D+/g, '').length < 6) {
+      setError(
+        isAr
+          ? 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.'
+          : 'Please select a country code and enter a valid phone number.'
+      );
+      return;
+    }
     setError('');
     setLoading(true);
     try {
-      if (hasFirebase && firebaseConfig) {
+      const res = await completeAuthOnboarding(onboardingSession.token, {
+        businessType,
+        restaurantName: restaurantName.trim() || undefined,
+        phone: fullPhone,
+      });
+      onSuccess(onboardingSession.token, res.user);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر حفظ بيانات النشاط التجاري.'
+          : 'Could not save business profile.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const fullPhone = buildFullPhone(countryDial, phoneLocal);
+    if ((mode === 'register' || mode === 'supervisor') && (!fullPhone || fullPhone.replace(/\D+/g, '').length < 6)) {
+      setError(
+        isAr
+          ? 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.'
+          : 'Please select a country code and enter a valid phone number.'
+      );
+      return;
+    }
+
+    setLoading(true);
+    try {
+      if (mode === 'supervisor') {
+        const res = await authSupervisorLogin({
+          email,
+          password,
+          phone: fullPhone,
+        });
+        onSuccess(res.token, res.user);
+      } else if (hasFirebase && firebaseConfig) {
         const {
           createUserWithEmailAndPassword,
           signInWithEmailAndPassword,
@@ -174,7 +292,8 @@ export function AuthModal({
             idToken,
             name: name.trim(),
             restaurantName: restaurantName.trim(),
-            phone: phone.trim(),
+            businessType,
+            phone: fullPhone,
           });
           onSuccess(res.token, res.user);
         } else {
@@ -189,7 +308,8 @@ export function AuthModal({
           email,
           password,
           restaurantName,
-          phone: phone.trim(),
+          businessType,
+          phone: fullPhone,
         });
         onSuccess(res.token, res.user);
       } else {
@@ -203,9 +323,141 @@ export function AuthModal({
     }
   };
 
+  const renderActivitySelector = () => (
+    <div>
+      <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5 flex items-center gap-1.5">
+        <Briefcase className="w-3.5 h-3.5 text-[#D4AF6A]" />
+        <span>{isAr ? 'نوع النشاط التجاري' : 'Business Activity'}</span>
+      </label>
+      <div className="relative">
+        <select
+          aria-label={isAr ? 'نوع النشاط التجاري' : 'Business Activity'}
+          value={businessType}
+          onChange={(e) => setBusinessType(e.target.value as BusinessActivityType)}
+          className={`w-full appearance-none bg-[#090807] border border-[#2D261E] rounded-lg py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] cursor-pointer ${
+            isAr ? 'pr-3.5 pl-10' : 'pl-3.5 pr-10'
+          }`}
+        >
+          {BUSINESS_ACTIVITIES.map((act) => (
+            <option key={act.id} value={act.id}>
+              {isAr ? act.labelAr : act.labelEn}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          className={`w-4 h-4 text-[#D4AF6A] pointer-events-none absolute top-3 ${
+            isAr ? 'left-3' : 'right-3'
+          }`}
+        />
+      </div>
+    </div>
+  );
+
+  const renderPhoneWithCountryCode = () => (
+    <div>
+      <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+        {isAr
+          ? 'رقم الهاتف / الجوال (اختر كود الدولة مع العلم)'
+          : 'Phone Number (Select Country Flag & Code)'}
+      </label>
+      <div className="flex items-stretch gap-2" dir="ltr">
+        <select
+          aria-label={isAr ? 'كود الدولة' : 'Country Dial Code'}
+          value={countryDial}
+          onChange={(e) => setCountryDial(e.target.value)}
+          className="w-[155px] shrink-0 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-2.5 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+        >
+          {COUNTRY_DIAL_CODES.map((c) => (
+            <option key={c.code} value={c.dial}>
+              {c.flag} {c.dial} · {isAr ? c.nameAr : c.nameEn}
+            </option>
+          ))}
+        </select>
+        <div className="relative flex-1 min-w-0">
+          <Phone className="w-4 h-4 text-[#A89D8D] absolute top-3 left-3" />
+          <input
+            type="tel"
+            required
+            dir="ltr"
+            inputMode="tel"
+            value={phoneLocal}
+            onChange={(e) => setPhoneLocal(e.target.value.replace(/[^\d\s-]/g, ''))}
+            placeholder="5X XXX XXXX"
+            className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pl-9 pr-3 py-2.5 text-sm font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+          />
+        </div>
+      </div>
+    </div>
+  );
+
+  if (onboardingSession) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+        <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 sm:p-8 relative max-h-[92vh] overflow-y-auto">
+          <div className="mb-5">
+            <div className="text-xs font-bold text-[#D4AF6A] mb-1">
+              {isAr ? 'مرحباً بك عبر Google' : 'Welcome via Google'} · {onboardingSession.user.email}
+            </div>
+            <h2 className="text-xl font-bold text-[#F5EFE6]">
+              {isAr ? 'أكمل بيانات نشاطك التجاري' : 'Complete Your Business Details'}
+            </h2>
+            <p className="mt-1 text-xs text-[#A89D8D]">
+              {isAr
+                ? 'اختر نوع النشاط (مطعم، كافيه، إلخ) وأضف رقم هاتفك مع كود الدولة للدخول إلى لوحتك.'
+                : 'Select your business activity and enter your phone number with country code.'}
+            </p>
+          </div>
+
+          <form onSubmit={handleCompleteOnboarding} className="space-y-4">
+            {renderActivitySelector()}
+
+            <div>
+              <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                {isAr ? `اسم الـ${activeActivityLabel}` : `${activeActivityLabel} Name`}
+              </label>
+              <div className="relative">
+                <Store className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                <input
+                  type="text"
+                  required
+                  value={restaurantName}
+                  onChange={(e) => setRestaurantName(e.target.value)}
+                  placeholder={isAr ? 'مطعم أو كافيه قصر الضيافة' : 'Royal Lounge & Café'}
+                  className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                />
+              </div>
+            </div>
+
+            {renderPhoneWithCountryCode()}
+
+            {error && (
+              <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 px-4 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60 transition-colors"
+            >
+              {loading
+                ? isAr
+                  ? 'جاري الحفظ...'
+                  : 'Saving...'
+                : isAr
+                ? 'حفظ ودخول للوحة التحكم'
+                : 'Save & Open Dashboard'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 sm:p-8 relative">
+      <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 sm:p-8 relative max-h-[92vh] overflow-y-auto">
         <button
           type="button"
           onClick={onClose}
@@ -215,20 +467,28 @@ export function AuthModal({
           <X className="w-5 h-5" />
         </button>
 
-        <div className="mb-6">
+        <div className="mb-5">
           <h2 className="text-2xl font-bold text-[#F5EFE6]">
             {mode === 'register'
               ? isAr
                 ? 'إنشاء حساب مطعم جديد'
                 : 'Create Restaurant Account'
+              : mode === 'supervisor'
+              ? isAr
+                ? 'دخول مشرفي المنيو'
+                : 'Menu Supervisor Sign In'
               : isAr
               ? 'تسجيل الدخول إلى Menu Plus'
               : 'Sign In to Menu Plus'}
           </h2>
           <p className="mt-1.5 text-sm text-[#A89D8D]">
-            {isAr
+            {mode === 'supervisor'
+              ? isAr
+                ? 'أدخل البريد الإلكتروني وكلمة المرور ورقم الهاتف المسجل من قبل مالك المطعم.'
+                : 'Enter the email, password, and phone number registered by the restaurant owner.'
+              : isAr
               ? 'أنشئ المنيو الرقمي والباركود لمطعمك مع تجربة مجانية 7 أيام.'
-              : 'Launch your digital QR menu with a 7-day full-access free trial.'}
+              : 'Launch your digital QR menu with a 7-day free trial.'}
           </p>
           {inviteCode && (
             <div className="mt-3 p-3 rounded-xl bg-[#D4AF6A]/10 border border-[#D4AF6A]/40 text-xs text-[#E6DCCB] leading-relaxed">
@@ -239,7 +499,7 @@ export function AuthModal({
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#090807] border border-[#29231B] rounded-lg mb-6">
+        <div className="grid grid-cols-3 gap-1 p-1 bg-[#090807] border border-[#29231B] rounded-lg mb-5">
           <button
             type="button"
             onClick={() => {
@@ -264,47 +524,64 @@ export function AuthModal({
           >
             {isAr ? 'تسجيل الدخول' : 'Sign In'}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('supervisor');
+              setError('');
+            }}
+            className={`py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+              mode === 'supervisor' ? 'bg-[#D4AF6A] text-[#090807]' : 'text-[#A89D8D] hover:text-[#F5EFE6]'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{isAr ? 'دخول المشرفين' : 'Supervisor'}</span>
+          </button>
         </div>
 
-        {!hasFirebase && googleClientId ? (
-          <div className="mb-5 flex justify-center">
-            <div ref={googleBtnRef} />
-          </div>
-        ) : (
-          <div className="mb-5">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleFirebaseGoogle}
-              className="w-full py-2.5 px-4 rounded-lg border border-[#2D261E] bg-[#191612] hover:border-[#D4AF6A] text-sm font-medium text-[#F5EFE6] flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#EA4335"
-                  d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
-                />
-              </svg>
-              <span>{isAr ? 'المتابعة عبر Google' : 'Continue with Google'}</span>
-            </button>
-            {googleNotice && (
-              <div className="mt-2 p-3 rounded-lg bg-[#191612] border border-[#D4AF6A]/30 text-xs text-[#E6DCCB]">
-                <p>
-                  {isAr
-                    ? 'تسجيل الدخول السريع عبر Google قيد التفعيل؛ يمكنك إنشاء حسابك أو الدخول بالبريد الإلكتروني مباشرة أدناه.'
-                    : 'Google Sign-In is being finalized. You can sign up or sign in directly with email below.'}
-                </p>
+        {mode !== 'supervisor' && (
+          <>
+            {!hasFirebase && googleClientId ? (
+              <div className="mb-4 flex justify-center">
+                <div ref={googleBtnRef} />
+              </div>
+            ) : (
+              <div className="mb-4">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleFirebaseGoogle}
+                  className="w-full py-2.5 px-4 rounded-lg border border-[#2D261E] bg-[#191612] hover:border-[#D4AF6A] text-sm font-medium text-[#F5EFE6] flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
+                    />
+                  </svg>
+                  <span>{isAr ? 'المتابعة عبر Google' : 'Continue with Google'}</span>
+                </button>
+                {googleNotice && (
+                  <div className="mt-2 p-3 rounded-lg bg-[#191612] border border-[#D4AF6A]/30 text-xs text-[#E6DCCB]">
+                    <p>
+                      {isAr
+                        ? 'تسجيل الدخول السريع عبر Google قيد التفعيل؛ يمكنك إنشاء حسابك أو الدخول بالبريد الإلكتروني مباشرة أدناه.'
+                        : 'Google Sign-In is being finalized. You can sign up or sign in directly with email below.'}
+                    </p>
+                  </div>
+                )}
               </div>
             )}
-          </div>
-        )}
 
-        <div className="relative flex items-center justify-center my-4">
-          <div className="border-t border-[#29231B] w-full" />
-          <span className="px-3 bg-[#12100E] text-xs text-[#A89D8D] whitespace-nowrap">
-            {isAr ? 'أو بالبريد الإلكتروني' : 'or with email'}
-          </span>
-          <div className="border-t border-[#29231B] w-full" />
-        </div>
+            <div className="relative flex items-center justify-center my-4">
+              <div className="border-t border-[#29231B] w-full" />
+              <span className="px-3 bg-[#12100E] text-xs text-[#A89D8D] whitespace-nowrap">
+                {isAr ? 'أو بالبريد الإلكتروني' : 'or with email'}
+              </span>
+              <div className="border-t border-[#29231B] w-full" />
+            </div>
+          </>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {mode === 'register' && (
@@ -325,10 +602,13 @@ export function AuthModal({
                   />
                 </div>
               </div>
+
+              {!inviteCode && renderActivitySelector()}
+
               {!inviteCode && (
                 <div>
                   <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
-                    {isAr ? 'اسم المطعم أو المقهى' : 'Restaurant / Café Name'}
+                    {isAr ? `اسم الـ${activeActivityLabel}` : `${activeActivityLabel} Name`}
                   </label>
                   <div className="relative">
                     <Store className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
@@ -343,23 +623,8 @@ export function AuthModal({
                   </div>
                 </div>
               )}
-              <div>
-                <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
-                  {isAr ? 'رقم الهاتف / الجوال (للتواصل وتنبيهات الحساب)' : 'Phone Number (Account & Contact)'}
-                </label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
-                  <input
-                    type="tel"
-                    required
-                    dir="ltr"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+966 5X XXX XXXX"
-                    className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                  />
-                </div>
-              </div>
+
+              {renderPhoneWithCountryCode()}
             </>
           )}
 
@@ -388,17 +653,35 @@ export function AuthModal({
             <div className="relative">
               <Lock className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 minLength={6}
                 dir="ltr"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••"
-                className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-10 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={
+                  showPassword
+                    ? isAr
+                      ? 'إخفاء كلمة المرور'
+                      : 'Hide password'
+                    : isAr
+                    ? 'إظهار كلمة المرور'
+                    : 'Show password'
+                }
+                className="absolute top-2 left-2 p-1.5 rounded-md text-[#A89D8D] hover:text-[#D4AF6A] transition-colors"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
+
+          {mode === 'supervisor' && renderPhoneWithCountryCode()}
 
           {error && (
             <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
@@ -419,6 +702,10 @@ export function AuthModal({
               ? isAr
                 ? 'إنشاء الحساب والدخول للوحة المطعم'
                 : 'Create Account & Open Dashboard'
+              : mode === 'supervisor'
+              ? isAr
+                ? 'دخول كمشرف للمنيو'
+                : 'Sign In as Supervisor'
               : isAr
               ? 'تسجيل الدخول'
               : 'Sign In'}

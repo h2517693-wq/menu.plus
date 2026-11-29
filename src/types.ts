@@ -44,7 +44,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
       'حتى 30 صنفاً في المنيو الرقمي و5 تصنيفات منظمة (إمكانيات محدودة)',
-      'فتح قفل الطابعات: ربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة',
+      'ربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة التلقائي',
       'باركود QR فوري قابل للطباعة وإدارة الأسعار والخصومات',
       'طلبات التوصيل والاستلام المباشر عبر لوحة التحكم (فرع واحد، بدون طاولات)',
       'المساعد الذكي لإرشاد مطعمك وتخصيص الألوان والخريطة',
@@ -52,7 +52,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
       'Up to 30 digital menu dishes & 5 categories (limited starter features)',
-      'Unlocks POS Printing: 1 cashier printer (80mm/58mm) + Print Bridge',
+      '1 cashier thermal printer (80mm/58mm) + Print Bridge auto-printing',
       'Instant printable QR code, dynamic pricing & discounts',
       'Delivery & pickup orders directly in your dashboard (1 branch, no tables)',
       'Built-in Smart Assistant, custom colors & delivery map pin',
@@ -117,11 +117,70 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   },
 ];
 
+export type BusinessActivityType =
+  | 'restaurant'
+  | 'cafe'
+  | 'cloud_kitchen'
+  | 'bakery_sweets'
+  | 'fast_food'
+  | 'grill_steakhouse'
+  | 'seafood'
+  | 'hotel_lounge';
+
+export const BUSINESS_ACTIVITIES: ReadonlyArray<{
+  id: BusinessActivityType;
+  labelAr: string;
+  labelEn: string;
+}> = [
+  { id: 'restaurant', labelAr: 'مطعم', labelEn: 'Restaurant' },
+  { id: 'cafe', labelAr: 'كافيه / مقهى', labelEn: 'Café & Coffee Shop' },
+  { id: 'fast_food', labelAr: 'وجبات سريعة وبرغر', labelEn: 'Fast Food & Burgers' },
+  { id: 'grill_steakhouse', labelAr: 'مشويات وستيك هاوس', labelEn: 'Grill & Steakhouse' },
+  { id: 'bakery_sweets', labelAr: 'مخبز وحلويات', labelEn: 'Bakery & Patisserie' },
+  { id: 'cloud_kitchen', labelAr: 'مطبخ سحابي', labelEn: 'Cloud Kitchen' },
+  { id: 'seafood', labelAr: 'مأكولات بحرية', labelEn: 'Seafood Restaurant' },
+  { id: 'hotel_lounge', labelAr: 'فندق / لاونج ضيافة', labelEn: 'Hotel & Lounge' },
+];
+
+export const COUNTRY_DIAL_CODES: ReadonlyArray<{
+  code: string;
+  dial: string;
+  flag: string;
+  nameAr: string;
+  nameEn: string;
+}> = [
+  { code: 'SA', dial: '+966', flag: '🇸🇦', nameAr: 'السعودية', nameEn: 'Saudi Arabia' },
+  { code: 'AE', dial: '+971', flag: '🇦🇪', nameAr: 'الإمارات', nameEn: 'UAE' },
+  { code: 'QA', dial: '+974', flag: '🇶🇦', nameAr: 'قطر', nameEn: 'Qatar' },
+  { code: 'KW', dial: '+965', flag: '🇰🇼', nameAr: 'الكويت', nameEn: 'Kuwait' },
+  { code: 'BH', dial: '+973', flag: '🇧🇭', nameAr: 'البحرين', nameEn: 'Bahrain' },
+  { code: 'OM', dial: '+968', flag: '🇴🇲', nameAr: 'عُمان', nameEn: 'Oman' },
+  { code: 'JO', dial: '+962', flag: '🇯🇴', nameAr: 'الأردن', nameEn: 'Jordan' },
+  { code: 'LB', dial: '+961', flag: '🇱🇧', nameAr: 'لبنان', nameEn: 'Lebanon' },
+  { code: 'SY', dial: '+963', flag: '🇸🇾', nameAr: 'سوريا', nameEn: 'Syria' },
+  { code: 'IQ', dial: '+964', flag: '🇮🇶', nameAr: 'العراق', nameEn: 'Iraq' },
+  { code: 'PS', dial: '+970', flag: '🇵🇸', nameAr: 'فلسطين', nameEn: 'Palestine' },
+  { code: 'EG', dial: '+20', flag: '🇪🇬', nameAr: 'مصر', nameEn: 'Egypt' },
+  { code: 'MA', dial: '+212', flag: '🇲🇦', nameAr: 'المغرب', nameEn: 'Morocco' },
+  { code: 'TN', dial: '+216', flag: '🇹🇳', nameAr: 'تونس', nameEn: 'Tunisia' },
+  { code: 'DZ', dial: '+213', flag: '🇩🇿', nameAr: 'الجزائر', nameEn: 'Algeria' },
+  { code: 'TR', dial: '+90', flag: '🇹🇷', nameAr: 'تركيا', nameEn: 'Turkey' },
+  { code: 'GB', dial: '+44', flag: '🇬🇧', nameAr: 'بريطانيا', nameEn: 'United Kingdom' },
+  { code: 'US', dial: '+1', flag: '🇺🇸', nameAr: 'أمريكا / كندا', nameEn: 'USA / Canada' },
+  { code: 'DE', dial: '+49', flag: '🇩🇪', nameAr: 'ألمانيا', nameEn: 'Germany' },
+  { code: 'FR', dial: '+33', flag: '🇫🇷', nameAr: 'فرنسا', nameEn: 'France' },
+  { code: 'ES', dial: '+34', flag: '🇪🇸', nameAr: 'إسبانيا', nameEn: 'Spain' },
+  { code: 'IT', dial: '+39', flag: '🇮🇹', nameAr: 'إيطاليا', nameEn: 'Italy' },
+  { code: 'MY', dial: '+60', flag: '🇲🇾', nameAr: 'ماليزيا', nameEn: 'Malaysia' },
+  { code: 'ID', dial: '+62', flag: '🇮🇩', nameAr: 'إندونيسيا', nameEn: 'Indonesia' },
+];
+
 export interface PublicUser {
   id: string;
   email: string;
   name: string;
   phone?: string;
+  businessType?: BusinessActivityType;
   provider: 'email' | 'google';
   role: 'restaurant_owner' | 'platform_admin';
   createdAt: string;
@@ -190,6 +249,7 @@ export interface Restaurant {
   slug: string;
   name: string;
   nameEn: string;
+  businessType?: BusinessActivityType;
   tagline: string;
   phone: string;
   email?: string;
@@ -395,6 +455,56 @@ export interface TableReservation {
   createdAt: string;
 }
 
+export const MAX_SUPERVISORS_PER_RESTAURANT = 3;
+
+export interface SupervisorPermissions {
+  manageMenu: boolean;
+  manageOrders: boolean;
+  cancelOrders: boolean;
+  manageTables: boolean;
+  managePrinters: boolean;
+  manageSettings: boolean;
+  manageWaiters: boolean;
+  viewStats: boolean;
+}
+
+export const FULL_SUPERVISOR_PERMISSIONS: SupervisorPermissions = {
+  manageMenu: true,
+  manageOrders: true,
+  cancelOrders: true,
+  manageTables: true,
+  managePrinters: true,
+  manageSettings: true,
+  manageWaiters: true,
+  viewStats: true,
+};
+
+export const DEFAULT_SUPERVISOR_PERMISSIONS: SupervisorPermissions = {
+  manageMenu: true,
+  manageOrders: true,
+  cancelOrders: false,
+  manageTables: true,
+  managePrinters: true,
+  manageSettings: false,
+  manageWaiters: false,
+  viewStats: true,
+};
+
+export const SUPERVISOR_PERMISSION_ITEMS: Array<{
+  key: keyof SupervisorPermissions;
+  labelAr: string;
+  labelEn: string;
+}> = [
+  { key: 'manageMenu', labelAr: 'إدارة المنيو والأصناف والأقسام', labelEn: 'Manage Menu & Categories' },
+  { key: 'manageOrders', labelAr: 'استقبال الطلبات وتحديث حالتها', labelEn: 'Manage & Accept Orders' },
+  { key: 'cancelOrders', labelAr: 'إلغاء الطلبات (برمز الإلغاء)', labelEn: 'Cancel Orders (with PIN)' },
+  { key: 'manageTables', labelAr: 'إدارة الطاولات والحجوزات', labelEn: 'Manage Tables & Bookings' },
+  { key: 'managePrinters', labelAr: 'إدارة الطابعات والطباعة', labelEn: 'Manage Printers & Print' },
+  { key: 'manageSettings', labelAr: 'إعدادات المطعم والباركود', labelEn: 'Settings, Brand & QR' },
+  { key: 'manageWaiters', labelAr: 'إدارة طاقم الويتر', labelEn: 'Manage Waiters' },
+  { key: 'viewStats', labelAr: 'عرض الإحصائيات والتقارير', labelEn: 'View Analytics & Reports' },
+];
+
 export interface RestaurantSupervisor {
   id: string;
   restaurantId: string;
@@ -402,6 +512,8 @@ export interface RestaurantSupervisor {
   userId?: string;
   name: string;
   email: string;
+  phone?: string;
+  permissions?: SupervisorPermissions;
   inviteCode: string;
   status: 'pending' | 'active';
   createdAt: string;
