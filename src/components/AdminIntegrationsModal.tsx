@@ -79,7 +79,6 @@ export function AdminIntegrationsModal({
   const [paypalMode, setPaypalMode] = useState<'sandbox' | 'live'>(config.paypalMode);
   const [paypalDetached, setPaypalDetached] = useState<boolean>(Boolean(config.paypalDetached));
   const [mapsDetached, setMapsDetached] = useState<boolean>(Boolean(config.mapsDetached));
-  const [orderCancellationCode, setOrderCancellationCode] = useState<string>('0000');
   const [paypalRefFilter, setPaypalRefFilter] = useState<string>('');
   const [paypalLiveStatus, setPaypalLiveStatus] = useState<string>('');
 
@@ -125,7 +124,6 @@ export function AdminIntegrationsModal({
         prevCountsRef.current = nextCounts;
         setOverview(data);
         if (data.settings) {
-          setOrderCancellationCode(data.settings.orderCancellationCode || '0000');
           setPaypalDetached(Boolean(data.settings.paypalDetached));
           setMapsDetached(Boolean(data.settings.mapsDetached));
         }
@@ -252,11 +250,10 @@ export function AdminIntegrationsModal({
         paypalMode,
         paypalDetached,
         mapsDetached,
-        orderCancellationCode: orderCancellationCode.trim() || '0000',
       });
       await onConfigUpdated();
       await loadOverview(adminToken, false);
-      setSaveMessage(isAr ? 'تم حفظ إعدادات المنصة وكود الإلغاء بنجاح.' : 'Platform settings saved.');
+      setSaveMessage(isAr ? 'تم حفظ إعدادات المنصة بنجاح.' : 'Platform settings saved.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
     } finally {
@@ -1031,29 +1028,14 @@ export function AdminIntegrationsModal({
                   </div>
                 </section>
 
-                {/* Order Cancellation PIN Code Section */}
-                <section className="p-5 rounded-xl bg-[#090807] border border-[#29231B] space-y-3">
-                  <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
-                    <KeyRound className="w-4 h-4" />
-                    <span>{isAr ? 'كود إلغاء الطلبات في لوحة المطاعم' : 'Global Order Cancellation Code'}</span>
-                  </div>
-                  <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-[11px] text-[#A89D8D] flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#D4AF6A] shrink-0" />
+                  <span>
                     {isAr
-                      ? 'عند محاولة أي مطعم أو مشرف إلغاء طلب عميل، سيُطلب إدخال هذا الرمز السري لمنع الإلغاء العشوائي (الافتراضي 0000).'
-                      : 'Required whenever a restaurant staff member attempts to cancel a customer order (default: 0000).'}
-                  </p>
-                  <div className="max-w-xs">
-                    <input
-                      type="text"
-                      dir="ltr"
-                      maxLength={12}
-                      value={orderCancellationCode}
-                      onChange={(e) => setOrderCancellationCode(e.target.value)}
-                      placeholder="0000"
-                      className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-sm font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A]"
-                    />
-                  </div>
-                </section>
+                      ? 'ملاحظة: كود إلغاء الطلبات أصبح مستقلاً لكل مطعم، ويتم تعيينه وتغييره حصرياً من مالك المطعم داخل لوحة تحكم المنيو الخاصة به.'
+                      : 'Note: Order cancellation PIN is managed per restaurant exclusively by each restaurant owner inside their dashboard.'}
+                  </span>
+                </div>
 
                 <section className="p-5 rounded-xl bg-[#090807] border border-[#29231B] space-y-4">
                   <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">

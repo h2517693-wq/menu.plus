@@ -110,8 +110,21 @@ export function ThermalReceiptModal({
   if (!currentOrder) return null;
 
   const isAr = lang === 'ar';
+  const isCancelled = currentOrder.status === 'cancelled';
   const printerCfg = restaurant.printerConfig;
   const paperWidth = printerCfg?.paperWidth || '80mm';
+  const showRestPhone = printerCfg?.showRestaurantPhone !== false;
+  const showRestAddr = printerCfg?.showRestaurantAddress !== false;
+  const showCustPhone = printerCfg?.showCustomerPhone !== false;
+  const showBarcode = printerCfg?.showOrderBarcode !== false;
+  const showPrices = printerCfg?.showItemPrices !== false;
+  const showHeader = printerCfg?.showHeaderNote !== false && Boolean(printerCfg?.headerNote?.trim());
+  const showFooter = printerCfg?.showFooterNote !== false;
+  const footerText = printerCfg?.footerNote?.trim()
+    ? printerCfg.footerNote.trim()
+    : isAr
+    ? 'شكراً لزيارتكم — Menu Plus'
+    : 'Thank you for dining — Menu Plus';
   const fulfillmentLabel =
     currentOrder.fulfillmentType === 'delivery'
       ? isAr
@@ -437,6 +450,11 @@ export function ThermalReceiptModal({
           }`}
         >
           {/* Header with Logo */}
+          {isCancelled && (
+            <div className="mb-3 py-2 px-3 rounded-md bg-neutral-950 text-white text-center font-sans font-black text-xs tracking-wide border-2 border-neutral-950">
+              {isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***'}
+            </div>
+          )}
           <div className="text-center pb-3 border-b border-dashed border-neutral-400 space-y-1">
             {restaurant.logoUrl && (
               <img
@@ -449,21 +467,23 @@ export function ThermalReceiptModal({
             <div className="text-sm font-bold text-neutral-950 font-sans">
               {isAr ? restaurant.name : restaurant.nameEn}
             </div>
-            {(restaurant.whatsappNumber || restaurant.phone) && (
+            {showRestPhone && (restaurant.whatsappNumber || restaurant.phone) && (
               <div className="text-[11px] text-neutral-700" dir="ltr">
                 {restaurant.whatsappNumber || restaurant.phone}
               </div>
             )}
-            {restaurant.address && (
+            {showRestAddr && restaurant.address && (
               <div className="text-[10px] text-neutral-600 font-sans">{restaurant.address}</div>
             )}
-            {printerCfg?.headerNote && (
+            {showHeader && printerCfg?.headerNote && (
               <div className="text-[10px] text-neutral-700 font-sans font-semibold">
                 {printerCfg.headerNote}
               </div>
             )}
             <div className="text-[11px] font-bold tracking-wider pt-1">
-              {isAr ? `طلب رقم: #${currentOrder.orderNumber}` : `ORDER #${currentOrder.orderNumber}`}
+              {isAr
+                ? `طلب رقم: #${currentOrder.orderNumber}${isCancelled ? ' (ملغى)' : ''}`
+                : `ORDER #${currentOrder.orderNumber}${isCancelled ? ' (CANCELLED)' : ''}`}
             </div>
             <div className="text-[10px] text-neutral-600">
               {createdDate.toLocaleDateString()} · {createdDate.toLocaleTimeString()}
@@ -480,10 +500,12 @@ export function ThermalReceiptModal({
               <span>{isAr ? 'العميل:' : 'CUSTOMER:'}</span>
               <span>{currentOrder.customerName}</span>
             </div>
-            <div className="flex justify-between">
-              <span>{isAr ? 'الهاتف:' : 'PHONE:'}</span>
-              <span dir="ltr">{currentOrder.customerPhone}</span>
-            </div>
+            {showCustPhone && (
+              <div className="flex justify-between">
+                <span>{isAr ? 'الهاتف:' : 'PHONE:'}</span>
+                <span dir="ltr">{currentOrder.customerPhone}</span>
+              </div>
+            )}
 
             {currentOrder.fulfillmentType === 'delivery' && (
               <div className="pt-1.5 mt-1.5 border-t border-dotted border-neutral-300 space-y-0.5">
@@ -522,7 +544,7 @@ export function ThermalReceiptModal({
           <div className="py-3 border-b border-dashed border-neutral-400 space-y-2">
             <div className="flex justify-between text-[10px] font-bold text-neutral-600 pb-1 border-b border-neutral-200">
               <span>{isAr ? 'الصنف × الكمية' : 'ITEM x QTY'}</span>
-              <span>{isAr ? 'السعر' : 'TOTAL'}</span>
+              {showPrices && <span>{isAr ? 'السعر' : 'TOTAL'}</span>}
             </div>
 
             {currentOrder.items.map((line) => (
@@ -531,69 +553,83 @@ export function ThermalReceiptModal({
                   <span className="font-sans">
                     {line.quantity} × {isAr ? line.name : line.nameEn}
                   </span>
-                  <span className="shrink-0">
-                    {currentOrder.currency}
-                    {line.lineTotal.toFixed(2)}
-                  </span>
-                </div>
-                <div className="flex justify-between text-[10px] text-neutral-600">
-                  <span>
-                    {isAr ? 'سعر الوحدة:' : 'Unit:'} {currentOrder.currency}
-                    {line.unitPrice.toFixed(2)}
-                    {line.discountPercent > 0
-                      ? isAr
-                        ? ` (خصم ${line.discountPercent}%)`
-                        : ` (-${line.discountPercent}%)`
-                      : ''}
-                  </span>
-                  {line.discountPercent > 0 && (
-                    <span>
+                  {showPrices && (
+                    <span className="shrink-0">
                       {currentOrder.currency}
-                      {line.finalUnitPrice.toFixed(2)}
+                      {line.lineTotal.toFixed(2)}
                     </span>
                   )}
                 </div>
+                {showPrices && (
+                  <div className="flex justify-between text-[10px] text-neutral-600">
+                    <span>
+                      {isAr ? 'سعر الوحدة:' : 'Unit:'} {currentOrder.currency}
+                      {line.unitPrice.toFixed(2)}
+                      {line.discountPercent > 0
+                        ? isAr
+                          ? ` (خصم ${line.discountPercent}%)`
+                          : ` (-${line.discountPercent}%)`
+                        : ''}
+                    </span>
+                    {line.discountPercent > 0 && (
+                      <span>
+                        {currentOrder.currency}
+                        {line.finalUnitPrice.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>
 
           {/* Totals */}
-          <div className="py-3 border-b border-dashed border-neutral-400 space-y-1 text-[11px]">
-            <div className="flex justify-between">
-              <span>{isAr ? 'المجموع قبل الخصم:' : 'Subtotal:'}</span>
-              <span>
-                {currentOrder.currency}
-                {currentOrder.subtotal.toFixed(2)}
-              </span>
-            </div>
-            {currentOrder.totalDiscount > 0 && (
-              <div className="flex justify-between font-semibold text-neutral-800">
-                <span>{isAr ? 'إجمالي الخصم:' : 'Discount Saved:'}</span>
+          {showPrices && (
+            <div className="py-3 border-b border-dashed border-neutral-400 space-y-1 text-[11px]">
+              <div className="flex justify-between">
+                <span>{isAr ? 'المجموع قبل الخصم:' : 'Subtotal:'}</span>
                 <span>
-                  -{currentOrder.currency}
-                  {currentOrder.totalDiscount.toFixed(2)}
+                  {currentOrder.currency}
+                  {currentOrder.subtotal.toFixed(2)}
                 </span>
               </div>
-            )}
-            <div className="flex justify-between text-sm font-bold pt-1.5 border-t border-neutral-300">
-              <span>{isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'}</span>
-              <span>
-                {currentOrder.currency}
-                {currentOrder.grandTotal.toFixed(2)}
-              </span>
+              {currentOrder.totalDiscount > 0 && (
+                <div className="flex justify-between font-semibold text-neutral-800">
+                  <span>{isAr ? 'إجمالي الخصم:' : 'Discount Saved:'}</span>
+                  <span>
+                    -{currentOrder.currency}
+                    {currentOrder.totalDiscount.toFixed(2)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between text-sm font-bold pt-1.5 border-t border-neutral-300">
+                <span>{isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'}</span>
+                <span>
+                  {currentOrder.currency}
+                  {currentOrder.grandTotal.toFixed(2)}
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Receipt Footer */}
           <div className="pt-3 text-center space-y-1 text-[10px] text-neutral-600">
-            <div className="tracking-[0.2em] font-bold text-neutral-900">
-              |||| || ||| |||| ||| ||||
-            </div>
-            <div>{currentOrder.orderNumber}</div>
-            <div className="pt-1 font-sans font-semibold text-neutral-800">
-              {printerCfg?.footerNote ||
-                (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you for dining — Menu Plus')}
-            </div>
+            {showBarcode && (
+              <>
+                <div className="tracking-[0.2em] font-bold text-neutral-900">
+                  |||| || ||| |||| ||| ||||
+                </div>
+                <div>{currentOrder.orderNumber}</div>
+              </>
+            )}
+            {showFooter && footerText && (
+              <div className="pt-1 font-sans font-semibold text-neutral-800">{footerText}</div>
+            )}
+            {isCancelled && (
+              <div className="pt-1 font-sans font-black text-xs text-neutral-950">
+                {isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***'}
+              </div>
+            )}
           </div>
         </div>
       </div>

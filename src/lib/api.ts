@@ -371,6 +371,7 @@ export function updateRestaurant(
     orderAcceptanceMode: OrderAcceptanceMode;
     printerConfig: PrinterConfig;
     printers: PrinterConfig[];
+    orderCancellationCode: string;
     socialLinks: {
       telegram?: string;
       facebook?: string;

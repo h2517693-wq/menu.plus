@@ -67,27 +67,45 @@ function buildServerReceiptData(
     Array.isArray(printer.categoryIds) && printer.categoryIds.length > 0
       ? order.items.filter((it) => !it.categoryId || printer.categoryIds!.includes(it.categoryId))
       : order.items;
+  const isCancelled = order.status === 'cancelled';
+  const showRestPhone = printer.showRestaurantPhone !== false && Boolean(restaurant.whatsappNumber || restaurant.phone);
+  const showRestAddr = printer.showRestaurantAddress !== false && Boolean(restaurant.address);
+  const showCustPhone = printer.showCustomerPhone !== false && Boolean(order.customerPhone);
+  const showPrices = printer.showItemPrices !== false;
+  const showHeader = printer.showHeaderNote !== false && Boolean(printer.headerNote);
+  const showFooter = printer.showFooterNote !== false && Boolean(printer.footerNote);
   const lines: string[] = [
+    ...(isCancelled
+      ? ['*'.repeat(cols), '*** ORDER CANCELLED / طلب ملغى ***', '*'.repeat(cols)]
+      : []),
     restaurant.nameEn || restaurant.name || 'Menu Plus POS',
     printer.printerName ? `PRINTER: ${printer.printerName}` : 'KITCHEN / CASHIER RECEIPT',
-    ...(printer.headerNote ? [printer.headerNote] : []),
+    ...(showRestPhone ? [restaurant.whatsappNumber || restaurant.phone] : []),
+    ...(showRestAddr ? [restaurant.address || ''] : []),
+    ...(showHeader && printer.headerNote ? [printer.headerNote] : []),
     line,
-    `ORDER: #${order.orderNumber} (${order.fulfillmentType.toUpperCase()})`,
+    `ORDER: #${order.orderNumber} (${order.fulfillmentType.toUpperCase()})${isCancelled ? ' [CANCELLED]' : ''}`,
     ...(order.tableNumber ? [`TABLE: ${order.tableNumber}`] : []),
-    `CUSTOMER: ${order.customerName} (${order.customerPhone})`,
+    `CUSTOMER: ${order.customerName}${showCustPhone ? ` (${order.customerPhone})` : ''}`,
     ...(order.deliveryLocation ? [`ADDR: ${order.deliveryLocation.slice(0, cols - 6)}`] : []),
     `TIME: ${new Date(order.createdAt).toLocaleString('en-US')}`,
     line,
-    ...itemsToPrint.map(
-      (it) =>
-        `${it.quantity}x ${(it.nameEn || it.name).slice(0, Math.max(12, cols - 14))}  ${restaurant.currency}${it.lineTotal.toFixed(2)}`
+    ...itemsToPrint.map((it) =>
+      showPrices
+        ? `${it.quantity}x ${(it.nameEn || it.name).slice(0, Math.max(12, cols - 14))}  ${restaurant.currency}${it.lineTotal.toFixed(2)}`
+        : `${it.quantity}x ${(it.nameEn || it.name)}`
     ),
     line,
-    `SUBTOTAL: ${restaurant.currency}${order.subtotal.toFixed(2)}`,
-    ...(order.deliveryFee > 0 ? [`DELIVERY: ${restaurant.currency}${order.deliveryFee.toFixed(2)}`] : []),
-    `TOTAL: ${restaurant.currency}${order.grandTotal.toFixed(2)}`,
+    ...(showPrices
+      ? [
+          `SUBTOTAL: ${restaurant.currency}${order.subtotal.toFixed(2)}`,
+          ...(order.deliveryFee > 0 ? [`DELIVERY: ${restaurant.currency}${order.deliveryFee.toFixed(2)}`] : []),
+          `TOTAL: ${restaurant.currency}${order.grandTotal.toFixed(2)}`,
+        ]
+      : []),
     ...(order.deliveryNotes ? [`NOTE: ${order.deliveryNotes}`] : []),
-    ...(printer.footerNote ? [line, printer.footerNote] : []),
+    ...(showFooter && printer.footerNote ? [line, printer.footerNote] : []),
+    ...(isCancelled ? ['*** ORDER CANCELLED / طلب ملغى ***'] : []),
     '',
   ];
   const receiptText = lines.join('\n');
@@ -1040,6 +1058,8 @@ async function startServer(): Promise<void> {
     const access = getRestaurantAccessState(rawRestaurant);
     const restaurant: Restaurant = {
       ...rawRestaurant,
+      orderCancellationCode: undefined,
+      printerPairingToken: undefined,
       subscriptionStatus: access.effectiveStatus,
     };
     const allItems = latestDb.menuItems.filter((i) => i.restaurantId === restaurant.id && i.available);
@@ -2117,6 +2137,7 @@ async function startServer(): Promise<void> {
     );
     const restaurants = accessibleRestaurants.map((r) => ({
       ...r,
+      orderCancellationCode: r.ownerId === user.id ? r.orderCancellationCode || '0000' : undefined,
       subscriptionStatus: getRestaurantAccessState(r).effectiveStatus,
     }));
     const selectedRaw =
@@ -2250,6 +2271,11 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'المطعم غير موجود أو لا تملك صلاحية تعديله.' });
       return;
     }
+    if (req.body?.orderCancellationCode !== undefined && target.ownerId !== req.auth!.sub) {
+      res.status(403).json({ error: 'تغيير كود إلغاء الطلبات صلاحية حصرية لمالك المطعم فقط.' });
+      return;
+    }
+
     const bodyKeys = Object.keys(req.body || {});
     const isPrinterOnlyUpdate =
       bodyKeys.length > 0 && bodyKeys.every((k) => k === 'printerConfig' || k === 'printers');
@@ -2519,7 +2545,35 @@ async function startServer(): Promise<void> {
         footerNote:
           rawP.footerNote !== undefined
             ? sanitizeString(rawP.footerNote, 140)
-            : fallback.footerNote || '',
+            : fallback.footerNote ?? '',
+        showHeaderNote:
+          typeof rawP.showHeaderNote === 'boolean'
+            ? rawP.showHeaderNote
+            : fallback.showHeaderNote !== false,
+        showFooterNote:
+          typeof rawP.showFooterNote === 'boolean'
+            ? rawP.showFooterNote
+            : fallback.showFooterNote !== false,
+        showRestaurantPhone:
+          typeof rawP.showRestaurantPhone === 'boolean'
+            ? rawP.showRestaurantPhone
+            : fallback.showRestaurantPhone !== false,
+        showRestaurantAddress:
+          typeof rawP.showRestaurantAddress === 'boolean'
+            ? rawP.showRestaurantAddress
+            : fallback.showRestaurantAddress !== false,
+        showCustomerPhone:
+          typeof rawP.showCustomerPhone === 'boolean'
+            ? rawP.showCustomerPhone
+            : fallback.showCustomerPhone !== false,
+        showOrderBarcode:
+          typeof rawP.showOrderBarcode === 'boolean'
+            ? rawP.showOrderBarcode
+            : fallback.showOrderBarcode !== false,
+        showItemPrices:
+          typeof rawP.showItemPrices === 'boolean'
+            ? rawP.showItemPrices
+            : fallback.showItemPrices !== false,
         ipAddress,
         port,
         useLocalBridge,
@@ -2581,6 +2635,16 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    let nextOrderCancellationCode = target.orderCancellationCode || '0000';
+    if (req.body?.orderCancellationCode !== undefined) {
+      const rawCode = sanitizeString(req.body.orderCancellationCode, 16);
+      if (rawCode.length < 3) {
+        res.status(400).json({ error: 'كود إلغاء الطلبات يجب أن يتكون من 3 إلى 16 خانات على الأقل.' });
+        return;
+      }
+      nextOrderCancellationCode = rawCode;
+    }
+
     if (!name) {
       res.status(400).json({ error: 'اسم المطعم مطلوب.' });
       return;
@@ -2614,13 +2678,20 @@ async function startServer(): Promise<void> {
       r.orderAcceptanceMode = orderAcceptanceMode;
       r.printerConfig = nextPrinterConfig;
       r.printers = nextPrinters;
+      r.orderCancellationCode = nextOrderCancellationCode;
       r.socialLinks = nextSocial;
       r.logoUrl = logoUrl || '/assets/aistudio/1795612252867_04bc7e00.jpg';
       r.coverImageUrl = coverImageUrl;
       return r;
     });
 
-    res.json({ restaurant: updated });
+    res.json({
+      restaurant: {
+        ...updated,
+        orderCancellationCode:
+          updated.ownerId === req.auth!.sub ? updated.orderCancellationCode || '0000' : undefined,
+      },
+    });
   });
 
   // Categories CRUD
@@ -3517,7 +3588,11 @@ async function startServer(): Promise<void> {
         return;
       }
       const providedCode = sanitizeString(req.body?.cancellationCode, 32);
-      const expectedCode = (db.platformSettings.orderCancellationCode || '0000').trim();
+      const expectedCode = (
+        rest.orderCancellationCode ||
+        db.platformSettings.orderCancellationCode ||
+        '0000'
+      ).trim();
       if (!providedCode || providedCode !== expectedCode) {
         res.status(403).json({
           error: 'كود إلغاء الطلب غير صحيح أو مفقود. يرجى إدخال كود الإلغاء المعتمد.',

@@ -426,6 +426,10 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
       orderAcceptanceMode: (r.orderAcceptanceMode === 'auto' ? 'auto' : 'manual') as OrderAcceptanceMode,
       printerConfig: basePrinter,
       printers: normalizedPrinters,
+      orderCancellationCode:
+        typeof r.orderCancellationCode === 'string' && r.orderCancellationCode.trim().length > 0
+          ? r.orderCancellationCode.trim()
+          : '0000',
       nextOrderSeq,
     };
   });

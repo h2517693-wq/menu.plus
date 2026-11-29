@@ -137,17 +137,39 @@ export function buildPlainReceiptText(
   cfg?: Partial<PrinterConfig>
 ): string {
   const isAr = lang === 'ar';
+  const isCancelled = order.status === 'cancelled';
+  const showRestPhone = cfg?.showRestaurantPhone !== false;
+  const showRestAddr = cfg?.showRestaurantAddress !== false;
+  const showCustPhone = cfg?.showCustomerPhone !== false;
+  const showPrices = cfg?.showItemPrices !== false;
+  const showHeader = cfg?.showHeaderNote !== false && Boolean(cfg?.headerNote?.trim());
+  const showFooter = cfg?.showFooterNote !== false;
+  const footerText = cfg?.footerNote?.trim()
+    ? cfg.footerNote.trim()
+    : isAr
+    ? 'شكراً لزيارتكم — Menu Plus'
+    : 'Thank you — Menu Plus';
+
   const lines: string[] = [];
+  if (isCancelled) {
+    lines.push('================================');
+    lines.push(isAr ? '*** طلب ملغى / ORDER CANCELLED ***' : '*** ORDER CANCELLED ***');
+    lines.push('================================');
+  }
   lines.push(isAr ? restaurant.name : restaurant.nameEn);
-  if (cfg?.headerNote) lines.push(cfg.headerNote);
-  if (restaurant.whatsappNumber || restaurant.phone) {
+  if (showHeader && cfg?.headerNote) lines.push(cfg.headerNote.trim());
+  if (showRestPhone && (restaurant.whatsappNumber || restaurant.phone)) {
     lines.push(restaurant.whatsappNumber || restaurant.phone);
   }
-  if (restaurant.address) lines.push(restaurant.address);
+  if (showRestAddr && restaurant.address) lines.push(restaurant.address);
   lines.push('--------------------------------');
-  lines.push(`${isAr ? 'طلب رقم' : 'Order'} #${order.orderNumber}`);
+  lines.push(`${isAr ? 'طلب رقم' : 'Order'} #${order.orderNumber}${isCancelled ? (isAr ? ' [ملغى]' : ' [CANCELLED]') : ''}`);
   lines.push(`${new Date(order.createdAt).toLocaleString()}`);
-  lines.push(`${isAr ? 'العميل:' : 'Customer:'} ${order.customerName} (${order.customerPhone})`);
+  lines.push(
+    showCustPhone
+      ? `${isAr ? 'العميل:' : 'Customer:'} ${order.customerName} (${order.customerPhone})`
+      : `${isAr ? 'العميل:' : 'Customer:'} ${order.customerName}`
+  );
   if (order.fulfillmentType === 'delivery' && order.deliveryLocation) {
     lines.push(`${isAr ? 'العنوان:' : 'Address:'} ${order.deliveryLocation}`);
   } else if (order.fulfillmentType === 'dine_in') {
@@ -160,11 +182,22 @@ export function buildPlainReceiptText(
   }
   lines.push('--------------------------------');
   for (const it of order.items) {
-    lines.push(`${it.quantity} x ${isAr ? it.name : it.nameEn} = ${order.currency}${it.lineTotal.toFixed(2)}`);
+    lines.push(
+      showPrices
+        ? `${it.quantity} x ${isAr ? it.name : it.nameEn} = ${order.currency}${it.lineTotal.toFixed(2)}`
+        : `${it.quantity} x ${isAr ? it.name : it.nameEn}`
+    );
   }
   lines.push('--------------------------------');
-  lines.push(`${isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'} ${order.currency}${order.grandTotal.toFixed(2)}`);
-  lines.push(cfg?.footerNote || (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you — Menu Plus'));
+  if (showPrices) {
+    lines.push(`${isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'} ${order.currency}${order.grandTotal.toFixed(2)}`);
+  }
+  if (showFooter && footerText) {
+    lines.push(footerText);
+  }
+  if (isCancelled) {
+    lines.push(isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***');
+  }
   return lines.join('\n');
 }
 
@@ -197,13 +230,32 @@ export function buildEscPosReceiptBytes(
   cfg: PrinterConfig
 ): Uint8Array {
   const isAr = lang === 'ar';
+  const isCancelled = order.status === 'cancelled';
+  const showRestPhone = cfg.showRestaurantPhone !== false;
+  const showRestAddr = cfg.showRestaurantAddress !== false;
+  const showCustPhone = cfg.showCustomerPhone !== false;
+  const showBarcode = cfg.showOrderBarcode !== false;
+  const showPrices = cfg.showItemPrices !== false;
+  const showHeader = cfg.showHeaderNote !== false && Boolean(cfg.headerNote?.trim());
+  const showFooter = cfg.showFooterNote !== false;
+  const footerText = cfg.footerNote?.trim()
+    ? cfg.footerNote.trim()
+    : isAr
+    ? 'شكراً لزيارتكم — Menu Plus'
+    : 'Thank you for your order';
+
   const paper58 = cfg.paperWidth === '58mm';
   const pxWidth = paper58 ? 384 : 576; // 203 DPI standard thermal width (must be multiple of 8)
   const pad = paper58 ? 10 : 16;
   const scale = paper58 ? 0.72 : 1;
   const estHeight = Math.round(
-    (460 + order.items.length * 56 + (order.fulfillmentType === 'delivery' ? 85 : 15) +
-      (cfg.headerNote ? 36 : 0) + (cfg.footerNote ? 36 : 0)) * scale
+    (500 +
+      order.items.length * 56 +
+      (order.fulfillmentType === 'delivery' ? 85 : 15) +
+      (showHeader ? 36 : 0) +
+      (showFooter ? 40 : 0) +
+      (isCancelled ? 115 : 0)) *
+      scale
   );
 
   const canvas = document.createElement('canvas');
@@ -222,35 +274,53 @@ export function buildEscPosReceiptBytes(
   const fb = (sz: number) => `bold ${Math.max(12, Math.round(sz * scale))}px Cairo, Tahoma, sans-serif`;
   const fm = (sz: number) => `bold ${Math.max(11, Math.round(sz * scale))}px monospace`;
 
-  let y = Math.round(34 * scale);
+  let y = Math.round(30 * scale);
+  if (isCancelled) {
+    const boxH = Math.round(40 * scale);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(pad, y - Math.round(22 * scale), pxWidth - pad * 2, boxH);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.font = fb(20);
+    ctx.fillText(isAr ? 'طلب ملغى — ORDER CANCELLED' : 'ORDER CANCELLED', pxWidth / 2, y + Math.round(5 * scale));
+    ctx.fillStyle = '#000000';
+    y += boxH + Math.round(14 * scale);
+  }
+
   ctx.textAlign = 'center';
   ctx.font = fb(28);
   ctx.fillText(isAr ? restaurant.name : restaurant.nameEn, pxWidth / 2, y);
   y += Math.round(26 * scale);
 
-  if (cfg.headerNote) {
+  if (showHeader && cfg.headerNote) {
     ctx.font = f(17);
-    for (const ln of wrapTextLines(ctx, cfg.headerNote, pxWidth - pad * 2)) {
+    for (const ln of wrapTextLines(ctx, cfg.headerNote.trim(), pxWidth - pad * 2)) {
       ctx.fillText(ln, pxWidth / 2, y);
       y += Math.round(22 * scale);
     }
   }
 
   const phone = restaurant.whatsappNumber || restaurant.phone;
-  if (phone) {
+  if (showRestPhone && phone) {
     ctx.font = fm(16);
     ctx.fillText(phone, pxWidth / 2, y);
     y += Math.round(22 * scale);
   }
 
-  if (restaurant.address) {
+  if (showRestAddr && restaurant.address) {
     ctx.font = f(15);
     ctx.fillText(restaurant.address, pxWidth / 2, y);
     y += Math.round(22 * scale);
   }
 
   ctx.font = fb(21);
-  ctx.fillText(isAr ? `فاتورة طلب #${order.orderNumber}` : `ORDER #${order.orderNumber}`, pxWidth / 2, y);
+  ctx.fillText(
+    isAr
+      ? `فاتورة طلب #${order.orderNumber}${isCancelled ? ' (ملغى)' : ''}`
+      : `ORDER #${order.orderNumber}${isCancelled ? ' (CANCELLED)' : ''}`,
+    pxWidth / 2,
+    y
+  );
   y += Math.round(22 * scale);
 
   const dt = new Date(order.createdAt);
@@ -290,7 +360,9 @@ export function buildEscPosReceiptBytes(
 
   pair(isAr ? 'النوع:' : 'TYPE:', typeLabel, true);
   pair(isAr ? 'العميل:' : 'CUSTOMER:', order.customerName);
-  pair(isAr ? 'الهاتف:' : 'PHONE:', order.customerPhone);
+  if (showCustPhone) {
+    pair(isAr ? 'الهاتف:' : 'PHONE:', order.customerPhone);
+  }
 
   if (order.fulfillmentType === 'delivery') {
     ctx.textAlign = isAr ? 'right' : 'left';
@@ -320,44 +392,68 @@ export function buildEscPosReceiptBytes(
   ctx.font = fb(16);
   ctx.textAlign = isAr ? 'right' : 'left';
   ctx.fillText(isAr ? 'الصنف × الكمية' : 'ITEM x QTY', startX, y);
-  ctx.textAlign = isAr ? 'left' : 'right';
-  ctx.fillText(isAr ? 'الإجمالي' : 'TOTAL', endX, y);
+  if (showPrices) {
+    ctx.textAlign = isAr ? 'left' : 'right';
+    ctx.fillText(isAr ? 'الإجمالي' : 'TOTAL', endX, y);
+  }
   y += Math.round(24 * scale);
 
   for (const line of order.items) {
     ctx.font = fb(18);
     ctx.textAlign = isAr ? 'right' : 'left';
     ctx.fillText(`${line.quantity} × ${isAr ? line.name : line.nameEn}`, startX, y);
-    ctx.textAlign = isAr ? 'left' : 'right';
-    ctx.fillText(`${order.currency}${line.lineTotal.toFixed(2)}`, endX, y);
+    if (showPrices) {
+      ctx.textAlign = isAr ? 'left' : 'right';
+      ctx.fillText(`${order.currency}${line.lineTotal.toFixed(2)}`, endX, y);
+    }
     y += Math.round(24 * scale);
 
-    ctx.font = f(14);
-    ctx.textAlign = isAr ? 'right' : 'left';
-    const unitInfo = `${order.currency}${line.finalUnitPrice.toFixed(2)}${
-      line.discountPercent > 0 ? ` (-${line.discountPercent}%)` : ''
-    }`;
-    ctx.fillText(unitInfo, startX, y);
-    y += Math.round(22 * scale);
+    if (showPrices) {
+      ctx.font = f(14);
+      ctx.textAlign = isAr ? 'right' : 'left';
+      const unitInfo = `${order.currency}${line.finalUnitPrice.toFixed(2)}${
+        line.discountPercent > 0 ? ` (-${line.discountPercent}%)` : ''
+      }`;
+      ctx.fillText(unitInfo, startX, y);
+      y += Math.round(22 * scale);
+    }
   }
 
   divider();
 
-  pair(isAr ? 'المجموع الفرعي:' : 'Subtotal:', `${order.currency}${order.subtotal.toFixed(2)}`);
-  if (order.totalDiscount > 0) {
-    pair(isAr ? 'الخصم:' : 'Discount:', `-${order.currency}${order.totalDiscount.toFixed(2)}`);
+  if (showPrices) {
+    pair(isAr ? 'المجموع الفرعي:' : 'Subtotal:', `${order.currency}${order.subtotal.toFixed(2)}`);
+    if (order.totalDiscount > 0) {
+      pair(isAr ? 'الخصم:' : 'Discount:', `-${order.currency}${order.totalDiscount.toFixed(2)}`);
+    }
+    pair(isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:', `${order.currency}${order.grandTotal.toFixed(2)}`, true);
   }
-  pair(isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:', `${order.currency}${order.grandTotal.toFixed(2)}`, true);
 
-  y += Math.round(10 * scale);
-  ctx.textAlign = 'center';
-  ctx.font = fb(16);
-  ctx.fillText(
-    cfg.footerNote || (isAr ? 'شكراً لزيارتكم — بالهناء والعافية' : 'Thank you for your order'),
-    pxWidth / 2,
-    y
-  );
-  y += Math.round(26 * scale);
+  if (showBarcode) {
+    y += Math.round(6 * scale);
+    ctx.textAlign = 'center';
+    ctx.font = fm(15);
+    ctx.fillText('|||| || ||| |||| ||| ||||', pxWidth / 2, y);
+    y += Math.round(18 * scale);
+  }
+
+  if (showFooter && footerText) {
+    y += Math.round(6 * scale);
+    ctx.textAlign = 'center';
+    ctx.font = fb(16);
+    for (const ln of wrapTextLines(ctx, footerText, pxWidth - pad * 2)) {
+      ctx.fillText(ln, pxWidth / 2, y);
+      y += Math.round(22 * scale);
+    }
+  }
+
+  if (isCancelled) {
+    y += Math.round(6 * scale);
+    ctx.textAlign = 'center';
+    ctx.font = fb(17);
+    ctx.fillText(isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***', pxWidth / 2, y);
+    y += Math.round(24 * scale);
+  }
 
   const actualHeight = Math.min(canvas.height, y + 12);
   const imgData = ctx.getImageData(0, 0, pxWidth, actualHeight).data;
@@ -636,9 +732,22 @@ export function printViaSystemThermalFrame(
   cfg?: PrinterConfig
 ): Promise<void> {
   const isAr = lang === 'ar';
+  const isCancelled = order.status === 'cancelled';
   const paper = cfg?.paperWidth === '58mm' ? '58mm' : '80mm';
   const copies = Math.max(1, Math.min(5, cfg?.copies || 1));
   const created = new Date(order.createdAt);
+  const showRestPhone = cfg?.showRestaurantPhone !== false;
+  const showRestAddr = cfg?.showRestaurantAddress !== false;
+  const showCustPhone = cfg?.showCustomerPhone !== false;
+  const showBarcode = cfg?.showOrderBarcode !== false;
+  const showPrices = cfg?.showItemPrices !== false;
+  const showHeader = cfg?.showHeaderNote !== false && Boolean(cfg?.headerNote?.trim());
+  const showFooter = cfg?.showFooterNote !== false;
+  const footerText = cfg?.footerNote?.trim()
+    ? cfg.footerNote.trim()
+    : isAr
+    ? 'شكراً لزيارتكم — Menu Plus'
+    : 'Thank you — Menu Plus';
 
   const typeLabel =
     order.fulfillmentType === 'delivery'
@@ -649,19 +758,24 @@ export function printViaSystemThermalFrame(
 
   const singleSheetHtml = `
     <div class="sheet">
+      ${
+        isCancelled
+          ? `<div class="cancel-banner">${escapeHtml(isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***')}</div>`
+          : ''
+      }
       <div class="center pb">
         <div class="title">${escapeHtml(isAr ? restaurant.name : restaurant.nameEn)}</div>
-        ${cfg?.headerNote ? `<div class="sub">${escapeHtml(cfg.headerNote)}</div>` : ''}
-        ${restaurant.whatsappNumber || restaurant.phone ? `<div class="mono">${escapeHtml(restaurant.whatsappNumber || restaurant.phone)}</div>` : ''}
-        ${restaurant.address ? `<div class="sub">${escapeHtml(restaurant.address)}</div>` : ''}
-        <div class="order-no">${escapeHtml(isAr ? `طلب رقم #${order.orderNumber}` : `ORDER #${order.orderNumber}`)}</div>
+        ${showHeader && cfg?.headerNote ? `<div class="sub">${escapeHtml(cfg.headerNote.trim())}</div>` : ''}
+        ${showRestPhone && (restaurant.whatsappNumber || restaurant.phone) ? `<div class="mono">${escapeHtml(restaurant.whatsappNumber || restaurant.phone)}</div>` : ''}
+        ${showRestAddr && restaurant.address ? `<div class="sub">${escapeHtml(restaurant.address)}</div>` : ''}
+        <div class="order-no">${escapeHtml(isAr ? `طلب رقم #${order.orderNumber}${isCancelled ? ' (ملغى)' : ''}` : `ORDER #${order.orderNumber}${isCancelled ? ' (CANCELLED)' : ''}`)}</div>
         <div class="date">${escapeHtml(created.toLocaleDateString())} · ${escapeHtml(created.toLocaleTimeString())}</div>
       </div>
 
       <div class="section">
         <div class="row bold"><span>${isAr ? 'نوع الطلب:' : 'TYPE:'}</span><span>${escapeHtml(typeLabel)}</span></div>
         <div class="row"><span>${isAr ? 'العميل:' : 'CUSTOMER:'}</span><span>${escapeHtml(order.customerName)}</span></div>
-        <div class="row"><span>${isAr ? 'الهاتف:' : 'PHONE:'}</span><span dir="ltr">${escapeHtml(order.customerPhone)}</span></div>
+        ${showCustPhone ? `<div class="row"><span>${isAr ? 'الهاتف:' : 'PHONE:'}</span><span dir="ltr">${escapeHtml(order.customerPhone)}</span></div>` : ''}
         ${
           order.fulfillmentType === 'delivery'
             ? `<div class="note"><strong>${isAr ? 'التوصيل:' : 'Delivery:'}</strong> ${escapeHtml(order.deliveryLocation || '')} — ${escapeHtml(order.buildingName || '')}${
@@ -675,24 +789,30 @@ export function printViaSystemThermalFrame(
       </div>
 
       <div class="section">
-        <div class="row head"><span>${isAr ? 'الصنف × الكمية' : 'ITEM x QTY'}</span><span>${isAr ? 'المجموع' : 'TOTAL'}</span></div>
+        <div class="row head"><span>${isAr ? 'الصنف × الكمية' : 'ITEM x QTY'}</span>${showPrices ? `<span>${isAr ? 'المجموع' : 'TOTAL'}</span>` : ''}</div>
         ${order.items
           .map(
             (it) => `
           <div class="item">
             <div class="row bold">
               <span>${it.quantity} × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
-              <span>${escapeHtml(order.currency)}${it.lineTotal.toFixed(2)}</span>
+              ${showPrices ? `<span>${escapeHtml(order.currency)}${it.lineTotal.toFixed(2)}</span>` : ''}
             </div>
-            <div class="unit">${escapeHtml(order.currency)}${it.finalUnitPrice.toFixed(2)}${
-              it.discountPercent > 0 ? ` (-${it.discountPercent}%)` : ''
-            }</div>
+            ${
+              showPrices
+                ? `<div class="unit">${escapeHtml(order.currency)}${it.finalUnitPrice.toFixed(2)}${
+                    it.discountPercent > 0 ? ` (-${it.discountPercent}%)` : ''
+                  }</div>`
+                : ''
+            }
           </div>`
           )
           .join('')}
       </div>
 
-      <div class="section">
+      ${
+        showPrices
+          ? `<div class="section">
         <div class="row"><span>${isAr ? 'المجموع الفرعي:' : 'Subtotal:'}</span><span>${escapeHtml(order.currency)}${order.subtotal.toFixed(2)}</span></div>
         ${
           order.totalDiscount > 0
@@ -700,12 +820,14 @@ export function printViaSystemThermalFrame(
             : ''
         }
         <div class="row grand"><span>${isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'}</span><span>${escapeHtml(order.currency)}${order.grandTotal.toFixed(2)}</span></div>
-      </div>
+      </div>`
+          : ''
+      }
 
       <div class="center foot">
-        <div class="bars">|||| || ||| |||| ||| ||||</div>
-        <div>${escapeHtml(order.orderNumber)}</div>
-        <div class="thanks">${escapeHtml(cfg?.footerNote || (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you — Menu Plus'))}</div>
+        ${showBarcode ? `<div class="bars">|||| || ||| |||| ||| ||||</div><div>${escapeHtml(order.orderNumber)}</div>` : ''}
+        ${showFooter && footerText ? `<div class="thanks">${escapeHtml(footerText)}</div>` : ''}
+        ${isCancelled ? `<div class="cancel-banner">${escapeHtml(isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***')}</div>` : ''}
       </div>
     </div>
   `;
@@ -723,6 +845,7 @@ export function printViaSystemThermalFrame(
   .sheet { width: ${paper === '58mm' ? '52mm' : '74mm'}; margin: 0 auto; padding: 4px 2px; }
   .center { text-align: center; }
   .pb { padding-bottom: 8px; border-bottom: 1px dashed #222; }
+  .cancel-banner { background: #000; color: #fff; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '13px'}; text-align: center; padding: 5px 4px; margin: 4px 0 6px; border: 2px solid #000; letter-spacing: 0.5px; }
   .title { font-size: ${paper === '58mm' ? '13px' : '16px'}; font-weight: 800; }
   .sub { font-size: 10px; color: #222; }
   .mono { font-family: monospace; font-size: 11px; }

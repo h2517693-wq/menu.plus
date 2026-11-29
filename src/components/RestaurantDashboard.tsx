@@ -551,6 +551,28 @@ export function RestaurantDashboard({
   const [printerFooterNote, setPrinterFooterNote] = useState(
     restaurant.printerConfig?.footerNote || ''
   );
+  const [paperShowHeaderNote, setPaperShowHeaderNote] = useState<boolean>(
+    restaurant.printerConfig?.showHeaderNote !== false
+  );
+  const [paperShowFooterNote, setPaperShowFooterNote] = useState<boolean>(
+    restaurant.printerConfig?.showFooterNote !== false
+  );
+  const [paperShowRestPhone, setPaperShowRestPhone] = useState<boolean>(
+    restaurant.printerConfig?.showRestaurantPhone !== false
+  );
+  const [paperShowRestAddr, setPaperShowRestAddr] = useState<boolean>(
+    restaurant.printerConfig?.showRestaurantAddress !== false
+  );
+  const [paperShowCustPhone, setPaperShowCustPhone] = useState<boolean>(
+    restaurant.printerConfig?.showCustomerPhone !== false
+  );
+  const [paperShowOrderBarcode, setPaperShowOrderBarcode] = useState<boolean>(
+    restaurant.printerConfig?.showOrderBarcode !== false
+  );
+  const [paperShowItemPrices, setPaperShowItemPrices] = useState<boolean>(
+    restaurant.printerConfig?.showItemPrices !== false
+  );
+  const [previewCancelledMode, setPreviewCancelledMode] = useState<boolean>(false);
   const [printerVendorId, setPrinterVendorId] = useState<number | undefined>(
     restaurant.printerConfig?.usbVendorId
   );
@@ -632,6 +654,13 @@ export function RestaurantDashboard({
   const [modalCategoryIds, setModalCategoryIds] = useState<string[]>([]);
   const [modalHeaderNote, setModalHeaderNote] = useState('');
   const [modalFooterNote, setModalFooterNote] = useState('');
+  const [modalShowHeaderNote, setModalShowHeaderNote] = useState(true);
+  const [modalShowFooterNote, setModalShowFooterNote] = useState(true);
+  const [modalShowRestPhone, setModalShowRestPhone] = useState(true);
+  const [modalShowRestAddr, setModalShowRestAddr] = useState(true);
+  const [modalShowCustPhone, setModalShowCustPhone] = useState(true);
+  const [modalShowOrderBarcode, setModalShowOrderBarcode] = useState(true);
+  const [modalShowItemPrices, setModalShowItemPrices] = useState(true);
   const [modalVendorId, setModalVendorId] = useState<number | undefined>(undefined);
   const [modalProductId, setModalProductId] = useState<number | undefined>(undefined);
   const [modalBaudRate, setModalBaudRate] = useState<number>(9600);
@@ -641,6 +670,13 @@ export function RestaurantDashboard({
   const [releasingTableId, setReleasingTableId] = useState<string | null>(null);
   const seenOrderIdsRef = useRef<{ restId: string; ids: Set<string> } | null>(null);
   const syncedRestIdRef = useRef<string | null>(null);
+
+  // Per-Restaurant Order Cancellation PIN (Owner Only Edit + Authorized Staff Usage)
+  const [brandCancellationCode, setBrandCancellationCode] = useState<string>(
+    restaurant.orderCancellationCode || '0000'
+  );
+  const [showBrandCancellationCode, setShowBrandCancellationCode] = useState<boolean>(false);
+  const [cancelCodeBusy, setCancelCodeBusy] = useState<boolean>(false);
 
   // Order Cancellation PIN Modal
   const [cancelModalOrder, setCancelModalOrder] = useState<CustomerOrder | null>(null);
@@ -766,6 +802,14 @@ export function RestaurantDashboard({
     setPrinterCopies(restaurant.printerConfig?.copies || 1);
     setPrinterHeaderNote(restaurant.printerConfig?.headerNote || '');
     setPrinterFooterNote(restaurant.printerConfig?.footerNote || '');
+    setPaperShowHeaderNote(restaurant.printerConfig?.showHeaderNote !== false);
+    setPaperShowFooterNote(restaurant.printerConfig?.showFooterNote !== false);
+    setPaperShowRestPhone(restaurant.printerConfig?.showRestaurantPhone !== false);
+    setPaperShowRestAddr(restaurant.printerConfig?.showRestaurantAddress !== false);
+    setPaperShowCustPhone(restaurant.printerConfig?.showCustomerPhone !== false);
+    setPaperShowOrderBarcode(restaurant.printerConfig?.showOrderBarcode !== false);
+    setPaperShowItemPrices(restaurant.printerConfig?.showItemPrices !== false);
+    setBrandCancellationCode(restaurant.orderCancellationCode || '0000');
     setPrinterVendorId(restaurant.printerConfig?.usbVendorId);
     setPrinterProductId(restaurant.printerConfig?.usbProductId);
     setPrinterBaudRate(restaurant.printerConfig?.serialBaudRate || 9600);
@@ -1898,6 +1942,9 @@ export function RestaurantDashboard({
         allowPickup,
         allowDineIn,
         orderAcceptanceMode,
+        ...(isOwner
+          ? { orderCancellationCode: brandCancellationCode.trim() || '0000' }
+          : {}),
         socialLinks: {
           telegram: socTelegram.trim(),
           facebook: socFacebook.trim(),
@@ -1913,6 +1960,99 @@ export function RestaurantDashboard({
       setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
     } finally {
       setBrandBusy(false);
+    }
+  };
+
+  const handleSaveOrderCancellationCode = async () => {
+    if (!isOwner || guardExpired()) return;
+    const clean = brandCancellationCode.trim();
+    if (clean.length < 3 || clean.length > 16) {
+      setStatusError(
+        isAr
+          ? 'كود إلغاء الطلبات يجب أن يتكون من 3 إلى 16 خانات.'
+          : 'Cancellation code must be 3–16 characters.'
+      );
+      return;
+    }
+    setCancelCodeBusy(true);
+    setStatusError('');
+    try {
+      await updateRestaurant(token, restaurant.id, { orderCancellationCode: clean });
+      await onRefresh(restaurant.id);
+      showNotice(
+        isAr
+          ? 'تم حفظ كود إلغاء الطلبات الخاص بمطعمك بنجاح.'
+          : 'Restaurant cancellation PIN updated.'
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حفظ كود الإلغاء.');
+    } finally {
+      setCancelCodeBusy(false);
+    }
+  };
+
+  const handleSavePaperProperties = async () => {
+    if (guardExpired()) return;
+    setPrinterBusy(true);
+    setStatusError('');
+    try {
+      const baseList: PrinterConfig[] =
+        printersList.length > 0
+          ? printersList
+          : [
+              {
+                id: 'prt_1',
+                registered: Boolean(restaurant.printerConfig?.registered),
+                printerName: printerName || (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer'),
+                connectionType: printerConnectionType || 'bridge',
+                paperWidth: printerPaperWidth || '80mm',
+                autoPrintNewOrders: printerAutoPrint,
+                autoCut: printerAutoCut,
+                copies: printerCopies || 1,
+                isPrimary: true,
+                categoryIds: [],
+                orderTypes: ['delivery', 'pickup', 'dine_in'],
+                printTrigger: 'on_create',
+              },
+            ];
+      const primaryIdx = Math.max(
+        0,
+        baseList.findIndex((p) => p.isPrimary)
+      );
+      const nextPrinters = baseList.map((p, idx) =>
+        idx === primaryIdx
+          ? {
+              ...p,
+              headerNote: printerHeaderNote.trim(),
+              footerNote: printerFooterNote.trim(),
+              showHeaderNote: paperShowHeaderNote,
+              showFooterNote: paperShowFooterNote,
+              showRestaurantPhone: paperShowRestPhone,
+              showRestaurantAddress: paperShowRestAddr,
+              showCustomerPhone: paperShowCustPhone,
+              showOrderBarcode: paperShowOrderBarcode,
+              showItemPrices: paperShowItemPrices,
+            }
+          : p
+      );
+      const primaryPrinter = nextPrinters[primaryIdx];
+      await updateRestaurant(token, restaurant.id, {
+        printerConfig: primaryPrinter,
+        printers: nextPrinters,
+      });
+      setPrintersList(nextPrinters);
+      await onRefresh(restaurant.id);
+      showNotice(
+        isAr
+          ? 'تم حفظ خصائص ومحتوى ورقة الفاتورة بنجاح.'
+          : 'Receipt paper properties saved.'
+      );
+    } catch (err) {
+      setStatusError(
+        err instanceof Error ? err.message : isAr ? 'تعذر حفظ خصائص الورقة.' : 'Failed to save paper settings.'
+      );
+    } finally {
+      setPrinterBusy(false);
     }
   };
 
@@ -1998,8 +2138,15 @@ export function RestaurantDashboard({
     setModalIsDefault(configuredPrinters.length === 0);
     setModalEnabled(true);
     setModalCategoryIds([]);
-    setModalHeaderNote('');
-    setModalFooterNote('');
+    setModalHeaderNote(printerHeaderNote || '');
+    setModalFooterNote(printerFooterNote || '');
+    setModalShowHeaderNote(paperShowHeaderNote);
+    setModalShowFooterNote(paperShowFooterNote);
+    setModalShowRestPhone(paperShowRestPhone);
+    setModalShowRestAddr(paperShowRestAddr);
+    setModalShowCustPhone(paperShowCustPhone);
+    setModalShowOrderBarcode(paperShowOrderBarcode);
+    setModalShowItemPrices(paperShowItemPrices);
     setModalVendorId(undefined);
     setModalProductId(undefined);
     setModalBaudRate(9600);
@@ -2030,6 +2177,13 @@ export function RestaurantDashboard({
     setModalCategoryIds(Array.isArray(p.categoryIds) ? p.categoryIds : []);
     setModalHeaderNote(p.headerNote || '');
     setModalFooterNote(p.footerNote || '');
+    setModalShowHeaderNote(p.showHeaderNote !== false);
+    setModalShowFooterNote(p.showFooterNote !== false);
+    setModalShowRestPhone(p.showRestaurantPhone !== false);
+    setModalShowRestAddr(p.showRestaurantAddress !== false);
+    setModalShowCustPhone(p.showCustomerPhone !== false);
+    setModalShowOrderBarcode(p.showOrderBarcode !== false);
+    setModalShowItemPrices(p.showItemPrices !== false);
     setModalVendorId(p.usbVendorId);
     setModalProductId(p.usbProductId);
     setModalBaudRate(p.serialBaudRate || 9600);
@@ -2104,6 +2258,13 @@ export function RestaurantDashboard({
       printTrigger: modalPrintTrigger,
       headerNote: modalHeaderNote.trim(),
       footerNote: modalFooterNote.trim(),
+      showHeaderNote: modalShowHeaderNote,
+      showFooterNote: modalShowFooterNote,
+      showRestaurantPhone: modalShowRestPhone,
+      showRestaurantAddress: modalShowRestAddr,
+      showCustomerPhone: modalShowCustPhone,
+      showOrderBarcode: modalShowOrderBarcode,
+      showItemPrices: modalShowItemPrices,
       ipAddress: useIp ? modalIpAddress.trim() : '',
       port: parsedPort,
       useLocalBridge: modalConnectionType === 'bridge' || modalConnectionType === 'network',
@@ -2160,6 +2321,15 @@ export function RestaurantDashboard({
       setPrinterAutoPrint(Boolean(primaryPrinter.autoPrintNewOrders));
       setPrinterAutoCut(primaryPrinter.autoCut !== false);
       setPrinterCopies(primaryPrinter.copies || 1);
+      setPrinterHeaderNote(primaryPrinter.headerNote || '');
+      setPrinterFooterNote(primaryPrinter.footerNote || '');
+      setPaperShowHeaderNote(primaryPrinter.showHeaderNote !== false);
+      setPaperShowFooterNote(primaryPrinter.showFooterNote !== false);
+      setPaperShowRestPhone(primaryPrinter.showRestaurantPhone !== false);
+      setPaperShowRestAddr(primaryPrinter.showRestaurantAddress !== false);
+      setPaperShowCustPhone(primaryPrinter.showCustomerPhone !== false);
+      setPaperShowOrderBarcode(primaryPrinter.showOrderBarcode !== false);
+      setPaperShowItemPrices(primaryPrinter.showItemPrices !== false);
       setPrinterIpAddress(primaryPrinter.ipAddress || '192.168.1.100');
       setPrinterPort(primaryPrinter.port || 9100);
       setPrinterModalOpen(false);
@@ -3907,6 +4077,65 @@ export function RestaurantDashboard({
                     <span>{isAr ? 'فتح صفحة الدلفري' : 'Open'}</span>
                   </a>
                 </div>
+              </div>
+
+              {/* Per-Restaurant Order Cancellation PIN Bar (Editable by Owner Only, Usable by Authorized Staff) */}
+              <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-extrabold text-[#F5EFE6]">
+                      {isAr ? 'كود إلغاء الطلبات الخاص بالمطعم' : 'Restaurant Order Cancellation PIN'}
+                    </div>
+                    <p className="text-[11px] text-[#A89D8D] mt-0.5">
+                      {isOwner
+                        ? isAr
+                          ? 'يُطلب هذا الكود عند إلغاء أي طلب. تغييره متاح لك (المالك) حصراً، ويمكن للمشرفين المخولين استخدامه.'
+                          : 'Required before cancelling any order. Only you (Owner) can change it; authorized supervisors can enter it to cancel.'
+                        : isAr
+                        ? 'إلغاء الطلبات يتطلب الكود السري المحدد من مالك المطعم (لا يمكن تغييره إلا من المالك).'
+                        : 'Order cancellation requires the owner-configured PIN (owner-only to change).'}
+                    </p>
+                  </div>
+                </div>
+
+                {isOwner ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <input
+                        type={showBrandCancellationCode ? 'text' : 'password'}
+                        dir="ltr"
+                        maxLength={16}
+                        value={brandCancellationCode}
+                        onChange={(e) => setBrandCancellationCode(e.target.value)}
+                        placeholder="0000"
+                        className="w-32 bg-[#191612] border border-[#2D261E] rounded-xl ps-3 pe-8 py-1.5 text-xs font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowBrandCancellationCode((v) => !v)}
+                        aria-label={showBrandCancellationCode ? 'Hide PIN' : 'Show PIN'}
+                        className="absolute inset-y-0 end-2 flex items-center text-[#A89D8D] hover:text-[#F5EFE6]"
+                      >
+                        {showBrandCancellationCode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cancelCodeBusy || isExpired}
+                      onClick={() => void handleSaveOrderCancellationCode()}
+                      className="px-3.5 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                    >
+                      {cancelCodeBusy ? '...' : isAr ? 'حفظ الكود' : 'Save PIN'}
+                    </button>
+                  </div>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-[#191612] border border-[#2D261E] text-[11px] font-bold text-amber-300">
+                    {isAr ? 'مقفل — للمالك فقط' : 'Owner-Only Setting'}
+                  </span>
+                )}
               </div>
 
               {/* Unified Incoming Order Acceptance Queue (Dine-In + Pickup + Delivery Together) */}
@@ -6387,6 +6616,52 @@ export function RestaurantDashboard({
                     </div>
                   </div>
 
+                  <div className="pt-4 border-t border-[#2D261E] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-[#F5EFE6] flex items-center gap-2">
+                          <KeyRound className="w-4 h-4 text-[#D4AF6A]" />
+                          <span>{isAr ? 'كود إلغاء الطلبات الخاص بالمطعم' : 'Restaurant Order Cancellation PIN'}</span>
+                        </div>
+                        <p className="text-xs text-[#A89D8D] mt-0.5">
+                          {isOwner
+                            ? isAr
+                              ? 'كود حماية لمنع إلغاء الطلبات بالخطأ. يملكه المالك حصراً ويمكن للمشرفين المخوّلين استخدامه عند إلغاء أي طلب (الافتراضي 0000).'
+                              : 'Owner-configured PIN required when you or an authorized supervisor cancel an order (default 0000).'
+                            : isAr
+                            ? 'يحدده مالك المطعم حصراً ولا يمكن تعديله من حساب المشرف.'
+                            : 'Configured exclusively by the restaurant owner.'}
+                        </p>
+                      </div>
+                      {!isOwner && (
+                        <span className="px-2.5 py-1 rounded-lg bg-[#191612] border border-[#2D261E] text-[11px] font-bold text-amber-300">
+                          {isAr ? 'للمالك حصراً' : 'Owner Only'}
+                        </span>
+                      )}
+                    </div>
+                    {isOwner && (
+                      <div className="relative max-w-xs">
+                        <input
+                          type={showBrandCancellationCode ? 'text' : 'password'}
+                          dir="ltr"
+                          maxLength={16}
+                          value={brandCancellationCode}
+                          onChange={(e) => setBrandCancellationCode(e.target.value)}
+                          placeholder="0000"
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl ps-3 pe-9 py-2 text-sm font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowBrandCancellationCode((v) => !v)}
+                          aria-label={showBrandCancellationCode ? 'Hide PIN' : 'Show PIN'}
+                          className="absolute inset-y-0 end-2.5 flex items-center text-[#A89D8D] hover:text-[#F5EFE6]"
+                        >
+                          {showBrandCancellationCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="submit"
                     disabled={brandBusy || isExpired}
@@ -6844,6 +7119,211 @@ export function RestaurantDashboard({
                             </div>
                           )}
                         </div>
+                        {/* Receipt Paper Customization Section ("خصائص ومحتوى ورقة الطابعة الحقيقية") */}
+                        <div className="bg-[#12100E] border border-[#D4AF6A]/35 rounded-2xl p-5 space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="text-sm font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                                <FileText className="w-4 h-4 text-[#D4AF6A]" />
+                                <span>
+                                  {isAr
+                                    ? 'خصائص ومحتوى ورقة الطابعة الحقيقية (تخصيص الفاتورة)'
+                                    : 'Physical Receipt Paper Properties & Custom Text'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#A89D8D] mt-0.5">
+                                {isAr
+                                  ? 'عدّل الكلام المطبوع أعلى وأسفل الفاتورة الحقيقية (بدلاً من «شكراً لزيارتكم») وتحكم بالعناصر الظاهرة على الورقة.'
+                                  : 'Customize what prints at the top/bottom of physical thermal receipts (replacing default thank-you note) and toggle fields.'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-xs font-bold text-[#E6DCCB]">
+                                  {isAr ? 'النص أعلى الفاتورة (اختياري)' : 'Top Receipt Header Note'}
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#A89D8D] cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={paperShowHeaderNote}
+                                    onChange={(e) => setPaperShowHeaderNote(e.target.checked)}
+                                    className="accent-[#D4AF6A] w-3.5 h-3.5"
+                                  />
+                                  <span>{isAr ? 'إظهار' : 'Show'}</span>
+                                </label>
+                              </div>
+                              <input
+                                type="text"
+                                maxLength={140}
+                                value={printerHeaderNote}
+                                onChange={(e) => setPrinterHeaderNote(e.target.value)}
+                                placeholder={
+                                  isAr
+                                    ? 'مثال: الرقم الضريبي 300123456 — فرع الرياض'
+                                    : 'e.g. VAT #300123456 — Main Branch'
+                                }
+                                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-xs font-bold text-[#E6DCCB]">
+                                  {isAr
+                                    ? 'النص أسفل الفاتورة (بدلاً من «شكراً لزيارتكم»)'
+                                    : 'Bottom Receipt Footer Text'}
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#A89D8D] cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={paperShowFooterNote}
+                                    onChange={(e) => setPaperShowFooterNote(e.target.checked)}
+                                    className="accent-[#D4AF6A] w-3.5 h-3.5"
+                                  />
+                                  <span>{isAr ? 'إظهار' : 'Show'}</span>
+                                </label>
+                              </div>
+                              <input
+                                type="text"
+                                maxLength={140}
+                                value={printerFooterNote}
+                                onChange={(e) => {
+                                  setPrinterFooterNote(e.target.value);
+                                  if (e.target.value.trim() && !paperShowFooterNote) {
+                                    setPaperShowFooterNote(true);
+                                  }
+                                }}
+                                placeholder={
+                                  isAr
+                                    ? 'اكتب عبارتك الخاصة (مثال: نتمنى لكم وجبة شهية)'
+                                    : 'Custom footer text (e.g. Enjoy your meal!)'
+                                }
+                                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                              />
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {(isAr
+                                  ? [
+                                      'نتمنى لكم وجبة شهية',
+                                      'أهلاً وسهلاً بكم دائماً',
+                                      'الأسعار شاملة الضريبة',
+                                    ]
+                                  : ['Enjoy your meal!', 'Welcome anytime!', 'Prices include VAT']
+                                ).map((preset) => (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() => {
+                                      setPrinterFooterNote(preset);
+                                      setPaperShowFooterNote(true);
+                                    }}
+                                    className="px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[10px] text-[#E6DCCB]"
+                                  >
+                                    {preset}
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPrinterFooterNote('');
+                                    setPaperShowFooterNote(false);
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-rose-950/50 border border-rose-500/35 text-[10px] text-rose-200 hover:bg-rose-900/60"
+                                >
+                                  {isAr ? 'إخفاء عبارة التذييل نهائياً' : 'Hide Footer'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="text-[#E6DCCB] font-semibold">
+                                {isAr ? 'إظهار هاتف المطعم' : 'Restaurant Phone'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={paperShowRestPhone}
+                                onChange={(e) => setPaperShowRestPhone(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="text-[#E6DCCB] font-semibold">
+                                {isAr ? 'إظهار عنوان المطعم' : 'Restaurant Address'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={paperShowRestAddr}
+                                onChange={(e) => setPaperShowRestAddr(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="text-[#E6DCCB] font-semibold">
+                                {isAr ? 'إظهار هاتف العميل' : 'Customer Phone'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={paperShowCustPhone}
+                                onChange={(e) => setPaperShowCustPhone(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="text-[#E6DCCB] font-semibold">
+                                {isAr ? 'إظهار الباركود والرقم' : 'Order Barcode'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={paperShowOrderBarcode}
+                                onChange={(e) => setPaperShowOrderBarcode(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="text-[#E6DCCB] font-semibold">
+                                {isAr ? 'إظهار الأسعار والإجمالي' : 'Show Item Prices'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={paperShowItemPrices}
+                                onChange={(e) => setPaperShowItemPrices(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="text-[#E6DCCB] font-semibold">
+                                {isAr ? 'إظهار عبارة أسفل الفاتورة' : 'Show Footer Text'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={paperShowFooterNote}
+                                onChange={(e) => setPaperShowFooterNote(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                            <span className="text-[11px] text-[#A89D8D]">
+                              {isAr
+                                ? 'تتحدث المعاينة الحية على الجانب تلقائياً أثناء التعديل.'
+                                : 'Live receipt preview updates automatically as you edit.'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={printerBusy || isExpired}
+                              onClick={() => void handleSavePaperProperties()}
+                              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{printerBusy ? '...' : isAr ? 'حفظ خصائص الورقة' : 'Save Paper Properties'}</span>
+                            </button>
+                          </div>
+                        </div>
                       </div>
 
                       {/* Right Column: Live 80mm / 58mm Receipt Paper Preview + Recent Print Log */}
@@ -6851,9 +7331,28 @@ export function RestaurantDashboard({
                         <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 space-y-3">
                           <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#D4AF6A]">
                             <span>{isAr ? 'معاينة حية لورق الفاتورة' : 'Live Thermal Paper Preview'}</span>
-                            <span className="font-mono-tabular">
-                              {printersList[0]?.paperWidth || printerPaperWidth}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewCancelledMode((v) => !v)}
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors ${
+                                  previewCancelledMode
+                                    ? 'bg-rose-950/80 border-rose-500/60 text-rose-200'
+                                    : 'bg-[#191612] border-[#2D261E] text-[#A89D8D] hover:text-[#F5EFE6]'
+                                }`}
+                              >
+                                {previewCancelledMode
+                                  ? isAr
+                                    ? 'عرض ملغى'
+                                    : 'Cancelled'
+                                  : isAr
+                                  ? 'معاينة ملغى'
+                                  : 'Preview Cancel'}
+                              </button>
+                              <span className="font-mono-tabular">
+                                {printersList[0]?.paperWidth || printerPaperWidth}
+                              </span>
+                            </div>
                           </div>
 
                           <div
@@ -6863,41 +7362,79 @@ export function RestaurantDashboard({
                                 : 'max-w-[290px]'
                             }`}
                           >
+                            {previewCancelledMode && (
+                              <div className="mb-2 py-1 px-2 bg-black text-white font-black text-[11px] text-center">
+                                {isAr ? '*** طلب ملغى · CANCELLED ***' : '*** ORDER CANCELLED ***'}
+                              </div>
+                            )}
                             <div className="text-center border-b border-dashed border-neutral-400 pb-2 space-y-0.5">
                               <div className="text-sm font-black">{restaurant.name}</div>
-                              {(printersList[0]?.headerNote || printerHeaderNote) && (
-                                <div className="text-[10px] text-neutral-700">
-                                  {printersList[0]?.headerNote || printerHeaderNote}
+                              {paperShowHeaderNote && printerHeaderNote.trim() && (
+                                <div className="text-[10px] text-neutral-700 font-semibold">
+                                  {printerHeaderNote.trim()}
                                 </div>
                               )}
-                              <div className="font-mono-tabular text-[10px] text-neutral-600">
-                                {restaurant.whatsappNumber || restaurant.phone}
+                              {paperShowRestPhone && (restaurant.whatsappNumber || restaurant.phone) && (
+                                <div className="font-mono-tabular text-[10px] text-neutral-600" dir="ltr">
+                                  {restaurant.whatsappNumber || restaurant.phone}
+                                </div>
+                              )}
+                              {paperShowRestAddr && restaurant.address && (
+                                <div className="text-[10px] text-neutral-600">{restaurant.address}</div>
+                              )}
+                              <div className="font-mono-tabular font-bold text-xs pt-1">
+                                #TEST-001 {previewCancelledMode ? (isAr ? '(ملغى)' : '(CANCELLED)') : ''}
                               </div>
-                              <div className="font-mono-tabular font-bold text-xs pt-1">#TEST-001</div>
+                            </div>
+                            <div className="py-1.5 border-b border-dashed border-neutral-400 text-[10px] space-y-0.5">
+                              <div className="flex justify-between">
+                                <span>{isAr ? 'العميل:' : 'Customer:'}</span>
+                                <span className="font-bold">{isAr ? 'عميل تجريبي' : 'Demo Guest'}</span>
+                              </div>
+                              {paperShowCustPhone && (
+                                <div className="flex justify-between">
+                                  <span>{isAr ? 'الهاتف:' : 'Phone:'}</span>
+                                  <span dir="ltr">+966500000000</span>
+                                </div>
+                              )}
                             </div>
                             <div className="py-2 border-b border-dashed border-neutral-400 space-y-1">
                               <div className="flex justify-between font-bold">
                                 <span>2 × ستيك واغيو مشوي</span>
-                                <span className="font-mono-tabular">{restaurant.currency}72.00</span>
+                                {paperShowItemPrices && (
+                                  <span className="font-mono-tabular">{restaurant.currency}72.00</span>
+                                )}
                               </div>
                               <div className="flex justify-between">
                                 <span>1 × عصير ليمون ونعناع</span>
-                                <span className="font-mono-tabular">{restaurant.currency}8.00</span>
+                                {paperShowItemPrices && (
+                                  <span className="font-mono-tabular">{restaurant.currency}8.00</span>
+                                )}
                               </div>
                             </div>
-                            <div className="py-2 flex justify-between font-black text-xs">
-                              <span>{isAr ? 'الإجمالي المستحق' : 'GRAND TOTAL'}</span>
-                              <span className="font-mono-tabular">{restaurant.currency}80.00</span>
-                            </div>
-                            <div className="text-center pt-1 text-[10px] text-neutral-700 border-t border-dashed border-neutral-400">
-                              <div className="font-mono-tabular tracking-widest font-bold py-1">
-                                |||| || ||| |||| |||
+                            {paperShowItemPrices && (
+                              <div className="py-2 flex justify-between font-black text-xs">
+                                <span>{isAr ? 'الإجمالي المستحق' : 'GRAND TOTAL'}</span>
+                                <span className="font-mono-tabular">{restaurant.currency}80.00</span>
                               </div>
-                              <div className="font-bold">
-                                {printersList[0]?.footerNote ||
-                                  printerFooterNote ||
-                                  (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you — Menu Plus')}
-                              </div>
+                            )}
+                            <div className="text-center pt-1 text-[10px] text-neutral-700 border-t border-dashed border-neutral-400 space-y-1">
+                              {paperShowOrderBarcode && (
+                                <div className="font-mono-tabular tracking-widest font-bold py-0.5">
+                                  |||| || ||| |||| |||
+                                </div>
+                              )}
+                              {paperShowFooterNote && (
+                                <div className="font-bold">
+                                  {printerFooterNote.trim() ||
+                                    (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you — Menu Plus')}
+                                </div>
+                              )}
+                              {previewCancelledMode && (
+                                <div className="font-black text-black">
+                                  {isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***'}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -7754,6 +8291,95 @@ export function RestaurantDashboard({
                                 </div>
                               </div>
                             )}
+
+                            {/* Paper Custom Header / Footer / Visibility inside Add/Edit Modal */}
+                            <div className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] space-y-3">
+                              <div className="font-bold text-[#D4AF6A] flex items-center gap-1.5">
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>
+                                  {isAr
+                                    ? 'خصائص ورقة الطابعة الحقيقية (أعلى وأسفل الفاتورة)'
+                                    : 'Receipt Paper Text & Field Options'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                                    {isAr ? 'نص أعلى الفاتورة' : 'Top Header Note'}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    maxLength={140}
+                                    value={modalHeaderNote}
+                                    onChange={(e) => setModalHeaderNote(e.target.value)}
+                                    placeholder={isAr ? 'مثال: الرقم الضريبي أو الفرع' : 'Header note'}
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                                    {isAr
+                                      ? 'نص أسفل الفاتورة (بدلاً من «شكراً لزيارتكم»)'
+                                      : 'Bottom Footer Note'}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    maxLength={140}
+                                    value={modalFooterNote}
+                                    onChange={(e) => setModalFooterNote(e.target.value)}
+                                    placeholder={isAr ? 'مثال: نتمنى لكم وجبة شهية' : 'Custom footer note'}
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-[#E6DCCB]">
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={modalShowRestPhone}
+                                    onChange={(e) => setModalShowRestPhone(e.target.checked)}
+                                    className="accent-[#D4AF6A]"
+                                  />
+                                  <span>{isAr ? 'هاتف المطعم' : 'Store Phone'}</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={modalShowCustPhone}
+                                    onChange={(e) => setModalShowCustPhone(e.target.checked)}
+                                    className="accent-[#D4AF6A]"
+                                  />
+                                  <span>{isAr ? 'هاتف العميل' : 'Customer Phone'}</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={modalShowItemPrices}
+                                    onChange={(e) => setModalShowItemPrices(e.target.checked)}
+                                    className="accent-[#D4AF6A]"
+                                  />
+                                  <span>{isAr ? 'الأسعار والإجمالي' : 'Item Prices'}</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={modalShowOrderBarcode}
+                                    onChange={(e) => setModalShowOrderBarcode(e.target.checked)}
+                                    className="accent-[#D4AF6A]"
+                                  />
+                                  <span>{isAr ? 'الباركود' : 'Barcode'}</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={modalShowFooterNote}
+                                    onChange={(e) => setModalShowFooterNote(e.target.checked)}
+                                    className="accent-[#D4AF6A]"
+                                  />
+                                  <span>{isAr ? 'النص السفلي' : 'Footer Text'}</span>
+                                </label>
+                              </div>
+                            </div>
 
                             {/* Bottom Switches: Default + Enabled */}
                             <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[#2D261E]">
@@ -9808,8 +10434,8 @@ export function RestaurantDashboard({
 
             <p className="text-xs text-[#A89D8D]">
               {isAr
-                ? 'أدخل كود إلغاء الطلبات المعتمد لإتمام إلغاء هذا الطلب:'
-                : 'Enter the platform cancellation code to cancel this order:'}
+                ? 'أدخل كود إلغاء الطلبات الخاص بهذا المطعم (المحدد من المالك) لإتمام الإلغاء:'
+                : 'Enter the owner-configured restaurant cancellation code to cancel this order:'}
             </p>
 
             <input

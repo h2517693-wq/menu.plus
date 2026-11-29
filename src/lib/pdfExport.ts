@@ -119,14 +119,28 @@ function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
 
 function renderOrderReceiptCanvas(
   order: CustomerOrder,
-  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'>,
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'> & Partial<Pick<Restaurant, 'address' | 'printerConfig'>>,
   lang: Language
 ): HTMLCanvasElement {
   const isAr = lang === 'ar';
+  const isCancelled = order.status === 'cancelled';
+  const cfg = restaurant.printerConfig;
+  const showRestPhone = cfg?.showRestaurantPhone !== false;
+  const showCustPhone = cfg?.showCustomerPhone !== false;
+  const showPrices = cfg?.showItemPrices !== false;
+  const showHeader = cfg?.showHeaderNote !== false && Boolean(cfg?.headerNote?.trim());
+  const showFooter = cfg?.showFooterNote !== false;
+  const footerText = cfg?.footerNote?.trim()
+    ? cfg.footerNote.trim()
+    : isAr
+    ? 'شكراً لطلبكم — منصة Menu Plus'
+    : 'Thank you — Menu Plus';
+
   const width = 640;
   const pad = 36;
   const lineH = 28;
-  const estimatedHeight = 520 + order.items.length * 64 + (order.fulfillmentType === 'delivery' ? 95 : 20);
+  const estimatedHeight =
+    560 + order.items.length * 64 + (order.fulfillmentType === 'delivery' ? 95 : 20) + (isCancelled ? 70 : 0);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -136,8 +150,8 @@ function renderOrderReceiptCanvas(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Top emerald accent bar
-  ctx.fillStyle = '#0B4F3C';
+  // Top accent bar (red when cancelled)
+  ctx.fillStyle = isCancelled ? '#B91C1C' : '#0B4F3C';
   ctx.fillRect(0, 0, width, 16);
 
   ctx.direction = isAr ? 'rtl' : 'ltr';
@@ -145,22 +159,49 @@ function renderOrderReceiptCanvas(
   const endX = isAr ? pad : width - pad;
 
   let y = 56;
+  if (isCancelled) {
+    ctx.fillStyle = '#B91C1C';
+    ctx.fillRect(pad, y - 28, width - pad * 2, 40);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 20px Cairo, sans-serif';
+    ctx.fillText(isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***', width / 2, y - 2);
+    y += 42;
+  }
+
   ctx.fillStyle = '#111827';
   ctx.textAlign = 'center';
   ctx.font = 'bold 28px Cairo, sans-serif';
   ctx.fillText(isAr ? restaurant.name : restaurant.nameEn, width / 2, y);
   y += 32;
 
-  if (restaurant.phone) {
+  if (showHeader && cfg?.headerNote) {
+    ctx.fillStyle = '#374151';
+    ctx.font = 'bold 15px Cairo, sans-serif';
+    ctx.fillText(cfg.headerNote.trim(), width / 2, y);
+    y += 24;
+  }
+
+  if (showRestPhone && restaurant.phone) {
     ctx.fillStyle = '#4B5563';
     ctx.font = '16px monospace';
     ctx.fillText(restaurant.phone, width / 2, y);
     y += 26;
   }
 
-  ctx.fillStyle = '#0B4F3C';
+  ctx.fillStyle = isCancelled ? '#B91C1C' : '#0B4F3C';
   ctx.font = 'bold 20px Cairo, sans-serif';
-  ctx.fillText(isAr ? `إيصال طلب مؤكد #${order.orderNumber}` : `CONFIRMED ORDER #${order.orderNumber}`, width / 2, y);
+  ctx.fillText(
+    isCancelled
+      ? isAr
+        ? `إيصال طلب ملغى #${order.orderNumber}`
+        : `CANCELLED ORDER #${order.orderNumber}`
+      : isAr
+      ? `إيصال طلب مؤكد #${order.orderNumber}`
+      : `CONFIRMED ORDER #${order.orderNumber}`,
+    width / 2,
+    y
+  );
   y += 24;
 
   ctx.fillStyle = '#6B7280';
@@ -201,7 +242,9 @@ function renderOrderReceiptCanvas(
 
   drawPair(isAr ? 'نوع الطلب:' : 'Type:', typeLabel, true);
   drawPair(isAr ? 'العميل:' : 'Customer:', order.customerName);
-  drawPair(isAr ? 'الهاتف:' : 'Phone:', order.customerPhone);
+  if (showCustPhone) {
+    drawPair(isAr ? 'الهاتف:' : 'Phone:', order.customerPhone);
+  }
 
   if (order.fulfillmentType === 'delivery') {
     ctx.textAlign = isAr ? 'right' : 'left';
@@ -227,8 +270,10 @@ function renderOrderReceiptCanvas(
   ctx.font = 'bold 14px Cairo, sans-serif';
   ctx.textAlign = isAr ? 'right' : 'left';
   ctx.fillText(isAr ? 'الصنف × الكمية' : 'ITEM x QTY', startX, y);
-  ctx.textAlign = isAr ? 'left' : 'right';
-  ctx.fillText(isAr ? 'المجموع' : 'TOTAL', endX, y);
+  if (showPrices) {
+    ctx.textAlign = isAr ? 'left' : 'right';
+    ctx.fillText(isAr ? 'المجموع' : 'TOTAL', endX, y);
+  }
   y += 26;
 
   for (const line of order.items) {
@@ -236,46 +281,54 @@ function renderOrderReceiptCanvas(
     ctx.font = 'bold 17px Cairo, sans-serif';
     ctx.textAlign = isAr ? 'right' : 'left';
     ctx.fillText(`${line.quantity} × ${isAr ? line.name : line.nameEn}`, startX, y);
-    ctx.textAlign = isAr ? 'left' : 'right';
-    ctx.fillText(`${order.currency}${line.lineTotal.toFixed(2)}`, endX, y);
+    if (showPrices) {
+      ctx.textAlign = isAr ? 'left' : 'right';
+      ctx.fillText(`${order.currency}${line.lineTotal.toFixed(2)}`, endX, y);
+    }
     y += 24;
 
-    ctx.fillStyle = '#6B7280';
-    ctx.font = '13px Cairo, sans-serif';
-    ctx.textAlign = isAr ? 'right' : 'left';
-    const unitTxt = `${isAr ? 'سعر الوحدة:' : 'Unit:'} ${order.currency}${line.finalUnitPrice.toFixed(2)}${
-      line.discountPercent > 0 ? ` (-${line.discountPercent}%)` : ''
-    }`;
-    ctx.fillText(unitTxt, startX, y);
-    y += 24;
+    if (showPrices) {
+      ctx.fillStyle = '#6B7280';
+      ctx.font = '13px Cairo, sans-serif';
+      ctx.textAlign = isAr ? 'right' : 'left';
+      const unitTxt = `${isAr ? 'سعر الوحدة:' : 'Unit:'} ${order.currency}${line.finalUnitPrice.toFixed(2)}${
+        line.discountPercent > 0 ? ` (-${line.discountPercent}%)` : ''
+      }`;
+      ctx.fillText(unitTxt, startX, y);
+      y += 24;
+    }
   }
 
   drawDivider();
 
-  drawPair(isAr ? 'المجموع قبل الخصم:' : 'Subtotal:', `${order.currency}${order.subtotal.toFixed(2)}`);
-  if (order.totalDiscount > 0) {
-    drawPair(isAr ? 'إجمالي الخصم:' : 'Discount:', `-${order.currency}${order.totalDiscount.toFixed(2)}`);
+  if (showPrices) {
+    drawPair(isAr ? 'المجموع قبل الخصم:' : 'Subtotal:', `${order.currency}${order.subtotal.toFixed(2)}`);
+    if (order.totalDiscount > 0) {
+      drawPair(isAr ? 'إجمالي الخصم:' : 'Discount:', `-${order.currency}${order.totalDiscount.toFixed(2)}`);
+    }
+    y += 4;
+    ctx.fillStyle = isCancelled ? '#B91C1C' : '#0B4F3C';
+    ctx.font = 'bold 22px Cairo, sans-serif';
+    ctx.textAlign = isAr ? 'right' : 'left';
+    ctx.fillText(isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:', startX, y);
+    ctx.textAlign = isAr ? 'left' : 'right';
+    ctx.fillText(`${order.currency}${order.grandTotal.toFixed(2)}`, endX, y);
+    y += 46;
   }
-  y += 4;
-  ctx.fillStyle = '#0B4F3C';
-  ctx.font = 'bold 22px Cairo, sans-serif';
-  ctx.textAlign = isAr ? 'right' : 'left';
-  ctx.fillText(isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:', startX, y);
-  ctx.textAlign = isAr ? 'left' : 'right';
-  ctx.fillText(`${order.currency}${order.grandTotal.toFixed(2)}`, endX, y);
-  y += 46;
 
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#6B7280';
-  ctx.font = '14px Cairo, sans-serif';
-  ctx.fillText(isAr ? 'شكراً لطلبكم — منصة Menu Plus' : 'Thank you — Menu Plus', width / 2, y);
+  if (showFooter && footerText) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#4B5563';
+    ctx.font = '14px Cairo, sans-serif';
+    ctx.fillText(footerText, width / 2, y);
+  }
 
   return canvas;
 }
 
 export function downloadOrderReceiptPdf(
   order: CustomerOrder,
-  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'>,
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'> & Partial<Pick<Restaurant, 'address' | 'printerConfig'>>,
   lang: Language
 ): void {
   const canvas = renderOrderReceiptCanvas(order, restaurant, lang);
@@ -286,7 +339,7 @@ export function downloadOrderReceiptPdf(
 
 export function downloadOrderReceiptPng(
   order: CustomerOrder,
-  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'>,
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'> & Partial<Pick<Restaurant, 'address' | 'printerConfig'>>,
   lang: Language
 ): void {
   const canvas = renderOrderReceiptCanvas(order, restaurant, lang);

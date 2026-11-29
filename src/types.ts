@@ -214,6 +214,13 @@ export interface PrinterConfig {
   printTrigger?: PrinterTriggerMode;
   headerNote?: string;
   footerNote?: string;
+  showHeaderNote?: boolean;
+  showFooterNote?: boolean;
+  showRestaurantPhone?: boolean;
+  showRestaurantAddress?: boolean;
+  showCustomerPhone?: boolean;
+  showOrderBarcode?: boolean;
+  showItemPrices?: boolean;
   ipAddress?: string;
   port?: number;
   useLocalBridge?: boolean;
@@ -278,6 +285,7 @@ export interface Restaurant {
   printerConfig?: PrinterConfig;
   printers?: PrinterConfig[];
   printerPairingToken?: string;
+  orderCancellationCode?: string;
   nextOrderSeq?: number;
   planId: PlanId;
   billingCycle: BillingCycle;
