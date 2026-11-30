@@ -142,7 +142,7 @@ export const BUSINESS_ACTIVITIES: ReadonlyArray<{
   { id: 'hotel_lounge', labelAr: 'فندق / لاونج ضيافة', labelEn: 'Hotel & Lounge' },
 ];
 
-export { COUNTRY_DIAL_CODES, type CountryDialCode } from './data/countryDialCodes';
+export { COUNTRY_DIAL_CODES, type CountryDialCode } from './data/countryDialCodes.ts';
 
 export interface PublicUser {
   id: string;
