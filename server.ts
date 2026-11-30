@@ -5314,7 +5314,18 @@ async function startServer(): Promise<void> {
       });
     }
   });
-
+app.get("/__/auth/handler", async (req, res) => {
+  try {
+    const qs = new URLSearchParams(req.query as any).toString();
+    const url = `https://menu-plus-53f63.firebaseapp.com/__/auth/handler?${qs}`;
+    const r = await fetch(url);
+    const html = await r.text();
+    res.set("Content-Type", "text/html; charset=utf-8");
+    res.send(html);
+  } catch (e) {
+    res.status(500).send("auth handler error");
+  }
+});
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
