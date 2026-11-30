@@ -33,6 +33,8 @@ import {
   type BusinessActivityType,
   type CloudPrintJob,
   type CustomerOrder,
+  type CustomerReview,
+  type FoodFaqItem,
   type FulfillmentType,
   type MenuCategory,
   type MenuItem,
@@ -1143,13 +1145,140 @@ async function startServer(): Promise<void> {
               };
             });
 
+    const reviews = latestDb.reviews
+      .filter((rv) => rv.restaurantId === restaurant.id && rv.visible !== false)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 40);
+    const foodFaqs = latestDb.foodFaqs
+      .filter((fq) => fq.restaurantId === restaurant.id && fq.visible !== false && fq.answered)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 40);
+
     res.json({
       restaurant,
       categories,
       items,
       tables,
+      reviews,
+      foodFaqs,
       menuLimited: access.isExpired,
     });
+  });
+
+  // Public customer review submission (appears immediately at menu bottom & in restaurant dashboard)
+  app.post('/api/public/menu/:slug/reviews', async (req, res) => {
+    const slug = sanitizeString(req.params.slug, 80);
+    const db = readDb();
+    const restaurant = db.restaurants.find((r) => r.slug === slug);
+    if (!restaurant) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (restaurant.allowCustomerReviews === false) {
+      res.status(403).json({ error: 'تقييم العملاء متوقف مؤقتاً لهذا المطعم.' });
+      return;
+    }
+
+    const customerName = sanitizeString(req.body?.customerName, 80);
+    const comment = sanitizeString(req.body?.comment, 500);
+    const rawRating = Number(req.body?.rating);
+    const rating = Number.isFinite(rawRating) ? Math.round(rawRating) : 0;
+
+    if (customerName.length < 2 || /^\d+$/.test(customerName)) {
+      res.status(400).json({ error: 'يرجى إدخال اسمك بشكل صحيح.' });
+      return;
+    }
+    if (rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'يرجى اختيار تقييم من 1 إلى 5 نجوم.' });
+      return;
+    }
+    if (comment.length < 3) {
+      res.status(400).json({ error: 'يرجى كتابة تعليق أو تقييم مختصر عن تجربتك.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const review: CustomerReview = {
+      id: `rev_${crypto.randomUUID().slice(0, 10)}`,
+      restaurantId: restaurant.id,
+      customerName,
+      rating,
+      comment,
+      visible: true,
+      createdAt: now,
+    };
+
+    await mutateDb((draft) => {
+      draft.reviews.push(review);
+      draft.notifications.push({
+        id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
+        restaurantId: restaurant.id,
+        type: 'review',
+        title: `تقييم عميل جديد (${rating}★) من ${customerName}`,
+        message: comment.slice(0, 140),
+        read: false,
+        refId: review.id,
+        createdAt: now,
+      });
+    });
+
+    res.status(201).json({ review });
+  });
+
+  // Public customer food question submission (appears in restaurant dashboard for owner/team reply)
+  app.post('/api/public/menu/:slug/questions', async (req, res) => {
+    const slug = sanitizeString(req.params.slug, 80);
+    const db = readDb();
+    const restaurant = db.restaurants.find((r) => r.slug === slug);
+    if (!restaurant) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (restaurant.allowFoodQuestions === false) {
+      res.status(403).json({ error: 'استقبال أسئلة العملاء حول الأكل متوقف مؤقتاً لهذا المطعم.' });
+      return;
+    }
+
+    const customerName = sanitizeString(req.body?.customerName, 80);
+    const question = sanitizeString(req.body?.question, 300);
+
+    if (customerName.length < 2 || /^\d+$/.test(customerName)) {
+      res.status(400).json({ error: 'يرجى إدخال اسمك بشكل صحيح.' });
+      return;
+    }
+    if (question.length < 4) {
+      res.status(400).json({ error: 'يرجى كتابة سؤالك حول الأكل أو المكونات بشكل واضح.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const faqItem: FoodFaqItem = {
+      id: `faq_${crypto.randomUUID().slice(0, 10)}`,
+      restaurantId: restaurant.id,
+      customerName,
+      question,
+      answer: '',
+      source: 'customer',
+      answered: false,
+      visible: true,
+      createdAt: now,
+    };
+
+    await mutateDb((draft) => {
+      draft.foodFaqs.push(faqItem);
+      draft.notifications.push({
+        id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
+        restaurantId: restaurant.id,
+        type: 'question',
+        title: `سؤال عميل حول الأكل من ${customerName}`,
+        message: question.slice(0, 140),
+        read: false,
+        refId: faqItem.id,
+        createdAt: now,
+      });
+    });
+
+    res.status(201).json({ faqItem });
   });
 
   // Public customer order submission (server calculates exact item prices & discounts)
@@ -2262,6 +2391,16 @@ async function startServer(): Promise<void> {
           .filter((w) => w.restaurantId === activeRestaurant.id)
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       : [];
+    const reviews = activeRestaurant
+      ? freshDb.reviews
+          .filter((rv) => rv.restaurantId === activeRestaurant.id)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
+    const foodFaqs = activeRestaurant
+      ? freshDb.foodFaqs
+          .filter((fq) => fq.restaurantId === activeRestaurant.id)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
 
     const supervisorPermissions = activeRestaurant
       ? getMemberPermissions(freshDb, activeRestaurant, user.id)
@@ -2282,6 +2421,8 @@ async function startServer(): Promise<void> {
       supervisors,
       supervisorPermissions,
       waiters,
+      reviews,
+      foodFaqs,
       trialDaysRemaining: access?.daysRemaining ?? 0,
       isSubscriptionExpired: access?.isExpired ?? false,
     });
@@ -2473,6 +2614,14 @@ async function startServer(): Promise<void> {
       typeof req.body?.allowDineIn === 'boolean'
         ? req.body.allowDineIn
         : target.allowDineIn !== false;
+    const allowCustomerReviews =
+      typeof req.body?.allowCustomerReviews === 'boolean'
+        ? req.body.allowCustomerReviews
+        : target.allowCustomerReviews !== false;
+    const allowFoodQuestions =
+      typeof req.body?.allowFoodQuestions === 'boolean'
+        ? req.body.allowFoodQuestions
+        : target.allowFoodQuestions !== false;
     const orderAcceptanceMode =
       req.body?.orderAcceptanceMode === 'auto' || req.body?.orderAcceptanceMode === 'manual'
         ? req.body.orderAcceptanceMode
@@ -2749,6 +2898,8 @@ async function startServer(): Promise<void> {
       r.allowDelivery = allowDelivery;
       r.allowPickup = allowPickup;
       r.allowDineIn = allowDineIn;
+      r.allowCustomerReviews = allowCustomerReviews;
+      r.allowFoodQuestions = allowFoodQuestions;
       r.orderAcceptanceMode = orderAcceptanceMode;
       r.printerConfig = nextPrinterConfig;
       r.printers = nextPrinters;
@@ -2766,6 +2917,180 @@ async function startServer(): Promise<void> {
           updated.ownerId === req.auth!.sub ? updated.orderCancellationCode || '0000' : undefined,
       },
     });
+  });
+
+  // Reply to or toggle visibility of a customer review
+  app.patch('/api/restaurant/:id/reviews/:reviewId', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const reviewId = sanitizeString(req.params.reviewId, 60);
+    const db = readDb();
+    const target = db.restaurants.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (!hasMemberPermission(db, target, req.auth!.sub, 'manageOrders') &&
+        !hasMemberPermission(db, target, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'ليست لديك صلاحية إدارة تقييمات العملاء.' });
+      return;
+    }
+
+    const updated = await mutateDb((draft) => {
+      const rv = draft.reviews.find((x) => x.id === reviewId && x.restaurantId === id);
+      if (!rv) return null;
+      if (req.body?.ownerReply !== undefined) {
+        const cleanReply = sanitizeString(req.body.ownerReply, 500);
+        rv.ownerReply = cleanReply || undefined;
+        rv.repliedAt = cleanReply ? new Date().toISOString() : undefined;
+      }
+      if (typeof req.body?.visible === 'boolean') {
+        rv.visible = req.body.visible;
+      }
+      return rv;
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'التقييم غير موجود.' });
+      return;
+    }
+    res.json({ review: updated });
+  });
+
+  app.delete('/api/restaurant/:id/reviews/:reviewId', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const reviewId = sanitizeString(req.params.reviewId, 60);
+    const db = readDb();
+    const target = db.restaurants.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (!hasMemberPermission(db, target, req.auth!.sub, 'manageSettings') && target.ownerId !== req.auth!.sub) {
+      res.status(403).json({ error: 'ليست لديك صلاحية حذف التقييم.' });
+      return;
+    }
+
+    const removed = await mutateDb((draft) => {
+      const idx = draft.reviews.findIndex((x) => x.id === reviewId && x.restaurantId === id);
+      if (idx === -1) return false;
+      draft.reviews.splice(idx, 1);
+      return true;
+    });
+    if (!removed) {
+      res.status(404).json({ error: 'التقييم غير موجود.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Create owner Food FAQ item directly
+  app.post('/api/restaurant/:id/faqs', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const db = readDb();
+    const target = db.restaurants.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (!hasMemberPermission(db, target, req.auth!.sub, 'manageMenu') &&
+        !hasMemberPermission(db, target, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'ليست لديك صلاحية إضافة أسئلة شائعة للمنيو.' });
+      return;
+    }
+
+    const question = sanitizeString(req.body?.question, 300);
+    const answer = sanitizeString(req.body?.answer, 600);
+    if (question.length < 4 || answer.length < 2) {
+      res.status(400).json({ error: 'يرجى إدخال السؤال والإجابة بشكل واضح.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const faqItem: FoodFaqItem = {
+      id: `faq_${crypto.randomUUID().slice(0, 10)}`,
+      restaurantId: id,
+      question,
+      answer,
+      source: 'owner',
+      answered: true,
+      visible: true,
+      createdAt: now,
+      answeredAt: now,
+    };
+    await mutateDb((draft) => {
+      draft.foodFaqs.push(faqItem);
+    });
+    res.status(201).json({ faqItem });
+  });
+
+  // Answer customer food question or edit FAQ item
+  app.patch('/api/restaurant/:id/faqs/:faqId', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const faqId = sanitizeString(req.params.faqId, 60);
+    const db = readDb();
+    const target = db.restaurants.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (!hasMemberPermission(db, target, req.auth!.sub, 'manageMenu') &&
+        !hasMemberPermission(db, target, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'ليست لديك صلاحية تعديل الأسئلة الشائعة.' });
+      return;
+    }
+
+    const updated = await mutateDb((draft) => {
+      const fq = draft.foodFaqs.find((x) => x.id === faqId && x.restaurantId === id);
+      if (!fq) return null;
+      if (req.body?.question !== undefined) {
+        const q = sanitizeString(req.body.question, 300);
+        if (q.length >= 4) fq.question = q;
+      }
+      if (req.body?.answer !== undefined) {
+        const ans = sanitizeString(req.body.answer, 600);
+        fq.answer = ans;
+        fq.answered = ans.length > 0;
+        fq.answeredAt = ans.length > 0 ? new Date().toISOString() : undefined;
+      }
+      if (typeof req.body?.visible === 'boolean') {
+        fq.visible = req.body.visible;
+      }
+      return fq;
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'السؤال غير موجود.' });
+      return;
+    }
+    res.json({ faqItem: updated });
+  });
+
+  app.delete('/api/restaurant/:id/faqs/:faqId', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const faqId = sanitizeString(req.params.faqId, 60);
+    const db = readDb();
+    const target = db.restaurants.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (!hasMemberPermission(db, target, req.auth!.sub, 'manageMenu') &&
+        !hasMemberPermission(db, target, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'ليست لديك صلاحية حذف هذا السؤال.' });
+      return;
+    }
+
+    const removed = await mutateDb((draft) => {
+      const idx = draft.foodFaqs.findIndex((x) => x.id === faqId && x.restaurantId === id);
+      if (idx === -1) return false;
+      draft.foodFaqs.splice(idx, 1);
+      return true;
+    });
+    if (!removed) {
+      res.status(404).json({ error: 'السؤال غير موجود.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // Owner-only Change / Reset Order Cancellation PIN using Old PIN -> New PIN

@@ -7,6 +7,8 @@ import {
 import type {
   BillingCycle,
   CustomerOrder,
+  CustomerReview,
+  FoodFaqItem,
   Language,
   MenuCategory,
   MenuItem,
@@ -63,6 +65,8 @@ export default function App() {
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [reservations, setReservations] = useState<TableReservation[]>([]);
   const [notifications, setNotifications] = useState<RestaurantNotification[]>([]);
+  const [reviews, setReviews] = useState<CustomerReview[]>([]);
+  const [foodFaqs, setFoodFaqs] = useState<FoodFaqItem[]>([]);
   const [supervisors, setSupervisors] = useState<RestaurantSupervisor[]>([]);
   const [waiters, setWaiters] = useState<RestaurantWaiter[]>([]);
   const [isOwner, setIsOwner] = useState<boolean>(true);
@@ -191,6 +195,8 @@ export default function App() {
     setOrders(data.orders || []);
     setReservations(data.reservations || []);
     setNotifications(data.notifications || []);
+    setReviews(data.reviews || []);
+    setFoodFaqs(data.foodFaqs || []);
     setSupervisors(data.supervisors || []);
     setSupervisorPermissions(data.supervisorPermissions || null);
     setWaiters(data.waiters || []);
@@ -232,6 +238,8 @@ export default function App() {
     setOrders([]);
     setReservations([]);
     setNotifications([]);
+    setReviews([]);
+    setFoodFaqs([]);
     setSupervisors([]);
     setSupervisorPermissions(null);
     setWaiters([]);
@@ -369,6 +377,8 @@ export default function App() {
           orders={orders}
           reservations={reservations}
           notifications={notifications}
+          reviews={reviews}
+          foodFaqs={foodFaqs}
           supervisors={supervisors}
           supervisorPermissions={supervisorPermissions}
           waiters={waiters}

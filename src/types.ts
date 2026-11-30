@@ -250,6 +250,8 @@ export interface Restaurant {
   allowDelivery?: boolean;
   allowPickup?: boolean;
   allowDineIn?: boolean;
+  allowCustomerReviews?: boolean;
+  allowFoodQuestions?: boolean;
   orderAcceptanceMode?: OrderAcceptanceMode;
   printerConfig?: PrinterConfig;
   printers?: PrinterConfig[];
@@ -507,10 +509,35 @@ export interface RestaurantWaiter {
   createdAt: string;
 }
 
+export interface CustomerReview {
+  id: string;
+  restaurantId: string;
+  customerName: string;
+  rating: number;
+  comment: string;
+  ownerReply?: string;
+  repliedAt?: string;
+  visible: boolean;
+  createdAt: string;
+}
+
+export interface FoodFaqItem {
+  id: string;
+  restaurantId: string;
+  question: string;
+  answer: string;
+  customerName?: string;
+  source: 'owner' | 'customer';
+  answered: boolean;
+  visible: boolean;
+  createdAt: string;
+  answeredAt?: string;
+}
+
 export interface RestaurantNotification {
   id: string;
   restaurantId: string;
-  type: 'order' | 'reservation';
+  type: 'order' | 'reservation' | 'review' | 'question';
   title: string;
   message: string;
   read: boolean;

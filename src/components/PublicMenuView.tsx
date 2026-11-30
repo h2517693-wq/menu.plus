@@ -4,12 +4,15 @@ import {
   BellRing,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   ExternalLink,
   FileDown,
   Flame,
+  HelpCircle,
   Instagram,
   Mail,
   MapPin,
@@ -20,6 +23,7 @@ import {
   Search,
   Send,
   ShoppingBag,
+  Star,
   Timer,
   Truck,
   Users,
@@ -33,12 +37,16 @@ import {
   lookupPublicOrder,
   remindPublicOrder,
   submitCustomerOrder,
+  submitPublicFoodQuestion,
+  submitPublicReview,
   submitTableReservation,
 } from '../lib/api';
 import { downloadReservationPdf } from '../lib/pdfExport';
 import type {
   AccentTheme,
   CustomerOrder,
+  CustomerReview,
+  FoodFaqItem,
   FulfillmentType,
   Language,
   MenuCategory,
@@ -285,9 +293,26 @@ export function PublicMenuView({
   const [categories, setCategories] = useState<MenuCategory[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
   const [tables, setTables] = useState<RestaurantTable[]>([]);
+  const [reviews, setReviews] = useState<CustomerReview[]>([]);
+  const [foodFaqs, setFoodFaqs] = useState<FoodFaqItem[]>([]);
   const [menuLimited, setMenuLimited] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  // Customer Reviews & Food FAQs interactive form state
+  const [reviewName, setReviewName] = useState('');
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [reviewSuccess, setReviewSuccess] = useState('');
+
+  const [openFaqId, setOpenFaqId] = useState<string | null>(null);
+  const [questionName, setQuestionName] = useState('');
+  const [questionText, setQuestionText] = useState('');
+  const [questionBusy, setQuestionBusy] = useState(false);
+  const [questionError, setQuestionError] = useState('');
+  const [questionSuccess, setQuestionSuccess] = useState('');
 
   const [sectionMode, setSectionMode] = useState<'menu' | 'tables'>('menu');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -399,6 +424,11 @@ export function PublicMenuView({
         setCategories(res.categories);
         setItems(res.items);
         setTables(res.tables || []);
+        setReviews(res.reviews || []);
+        setFoodFaqs(res.foodFaqs || []);
+        if (res.foodFaqs && res.foodFaqs.length > 0) {
+          setOpenFaqId((prev) => prev || res.foodFaqs![0].id);
+        }
         setMenuLimited(Boolean(res.menuLimited));
         if (res.menuLimited) {
           setSectionMode('menu');
@@ -581,6 +611,59 @@ export function PublicMenuView({
     }
   };
 
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restaurant) return;
+    setReviewError('');
+    setReviewSuccess('');
+    setReviewBusy(true);
+    try {
+      const res = await submitPublicReview(restaurant.slug, {
+        customerName: reviewName.trim(),
+        rating: reviewRating,
+        comment: reviewComment.trim(),
+      });
+      setReviews((prev) => [res.review, ...prev]);
+      setReviewName('');
+      setReviewRating(5);
+      setReviewComment('');
+      setReviewSuccess(
+        isAr
+          ? 'شكراً لك! تم نشر تقييمك وإرساله مباشرة إلى إدارة المطعم.'
+          : 'Thank you! Your review has been published and sent to the restaurant.'
+      );
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'تعذر إرسال التقييم.');
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleSubmitFoodQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restaurant) return;
+    setQuestionError('');
+    setQuestionSuccess('');
+    setQuestionBusy(true);
+    try {
+      await submitPublicFoodQuestion(restaurant.slug, {
+        customerName: questionName.trim(),
+        question: questionText.trim(),
+      });
+      setQuestionName('');
+      setQuestionText('');
+      setQuestionSuccess(
+        isAr
+          ? 'تم إرسال سؤالك إلى لوحة تحكم المطعم بنجاح، وسيظهر هنا مع الإجابة فور ردّ المطعم.'
+          : 'Your question was sent to the restaurant dashboard and will appear here once answered.'
+      );
+    } catch (err) {
+      setQuestionError(err instanceof Error ? err.message : 'تعذر إرسال السؤال.');
+    } finally {
+      setQuestionBusy(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#090807] flex items-center justify-center text-[#D4AF6A] text-sm">
@@ -624,6 +707,12 @@ export function PublicMenuView({
       restaurantMapHref ||
       hasAnySocial
   );
+  const allowCustomerReviews = restaurant.allowCustomerReviews !== false;
+  const allowFoodQuestions = restaurant.allowFoodQuestions !== false;
+  const averageRating =
+    reviews.length > 0
+      ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length
+      : 0;
 
   const allowedFulfillmentOptions = [
     restaurant.allowPickup !== false && { id: 'pickup' as const, ar: 'استلام من المطعم', en: 'Pickup' },
@@ -1791,6 +1880,251 @@ export function PublicMenuView({
                     </a>
                   )}
                 </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Bottom Customer Reviews & Food FAQs Section (always paired cleanly at menu bottom with links) */}
+      {(allowCustomerReviews || reviews.length > 0 || allowFoodQuestions || foodFaqs.length > 0) && (
+        <section className="max-w-5xl mx-auto px-4 sm:px-6 pb-10 pt-2 space-y-6 no-print">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            {/* Customer Reviews & Ratings */}
+            {(allowCustomerReviews || reviews.length > 0) && (
+              <div className={`p-5 sm:p-6 rounded-2xl border space-y-5 ${surfaceCard}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold flex items-center gap-2" style={customTextStyle}>
+                      <Star className={`w-4 h-4 fill-current ${theme.text}`} />
+                      <span>{isAr ? 'تقييمات وآراء العملاء' : 'Customer Reviews & Ratings'}</span>
+                    </h2>
+                    <p className={`text-xs mt-0.5 ${subText}`} style={customDescStyle}>
+                      {isAr
+                        ? 'شارك تجربتك حول جودة الطعام والخدمة ليصل رأيك مباشرة لإدارة المطعم.'
+                        : 'Share your dining experience directly with the restaurant team.'}
+                    </p>
+                  </div>
+                  {reviews.length > 0 && (
+                    <div className={`px-3 py-2 rounded-xl border text-center ${borderLine}`}>
+                      <div className={`text-lg font-extrabold font-mono-tabular flex items-center justify-center gap-1 ${theme.text}`}>
+                        <span>{averageRating.toFixed(1)}</span>
+                        <Star className="w-4 h-4 fill-current" />
+                      </div>
+                      <div className={`text-[11px] font-mono-tabular ${subText}`}>
+                        {reviews.length} {isAr ? 'تقييم' : 'reviews'}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {reviews.length > 0 ? (
+                  <div className="space-y-3 max-h-96 overflow-y-auto pe-1">
+                    {reviews.map((rev) => (
+                      <div key={rev.id} className={`p-3.5 rounded-xl border space-y-2 ${borderLine}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold" style={customTextStyle}>
+                            {rev.customerName}
+                          </span>
+                          <div className="flex items-center gap-0.5" dir="ltr" aria-label={`${rev.rating} stars`}>
+                            {[1, 2, 3, 4, 5].map((star) => (
+                              <Star
+                                key={star}
+                                className={`w-3.5 h-3.5 ${
+                                  star <= rev.rating
+                                    ? 'text-amber-400 fill-amber-400'
+                                    : isLight
+                                    ? 'text-neutral-300'
+                                    : 'text-[#3A3228]'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                        <p className={`text-xs leading-relaxed ${subText}`} style={customDescStyle}>
+                          {rev.comment}
+                        </p>
+                        {rev.ownerReply && (
+                          <div className={`p-2.5 rounded-lg border text-[11px] space-y-0.5 ${borderLine}`}>
+                            <div className={`font-bold ${theme.text}`}>
+                              {isAr ? `رد ${restaurant.name}:` : `Reply from ${restaurant.nameEn}:`}
+                            </div>
+                            <p className={subText}>{rev.ownerReply}</p>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className={`text-xs py-2 ${subText}`}>
+                    {isAr ? 'كن أول من يضيف تقييمه لهذا المطعم.' : 'Be the first to review this restaurant.'}
+                  </p>
+                )}
+
+                {allowCustomerReviews && (
+                  <form onSubmit={handleSubmitReview} className={`pt-4 border-t space-y-3 ${borderLine}`}>
+                    <div className="text-xs font-bold" style={customTextStyle}>
+                      {isAr ? 'أضف تقييمك الآن' : 'Leave Your Review'}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className={`text-xs ${subText}`}>
+                        {isAr ? 'اختر التقييم بالنجوم:' : 'Select star rating:'}
+                      </span>
+                      <div className="flex items-center gap-1" dir="ltr">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setReviewRating(star)}
+                            aria-label={`${star} stars`}
+                            className="p-1.5 rounded-lg hover:scale-110 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF6A]"
+                          >
+                            <Star
+                              className={`w-5 h-5 ${
+                                star <= reviewRating
+                                  ? 'text-amber-400 fill-amber-400'
+                                  : isLight
+                                  ? 'text-neutral-300'
+                                  : 'text-[#4B4135]'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={reviewName}
+                      onChange={(e) => setReviewName(e.target.value)}
+                      placeholder={isAr ? 'اسمك الكريم' : 'Your name'}
+                      className={`w-full border rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
+                    />
+                    <textarea
+                      rows={2}
+                      required
+                      minLength={3}
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder={isAr ? 'اكتب رأيك في الأكل والخدمة...' : 'Write your comment about food & service...'}
+                      className={`w-full border rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
+                    />
+                    {reviewError && <div className="text-xs text-rose-400 font-semibold">{reviewError}</div>}
+                    {reviewSuccess && <div className="text-xs text-emerald-500 font-semibold">{reviewSuccess}</div>}
+                    <button
+                      type="submit"
+                      disabled={reviewBusy}
+                      className={`w-full min-h-[42px] py-2.5 px-4 rounded-xl text-xs font-bold transition-colors disabled:opacity-60 ${theme.primary}`}
+                    >
+                      {reviewBusy
+                        ? isAr
+                          ? 'جاري إرسال التقييم...'
+                          : 'Submitting...'
+                        : isAr
+                        ? 'إرسال التقييم'
+                        : 'Submit Review'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {/* Food FAQs & Customer Food Questions */}
+            {(allowFoodQuestions || foodFaqs.length > 0) && (
+              <div className={`p-5 sm:p-6 rounded-2xl border space-y-5 ${surfaceCard}`}>
+                <div>
+                  <h2 className="text-base font-bold flex items-center gap-2" style={customTextStyle}>
+                    <HelpCircle className={`w-4 h-4 ${theme.text}`} />
+                    <span>{isAr ? 'أسئلة شائعة حول الأكل' : 'Food FAQs & Dish Questions'}</span>
+                  </h2>
+                  <p className={`text-xs mt-0.5 ${subText}`} style={customDescStyle}>
+                    {isAr
+                      ? 'إجابات حول المكونات والحلال والحساسية، أو أرسل سؤالك مباشرة للمطبخ.'
+                      : 'Answers about ingredients, dietary options, or ask the kitchen directly.'}
+                  </p>
+                </div>
+
+                {foodFaqs.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {foodFaqs.map((fq) => {
+                      const isOpen = openFaqId === fq.id;
+                      return (
+                        <div key={fq.id} className={`rounded-xl border overflow-hidden ${borderLine}`}>
+                          <button
+                            type="button"
+                            onClick={() => setOpenFaqId(isOpen ? null : fq.id)}
+                            className="w-full px-3.5 py-3 text-start flex items-center justify-between gap-2 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF6A]"
+                            style={customTextStyle}
+                          >
+                            <span>{fq.question}</span>
+                            {isOpen ? (
+                              <ChevronUp className={`w-4 h-4 shrink-0 ${theme.text}`} />
+                            ) : (
+                              <ChevronDown className={`w-4 h-4 shrink-0 ${subText}`} />
+                            )}
+                          </button>
+                          {isOpen && (
+                            <div className={`px-3.5 pb-3 pt-2 border-t text-xs leading-relaxed ${borderLine} ${subText}`} style={customDescStyle}>
+                              {fq.answer}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className={`text-xs py-2 ${subText}`}>
+                    {isAr
+                      ? 'لديك استفسار عن مكوّن أو طبق معين؟ أرسل سؤالك أدناه وسيرد عليك المطعم.'
+                      : 'Have a question about any dish or ingredient? Ask below!'}
+                  </p>
+                )}
+
+                {allowFoodQuestions && (
+                  <form onSubmit={handleSubmitFoodQuestion} className={`pt-4 border-t space-y-3 ${borderLine}`}>
+                    <div className="text-xs font-bold" style={customTextStyle}>
+                      {isAr ? 'هل لديك سؤال حول الأكل؟ اسأل المطعم' : 'Ask About Our Food'}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={questionName}
+                      onChange={(e) => setQuestionName(e.target.value)}
+                      placeholder={isAr ? 'اسمك الكريم' : 'Your name'}
+                      className={`w-full border rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
+                    />
+                    <textarea
+                      rows={2}
+                      required
+                      minLength={4}
+                      value={questionText}
+                      onChange={(e) => setQuestionText(e.target.value)}
+                      placeholder={
+                        isAr
+                          ? 'مثال: هل تتوفر خيارات خالية من الغلوتين أو المكسرات؟'
+                          : 'e.g. Do you offer gluten-free or nut-free options?'
+                      }
+                      className={`w-full border rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
+                    />
+                    {questionError && <div className="text-xs text-rose-400 font-semibold">{questionError}</div>}
+                    {questionSuccess && <div className="text-xs text-emerald-500 font-semibold">{questionSuccess}</div>}
+                    <button
+                      type="submit"
+                      disabled={questionBusy}
+                      className={`w-full min-h-[42px] py-2.5 px-4 rounded-xl border text-xs font-bold transition-colors disabled:opacity-60 ${theme.border} ${theme.bgSoft}`}
+                    >
+                      {questionBusy
+                        ? isAr
+                          ? 'جاري إرسال السؤال...'
+                          : 'Sending question...'
+                        : isAr
+                        ? 'إرسال السؤال للمطعم'
+                        : 'Send Food Question'}
+                    </button>
+                  </form>
+                )}
               </div>
             )}
           </div>

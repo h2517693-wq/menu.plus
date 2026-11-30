@@ -54,6 +54,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Star,
   Store,
   Timer,
   Trash2,
@@ -74,11 +75,14 @@ import {
   createCategory,
   createItem,
   createRestaurant,
+  createRestaurantFaq,
   createTable,
   createWaiter,
   deleteCategory,
   deleteItem,
   deleteNotification,
+  deleteRestaurantFaq,
+  deleteRestaurantReview,
   deleteTable,
   deleteWaiter,
   generatePrinterPairingToken,
@@ -94,6 +98,8 @@ import {
   updateOrderTracking,
   updateReservationStatus,
   updateRestaurant,
+  updateRestaurantFaq,
+  updateRestaurantReview,
   updateSupervisor,
   updateTable,
 } from '../lib/api';
@@ -125,6 +131,8 @@ import {
   type AccentTheme,
   type BillingCycle,
   type CustomerOrder,
+  type CustomerReview,
+  type FoodFaqItem,
   type Language,
   type MenuCategory,
   type MenuItem,
@@ -174,6 +182,8 @@ interface RestaurantDashboardProps {
   orders: CustomerOrder[];
   reservations: TableReservation[];
   notifications: RestaurantNotification[];
+  reviews?: CustomerReview[];
+  foodFaqs?: FoodFaqItem[];
   supervisors?: RestaurantSupervisor[];
   waiters?: RestaurantWaiter[];
   isOwner?: boolean;
@@ -197,6 +207,7 @@ type DashTab =
   | 'menu'
   | 'qr'
   | 'tables'
+  | 'reviews'
   | 'settings'
   | 'team'
   | 'billing'
@@ -343,6 +354,8 @@ export function RestaurantDashboard({
   orders,
   reservations,
   notifications,
+  reviews = [],
+  foodFaqs = [],
   supervisors = [],
   waiters = [],
   isOwner = true,
@@ -380,6 +393,8 @@ export function RestaurantDashboard({
         return memberPerms.manageSettings;
       case 'tables':
         return memberPerms.manageTables;
+      case 'reviews':
+        return memberPerms.manageOrders || memberPerms.manageMenu || memberPerms.manageSettings;
       case 'settings':
         return memberPerms.manageSettings || memberPerms.managePrinters;
       case 'team':
@@ -517,6 +532,12 @@ export function RestaurantDashboard({
   const [allowDelivery, setAllowDelivery] = useState(restaurant.allowDelivery !== false);
   const [allowPickup, setAllowPickup] = useState(restaurant.allowPickup !== false);
   const [allowDineIn, setAllowDineIn] = useState(restaurant.allowDineIn !== false);
+  const [allowCustomerReviews, setAllowCustomerReviews] = useState(
+    restaurant.allowCustomerReviews !== false
+  );
+  const [allowFoodQuestions, setAllowFoodQuestions] = useState(
+    restaurant.allowFoodQuestions !== false
+  );
   const [orderAcceptanceMode, setOrderAcceptanceMode] = useState<OrderAcceptanceMode>(
     restaurant.orderAcceptanceMode === 'auto' ? 'auto' : 'manual'
   );
@@ -527,6 +548,15 @@ export function RestaurantDashboard({
   const [socX, setSocX] = useState(restaurant.socialLinks?.x || '');
   const [socSnapchat, setSocSnapchat] = useState(restaurant.socialLinks?.snapchat || '');
   const [brandBusy, setBrandBusy] = useState(false);
+
+  // Customer Reviews & Food FAQs Dashboard Workspace State
+  const [reviewReplyDrafts, setReviewReplyDrafts] = useState<Record<string, string>>({});
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+  const [faqQuestionInput, setFaqQuestionInput] = useState('');
+  const [faqAnswerInput, setFaqAnswerInput] = useState('');
+  const [faqCreateBusy, setFaqCreateBusy] = useState(false);
+  const [faqAnswerDrafts, setFaqAnswerDrafts] = useState<Record<string, string>>({});
+  const [faqBusyId, setFaqBusyId] = useState<string | null>(null);
 
   // Physical Thermal Printer registration state
   const [printerRegistered, setPrinterRegistered] = useState(
@@ -793,6 +823,8 @@ export function RestaurantDashboard({
     setAllowDelivery(restaurant.allowDelivery !== false);
     setAllowPickup(restaurant.allowPickup !== false);
     setAllowDineIn(restaurant.allowDineIn !== false);
+    setAllowCustomerReviews(restaurant.allowCustomerReviews !== false);
+    setAllowFoodQuestions(restaurant.allowFoodQuestions !== false);
     setOrderAcceptanceMode(restaurant.orderAcceptanceMode === 'auto' ? 'auto' : 'manual');
     setSocTelegram(restaurant.socialLinks?.telegram || '');
     setSocFacebook(restaurant.socialLinks?.facebook || '');
@@ -1010,6 +1042,11 @@ export function RestaurantDashboard({
       o.status === 'out_for_delivery'
   ).length;
   const pendingResCount = reservations.filter((r) => r.status === 'pending').length;
+  const unansweredFoodQuestionsCount = foodFaqs.filter((q) => !q.answered).length;
+  const reviewsAverageScore = useMemo(() => {
+    if (reviews.length === 0) return 0;
+    return reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length;
+  }, [reviews]);
   const netSales = useMemo(
     () => orders.filter((o) => o.status !== 'cancelled').reduce((acc, o) => acc + o.grandTotal, 0),
     [orders]
@@ -1948,6 +1985,8 @@ export function RestaurantDashboard({
         allowDelivery,
         allowPickup,
         allowDineIn,
+        allowCustomerReviews,
+        allowFoodQuestions,
         orderAcceptanceMode,
         ...(isOwner
           ? { orderCancellationCode: brandCancellationCode.trim() || '0000' }
@@ -1967,6 +2006,131 @@ export function RestaurantDashboard({
       setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
     } finally {
       setBrandBusy(false);
+    }
+  };
+
+  const handleReplyToReview = async (reviewId: string) => {
+    if (guardExpired()) return;
+    setReviewBusyId(reviewId);
+    setStatusError('');
+    try {
+      await updateRestaurantReview(token, restaurant.id, reviewId, {
+        ownerReply: (reviewReplyDrafts[reviewId] ?? '').trim(),
+      });
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حفظ رد المطعم على التقييم.' : 'Review reply saved.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الرد.');
+    } finally {
+      setReviewBusyId(null);
+    }
+  };
+
+  const handleToggleReviewVisibility = async (rv: CustomerReview) => {
+    if (guardExpired()) return;
+    setReviewBusyId(rv.id);
+    setStatusError('');
+    try {
+      await updateRestaurantReview(token, restaurant.id, rv.id, { visible: !rv.visible });
+      await onRefresh(restaurant.id);
+      showNotice(
+        rv.visible
+          ? isAr
+            ? 'تم إخفاء التقييم من المنيو العام.'
+            : 'Review hidden from public menu.'
+          : isAr
+          ? 'تم إظهار التقييم في المنيو العام.'
+          : 'Review shown on public menu.'
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر تحديث التقييم.');
+    } finally {
+      setReviewBusyId(null);
+    }
+  };
+
+  const handleDeleteReview = async (reviewId: string) => {
+    if (guardExpired()) return;
+    setReviewBusyId(reviewId);
+    setStatusError('');
+    try {
+      await deleteRestaurantReview(token, restaurant.id, reviewId);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حذف التقييم.' : 'Review deleted.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حذف التقييم.');
+    } finally {
+      setReviewBusyId(null);
+    }
+  };
+
+  const handleCreateOwnerFaq = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (guardExpired()) return;
+    setFaqCreateBusy(true);
+    setStatusError('');
+    try {
+      await createRestaurantFaq(token, restaurant.id, {
+        question: faqQuestionInput.trim(),
+        answer: faqAnswerInput.trim(),
+      });
+      setFaqQuestionInput('');
+      setFaqAnswerInput('');
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تمت إضافة السؤال الشائع ونشره أسفل المنيو.' : 'Food FAQ published.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر إضافة السؤال.');
+    } finally {
+      setFaqCreateBusy(false);
+    }
+  };
+
+  const handleSaveFaqAnswer = async (faqId: string, overrideAnswer?: string) => {
+    if (guardExpired()) return;
+    const answerText = (overrideAnswer ?? faqAnswerDrafts[faqId] ?? '').trim();
+    if (!answerText) {
+      setStatusError(isAr ? 'يرجى كتابة الإجابة قبل الحفظ.' : 'Please enter an answer first.');
+      return;
+    }
+    setFaqBusyId(faqId);
+    setStatusError('');
+    try {
+      await updateRestaurantFaq(token, restaurant.id, faqId, { answer: answerText, visible: true });
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حفظ الإجابة ونشرها أسفل المنيو.' : 'FAQ answer saved and published.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الإجابة.');
+    } finally {
+      setFaqBusyId(null);
+    }
+  };
+
+  const handleToggleFaqVisibility = async (fq: FoodFaqItem) => {
+    if (guardExpired()) return;
+    setFaqBusyId(fq.id);
+    setStatusError('');
+    try {
+      await updateRestaurantFaq(token, restaurant.id, fq.id, { visible: !fq.visible });
+      await onRefresh(restaurant.id);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر تحديث الحالة.');
+    } finally {
+      setFaqBusyId(null);
+    }
+  };
+
+  const handleDeleteFaq = async (faqId: string) => {
+    if (guardExpired()) return;
+    setFaqBusyId(faqId);
+    setStatusError('');
+    try {
+      await deleteRestaurantFaq(token, restaurant.id, faqId);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حذف السؤال.' : 'FAQ removed.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حذف السؤال.');
+    } finally {
+      setFaqBusyId(null);
     }
   };
 
@@ -2713,6 +2877,13 @@ export function RestaurantDashboard({
           icon: Users,
           count: pendingResCount,
         },
+        {
+          id: 'reviews',
+          labelAr: 'تقييمات العملاء وأسئلة الأكل',
+          labelEn: 'Reviews & Food FAQs',
+          icon: Star,
+          count: unansweredFoodQuestionsCount,
+        },
       ],
     },
     {
@@ -2742,10 +2913,10 @@ export function RestaurantDashboard({
     {
       id: 'basics',
       icon: SlidersHorizontal,
-      titleAr: 'الأساسيات',
-      titleEn: 'Basics & Socials',
-      descAr: 'الاسم، الشعار، البريد الإلكتروني وهاتف التواصل، روابط السوشيال ميديا والواتساب اختيارياً، والعملة.',
-      descEn: 'Name, logo, email, contact phone, optional WhatsApp chat, social links & currency.',
+      titleAr: 'الأساسيات والموقع والتواصل',
+      titleEn: 'Basics, Location & Socials',
+      descAr: 'الاسم، الشعار، موقع المطعم والشارع والخريطة، روابط السوشيال ميديا، الواتساب، والعملة.',
+      descEn: 'Name, logo, street address & GPS pin, social media links, WhatsApp & currency.',
     },
     {
       id: 'appearance',
@@ -2758,10 +2929,10 @@ export function RestaurantDashboard({
     {
       id: 'integrations',
       icon: Sparkles,
-      titleAr: 'التسويق وقنوات التواصل',
-      titleEn: 'Marketing & Social Channels',
-      descAr: 'روابط تليجرام وفيسبوك وإنستغرام وإكس وسناب شات الخاصة بمطعمك.',
-      descEn: 'Your restaurant Telegram, Facebook, Instagram, X & Snapchat links.',
+      titleAr: 'قنوات التواصل وموقع المطعم',
+      titleEn: 'Social Channels & Location',
+      descAr: 'روابط إنستغرام وتيك توك وفيسبوك وتليجرام مع تحديد عنوان المطعم والشارع على الخريطة.',
+      descEn: 'Social media channels plus restaurant street address and GPS map pin.',
     },
     {
       id: 'hours',
@@ -3361,7 +3532,13 @@ export function RestaurantDashboard({
                         type="button"
                         onClick={() => {
                           setNotifOpen(false);
-                          switchTab(n.type === 'order' ? 'orders' : 'tables');
+                          switchTab(
+                            n.type === 'order'
+                              ? 'orders'
+                              : n.type === 'review' || n.type === 'question'
+                              ? 'reviews'
+                              : 'tables'
+                          );
                         }}
                         className="flex-1 text-start space-y-0.5 min-w-0"
                       >
@@ -5858,7 +6035,7 @@ export function RestaurantDashboard({
                           type="button"
                           onClick={() => {
                             if (card.id === 'integrations') {
-                              setSettingsSection('appearance');
+                              setSettingsSection('basics');
                             } else {
                               setSettingsSection(card.id);
                             }
@@ -6170,12 +6347,142 @@ export function RestaurantDashboard({
                     </div>
                   </div>
 
+                  {/* Restaurant Street Address & Interactive GPS Map Pin */}
+                  <div className="pt-4 border-t border-[#2D261E] space-y-4">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#F5EFE6] flex items-center gap-2">
+                        <MapPin className="w-4 h-4 text-[#D4AF6A]" />
+                        <span>
+                          {isAr
+                            ? 'موقع المطعم التفصيلي (المدينة، الشارع، والخريطة)'
+                            : 'Restaurant Street Address & GPS Map Pin'}
+                        </span>
+                      </h3>
+                      <p className="text-xs text-[#A89D8D] mt-0.5">
+                        {isAr
+                          ? 'أضف عنوان الشارع والحي وحدد نقطة المطعم على الخريطة ليظهر للعملاء أسفل المنيو مع روابط التواصل.'
+                          : 'Set your street address and pin your restaurant on the map to display below the menu.'}
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
+                        {isAr
+                          ? 'موقع المطعم (المدينة، الحي، اسم الشارع، والمعلم القريب)'
+                          : 'City, District, Street Address & Landmark'}
+                      </label>
+                      <input
+                        type="text"
+                        value={brandAddress}
+                        onChange={(e) => setBrandAddress(e.target.value)}
+                        placeholder={
+                          isAr
+                            ? 'مثال: دبي — شارع الشيخ زايد، بجوار محطة المترو، مبنى رقم 14'
+                            : 'e.g. Sheikh Zayed Rd, Building 14, Dubai'
+                        }
+                        className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[#E6DCCB]">
+                        {isAr
+                          ? 'تحديد موقع المطعم على الخريطة التفاعلية'
+                          : 'Pin Exact Restaurant Location on Interactive Map'}
+                      </div>
+                      <DeliveryMapPicker
+                        lang={lang}
+                        apiKey={config.googleMapsApiKey}
+                        lat={brandLat}
+                        lng={brandLng}
+                        onGpsError={(msg) => setStatusError(msg)}
+                        onSelectLocation={({ lat, lng, address }) => {
+                          setBrandLat(lat);
+                          setBrandLng(lng);
+                          setBrandGoogleMapsUrl(`https://www.google.com/maps?q=${lat},${lng}`);
+                          if (address && !brandAddress.trim()) {
+                            setBrandAddress(address);
+                          }
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
+                        {isAr
+                          ? 'رابط خرائط Google للمطعم (يُملأ تلقائياً من الخريطة أو يدوياً)'
+                          : 'Google Maps URL'}
+                      </label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={brandGoogleMapsUrl}
+                        onChange={(e) => setBrandGoogleMapsUrl(e.target.value)}
+                        placeholder="https://maps.google.com/?q=25.2048,55.2708"
+                        className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Public Menu Bottom Reviews & Food Questions Settings */}
+                  <div className="pt-4 border-t border-[#2D261E] space-y-3">
+                    <div className="text-sm font-bold text-[#F5EFE6]">
+                      {isAr
+                        ? 'تفاعلات العملاء أسفل المنيو (التقييمات والأسئلة الشائعة حول الأكل)'
+                        : 'Public Menu Customer Reviews & Food FAQs'}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allowCustomerReviews}
+                          onChange={(e) => setAllowCustomerReviews(e.target.checked)}
+                          className="mt-0.5 accent-[#D4AF6A]"
+                        />
+                        <span>
+                          <span className="block font-bold text-[#F5EFE6]">
+                            {isAr ? 'تفعيل تقييمات العملاء بالنجوم' : 'Enable Customer Star Reviews'}
+                          </span>
+                          <span className="block text-[11px] text-[#A89D8D] mt-0.5">
+                            {isAr
+                              ? 'تظهر التقييمات أسفل المنيو وتصل إشعاراتها للوحة التحكم.'
+                              : 'Displayed at menu bottom and routed to dashboard.'}
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allowFoodQuestions}
+                          onChange={(e) => setAllowFoodQuestions(e.target.checked)}
+                          className="mt-0.5 accent-[#D4AF6A]"
+                        />
+                        <span>
+                          <span className="block font-bold text-[#F5EFE6]">
+                            {isAr ? 'تفعيل الأسئلة الشائعة واستفسارات الأكل' : 'Enable Food FAQs & Customer Questions'}
+                          </span>
+                          <span className="block text-[11px] text-[#A89D8D] mt-0.5">
+                            {isAr
+                              ? 'اسمح للعملاء بالسؤال عن الأكل والرد عليهم من لوحة التحكم.'
+                              : 'Let guests ask about dishes and reply from your dashboard.'}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
                   <button
                     type="submit"
                     disabled={brandBusy || isExpired}
                     className="px-6 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-50"
                   >
-                    {brandBusy ? (isAr ? 'جاري الحفظ...' : 'Saving...') : isAr ? 'حفظ البيانات والروابط' : 'Save Details'}
+                    {brandBusy
+                      ? isAr
+                        ? 'جاري الحفظ...'
+                        : 'Saving...'
+                      : isAr
+                      ? 'حفظ البيانات والموقع والروابط'
+                      : 'Save Details, Location & Links'}
                   </button>
                 </form>
               )}
@@ -9886,6 +10193,414 @@ export function RestaurantDashboard({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TAB: CUSTOMER REVIEWS & FOOD FAQS DEDICATED WORKSPACE */}
+          {tab === 'reviews' && (
+            <div className="space-y-6">
+              <div className="p-5 sm:p-6 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xl font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                    <Star className="w-5 h-5 text-[#D4AF6A] fill-[#D4AF6A]" />
+                    <span>
+                      {isAr
+                        ? 'تقييمات العملاء والأسئلة الشائعة حول الأكل'
+                        : 'Customer Reviews & Food Questions'}
+                    </span>
+                  </h2>
+                  <p className="text-xs text-[#A89D8D] mt-1">
+                    {isAr
+                      ? 'كل تقييم أو سؤال يكتبه العميل أسفل المنيو يظهر هنا فوراً لترد عليه أو تنشر إجابته.'
+                      : 'Every review or food question submitted at the bottom of your menu appears here.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openSettingsCard('basics')}
+                    className="px-3.5 py-2 rounded-xl border border-[#2D261E] bg-[#191612] text-xs font-semibold text-[#E6DCCB] hover:border-[#D4AF6A]"
+                  >
+                    {isAr ? 'إعدادات الموقع والتفعيل' : 'Location & Visibility Settings'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPublicMenu(restaurant.slug)}
+                    className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                  >
+                    {isAr ? 'معاينة أسفل المنيو' : 'Preview on Live Menu'}
+                  </button>
+                </div>
+              </div>
+
+              {/* KPI Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-1">
+                  <div className="text-xs text-[#A89D8D]">{isAr ? 'إجمالي التقييمات' : 'Total Reviews'}</div>
+                  <div className="text-2xl font-extrabold font-mono-tabular text-[#F5EFE6]">
+                    {reviews.length}
+                  </div>
+                </div>
+                <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-1">
+                  <div className="text-xs text-[#A89D8D]">{isAr ? 'متوسط التقييم العام' : 'Average Rating'}</div>
+                  <div className="text-2xl font-extrabold font-mono-tabular text-[#D4AF6A] flex items-center gap-1.5">
+                    <span>{reviews.length > 0 ? reviewsAverageScore.toFixed(1) : '—'}</span>
+                    <Star className="w-5 h-5 fill-[#D4AF6A]" />
+                  </div>
+                </div>
+                <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-1">
+                  <div className="text-xs text-[#A89D8D]">
+                    {isAr ? 'أسئلة عملاء بانتظار الرد' : 'Pending Customer Questions'}
+                  </div>
+                  <div
+                    className={`text-2xl font-extrabold font-mono-tabular ${
+                      unansweredFoodQuestionsCount > 0 ? 'text-amber-400' : 'text-[#F5EFE6]'
+                    }`}
+                  >
+                    {unansweredFoodQuestionsCount}
+                  </div>
+                </div>
+                <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-1">
+                  <div className="text-xs text-[#A89D8D]">
+                    {isAr ? 'الأسئلة المنشورة أسفل المنيو' : 'Published Food FAQs'}
+                  </div>
+                  <div className="text-2xl font-extrabold font-mono-tabular text-emerald-400">
+                    {foodFaqs.filter((q) => q.answered && q.visible).length}
+                  </div>
+                </div>
+              </div>
+
+              {/* Pending Customer Food Questions */}
+              {unansweredFoodQuestionsCount > 0 && (
+                <div className="p-5 sm:p-6 rounded-2xl bg-[#12100E] border border-amber-500/45 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-base font-extrabold text-amber-300 flex items-center gap-2">
+                      <HelpCircle className="w-4 h-4" />
+                      <span>
+                        {isAr
+                          ? `أسئلة جديدة من العملاء حول الأكل (${unansweredFoodQuestionsCount})`
+                          : `New Customer Food Questions (${unansweredFoodQuestionsCount})`}
+                      </span>
+                    </h3>
+                    <span className="text-[11px] text-[#A89D8D]">
+                      {isAr
+                        ? 'اكتب الإجابة واضغط نشر لتظهر فوراً أسفل المنيو'
+                        : 'Reply to publish directly at the bottom of your menu'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {foodFaqs
+                      .filter((q) => !q.answered)
+                      .map((q) => {
+                        const busy = faqBusyId === q.id;
+                        const draftAns = faqAnswerDrafts[q.id] ?? '';
+                        return (
+                          <div
+                            key={q.id}
+                            className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-xs font-bold text-[#F5EFE6]">
+                                {q.customerName || (isAr ? 'عميل' : 'Guest')} —{' '}
+                                <span className="text-[#D4AF6A]">{q.question}</span>
+                              </div>
+                              <span className="text-[11px] font-mono-tabular text-[#8E8272]">
+                                {new Date(q.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                            <textarea
+                              rows={2}
+                              value={draftAns}
+                              onChange={(e) =>
+                                setFaqAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
+                              }
+                              placeholder={
+                                isAr
+                                  ? 'اكتب إجابة واضحة للعميل (ستُعرض مع السؤال أسفل المنيو)...'
+                                  : 'Write a clear answer to publish on your menu...'
+                              }
+                              className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                            />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={busy || isExpired}
+                                onClick={() => handleSaveFaqAnswer(q.id)}
+                                className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                              >
+                                {busy
+                                  ? '...'
+                                  : isAr
+                                  ? 'حفظ ونشر الإجابة أسفل المنيو'
+                                  : 'Save & Publish Answer'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy || isExpired}
+                                onClick={() => handleDeleteFaq(q.id)}
+                                className="px-3 py-2 rounded-xl border border-[#2D261E] text-xs text-rose-400 hover:bg-rose-950/40 disabled:opacity-50"
+                              >
+                                {isAr ? 'حذف' : 'Delete'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                {/* Customer Reviews List */}
+                <div className="p-5 sm:p-6 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-4">
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                      {isAr ? 'تقييمات العملاء الواردة' : 'Customer Reviews'}
+                    </h3>
+                    <p className="text-xs text-[#A89D8D] mt-0.5">
+                      {isAr
+                        ? 'أضف رد المطعم أو تحكم في إظهار/إخفاء أي تقييم.'
+                        : 'Reply to guests or toggle visibility on the public menu.'}
+                    </p>
+                  </div>
+
+                  {reviews.length === 0 ? (
+                    <div className="p-6 rounded-xl bg-[#191612] border border-[#2D261E] text-center text-xs text-[#8E8272]">
+                      {isAr
+                        ? 'لا توجد تقييمات عملاء حتى الآن. سيظهر هنا أي تقييم يرسله الزبون من أسفل المنيو.'
+                        : 'No customer reviews yet.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {reviews.map((rv) => {
+                        const busy = reviewBusyId === rv.id;
+                        const replyValue = reviewReplyDrafts[rv.id] ?? rv.ownerReply ?? '';
+                        return (
+                          <div
+                            key={rv.id}
+                            className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="space-y-0.5">
+                                <div className="text-xs font-bold text-[#F5EFE6] flex items-center gap-2">
+                                  <span>{rv.customerName}</span>
+                                  {!rv.visible && (
+                                    <span className="px-2 py-0.5 rounded bg-neutral-800 text-[10px] text-[#A89D8D]">
+                                      {isAr ? 'مخفي من المنيو' : 'Hidden'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] font-mono-tabular text-[#8E8272]">
+                                  {new Date(rv.createdAt).toLocaleString()}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-0.5" dir="ltr">
+                                {[1, 2, 3, 4, 5].map((s) => (
+                                  <Star
+                                    key={s}
+                                    className={`w-3.5 h-3.5 ${
+                                      s <= rv.rating ? 'text-amber-400 fill-amber-400' : 'text-[#3A3228]'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+
+                            <p className="text-xs text-[#E6DCCB] leading-relaxed">{rv.comment}</p>
+
+                            <div className="space-y-2 pt-2 border-t border-[#2D261E]">
+                              <input
+                                type="text"
+                                value={replyValue}
+                                onChange={(e) =>
+                                  setReviewReplyDrafts((prev) => ({
+                                    ...prev,
+                                    [rv.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={
+                                  isAr ? 'اكتب رد المطعم على العميل (اختياري)...' : 'Write owner reply...'
+                                }
+                                className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={busy || isExpired}
+                                  onClick={() => handleReplyToReview(rv.id)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-[11px] font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                                >
+                                  {isAr ? 'حفظ الرد' : 'Save Reply'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || isExpired}
+                                  onClick={() => handleToggleReviewVisibility(rv)}
+                                  className="px-3 py-1.5 rounded-lg border border-[#2D261E] text-[11px] text-[#E6DCCB] hover:border-[#D4AF6A] disabled:opacity-50"
+                                >
+                                  {rv.visible
+                                    ? isAr
+                                      ? 'إخفاء من المنيو'
+                                      : 'Hide'
+                                    : isAr
+                                    ? 'إظهار في المنيو'
+                                    : 'Show'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || isExpired}
+                                  onClick={() => handleDeleteReview(rv.id)}
+                                  className="px-3 py-1.5 rounded-lg border border-[#2D261E] text-[11px] text-rose-400 hover:bg-rose-950/40 disabled:opacity-50 ms-auto"
+                                >
+                                  {isAr ? 'حذف' : 'Delete'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Owner Add Food FAQ + Published FAQs */}
+                <div className="p-5 sm:p-6 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-5">
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                      {isAr ? 'الأسئلة الشائعة حول الأكل' : 'Food FAQs Manager'}
+                    </h3>
+                    <p className="text-xs text-[#A89D8D] mt-0.5">
+                      {isAr
+                        ? 'أضف أسئلة متكررة حول مكونات الأطباق أو الحلال أو التوصيل لتظهر أسفل المنيو.'
+                        : 'Publish FAQs about ingredients, halal, allergens, or preparation.'}
+                    </p>
+                  </div>
+
+                  <form
+                    onSubmit={handleCreateOwnerFaq}
+                    className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-3"
+                  >
+                    <div className="text-xs font-bold text-[#D4AF6A]">
+                      {isAr ? 'إضافة سؤال وإجابة جديدين' : 'Add New Food FAQ'}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      minLength={4}
+                      value={faqQuestionInput}
+                      onChange={(e) => setFaqQuestionInput(e.target.value)}
+                      placeholder={
+                        isAr
+                          ? 'مثال: هل جميع اللحوم طازجة وحلال 100%؟'
+                          : 'e.g. Are all meats 100% halal & fresh?'
+                      }
+                      className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                    <textarea
+                      rows={2}
+                      required
+                      minLength={2}
+                      value={faqAnswerInput}
+                      onChange={(e) => setFaqAnswerInput(e.target.value)}
+                      placeholder={
+                        isAr
+                          ? 'مثال: نعم، جميع اللحوم والدجاج لدينا طازجة يومياً وذبح حلال معتمد.'
+                          : 'e.g. Yes, all meats are fresh daily and certified halal.'
+                      }
+                      className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={faqCreateBusy || isExpired}
+                      className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                    >
+                      {faqCreateBusy
+                        ? '...'
+                        : isAr
+                        ? 'إضافة ونشر أسفل المنيو'
+                        : 'Add & Publish FAQ'}
+                    </button>
+                  </form>
+
+                  <div className="space-y-3">
+                    {foodFaqs.filter((q) => q.answered).length === 0 ? (
+                      <div className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] text-center text-xs text-[#8E8272]">
+                        {isAr ? 'لا توجد أسئلة منشورة بعد.' : 'No published FAQs yet.'}
+                      </div>
+                    ) : (
+                      foodFaqs
+                        .filter((q) => q.answered)
+                        .map((fq) => {
+                          const busy = faqBusyId === fq.id;
+                          const draftAnswer = faqAnswerDrafts[fq.id] ?? fq.answer;
+                          return (
+                            <div
+                              key={fq.id}
+                              className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-2.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#F5EFE6]">{fq.question}</span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#12100E] border border-[#2D261E] text-[#D4AF6A]">
+                                  {fq.source === 'customer'
+                                    ? isAr
+                                      ? `سؤال من ${fq.customerName || 'عميل'}`
+                                      : `From ${fq.customerName || 'Guest'}`
+                                    : isAr
+                                    ? 'إدارة المطعم'
+                                    : 'Restaurant'}
+                                </span>
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={draftAnswer}
+                                onChange={(e) =>
+                                  setFaqAnswerDrafts((prev) => ({
+                                    ...prev,
+                                    [fq.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#E6DCCB] focus:outline-none focus:border-[#D4AF6A]"
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={busy || isExpired}
+                                  onClick={() => handleSaveFaqAnswer(fq.id, draftAnswer)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-[11px] font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                                >
+                                  {isAr ? 'تحديث الإجابة' : 'Update Answer'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || isExpired}
+                                  onClick={() => handleToggleFaqVisibility(fq)}
+                                  className="px-3 py-1.5 rounded-lg border border-[#2D261E] text-[11px] text-[#E6DCCB] hover:border-[#D4AF6A] disabled:opacity-50"
+                                >
+                                  {fq.visible
+                                    ? isAr
+                                      ? 'إخفاء من المنيو'
+                                      : 'Hide'
+                                    : isAr
+                                    ? 'إظهار في المنيو'
+                                    : 'Show'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || isExpired}
+                                  onClick={() => handleDeleteFaq(fq.id)}
+                                  className="px-3 py-1.5 rounded-lg border border-[#2D261E] text-[11px] text-rose-400 hover:bg-rose-950/40 disabled:opacity-50 ms-auto"
+                                >
+                                  {isAr ? 'حذف' : 'Delete'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </main>

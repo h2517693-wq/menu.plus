@@ -5,6 +5,8 @@ import type {
   BusinessActivityType,
   CloudPrintJob,
   CustomerOrder,
+  CustomerReview,
+  FoodFaqItem,
   FulfillmentType,
   MenuCategory,
   MenuItem,
@@ -57,9 +59,31 @@ export function fetchPublicMenu(slug: string): Promise<{
   categories: MenuCategory[];
   items: MenuItem[];
   tables: RestaurantTable[];
+  reviews?: CustomerReview[];
+  foodFaqs?: FoodFaqItem[];
   menuLimited?: boolean;
 }> {
   return apiRequest(`/api/public/menu/${encodeURIComponent(slug)}`);
+}
+
+export function submitPublicReview(
+  slug: string,
+  payload: { customerName: string; rating: number; comment: string }
+): Promise<{ review: CustomerReview }> {
+  return apiRequest(`/api/public/menu/${encodeURIComponent(slug)}/reviews`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function submitPublicFoodQuestion(
+  slug: string,
+  payload: { customerName: string; question: string }
+): Promise<{ faqItem: FoodFaqItem }> {
+  return apiRequest(`/api/public/menu/${encodeURIComponent(slug)}/questions`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function submitCustomerOrder(
@@ -308,6 +332,8 @@ export function fetchMyWorkspace(
   orders: CustomerOrder[];
   reservations: TableReservation[];
   notifications: RestaurantNotification[];
+  reviews?: CustomerReview[];
+  foodFaqs?: FoodFaqItem[];
   supervisors?: RestaurantSupervisor[];
   supervisorPermissions?: SupervisorPermissions | null;
   waiters?: RestaurantWaiter[];
@@ -368,6 +394,8 @@ export function updateRestaurant(
     allowDelivery: boolean;
     allowPickup: boolean;
     allowDineIn: boolean;
+    allowCustomerReviews: boolean;
+    allowFoodQuestions: boolean;
     orderAcceptanceMode: OrderAcceptanceMode;
     printerConfig: PrinterConfig;
     printers: PrinterConfig[];
@@ -388,6 +416,77 @@ export function updateRestaurant(
       method: 'PATCH',
       body: JSON.stringify(payload),
     },
+    token
+  );
+}
+
+export function updateRestaurantReview(
+  token: string,
+  restaurantId: string,
+  reviewId: string,
+  payload: { ownerReply?: string; visible?: boolean }
+): Promise<{ review: CustomerReview }> {
+  return apiRequest(
+    `/api/restaurant/${encodeURIComponent(restaurantId)}/reviews/${encodeURIComponent(reviewId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function deleteRestaurantReview(
+  token: string,
+  restaurantId: string,
+  reviewId: string
+): Promise<{ ok: boolean }> {
+  return apiRequest(
+    `/api/restaurant/${encodeURIComponent(restaurantId)}/reviews/${encodeURIComponent(reviewId)}`,
+    { method: 'DELETE' },
+    token
+  );
+}
+
+export function createRestaurantFaq(
+  token: string,
+  restaurantId: string,
+  payload: { question: string; answer: string }
+): Promise<{ faqItem: FoodFaqItem }> {
+  return apiRequest(
+    `/api/restaurant/${encodeURIComponent(restaurantId)}/faqs`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function updateRestaurantFaq(
+  token: string,
+  restaurantId: string,
+  faqId: string,
+  payload: { question?: string; answer?: string; visible?: boolean }
+): Promise<{ faqItem: FoodFaqItem }> {
+  return apiRequest(
+    `/api/restaurant/${encodeURIComponent(restaurantId)}/faqs/${encodeURIComponent(faqId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function deleteRestaurantFaq(
+  token: string,
+  restaurantId: string,
+  faqId: string
+): Promise<{ ok: boolean }> {
+  return apiRequest(
+    `/api/restaurant/${encodeURIComponent(restaurantId)}/faqs/${encodeURIComponent(faqId)}`,
+    { method: 'DELETE' },
     token
   );
 }

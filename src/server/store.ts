@@ -7,6 +7,8 @@ import type {
   BusinessActivityType,
   CloudPrintJob,
   CustomerOrder,
+  CustomerReview,
+  FoodFaqItem,
   MenuCategory,
   MenuItem,
   OrderAcceptanceMode,
@@ -97,6 +99,8 @@ export interface DatabaseSchema {
   supervisors: RestaurantSupervisor[];
   waiters: RestaurantWaiter[];
   printJobs: CloudPrintJob[];
+  reviews: CustomerReview[];
+  foodFaqs: FoodFaqItem[];
   platformSettings: PlatformSettings;
 }
 
@@ -320,6 +324,8 @@ function buildInitialSeed(): DatabaseSchema {
     allowDelivery: true,
     allowPickup: true,
     allowDineIn: true,
+    allowCustomerReviews: true,
+    allowFoodQuestions: true,
     orderAcceptanceMode: 'manual',
     printerConfig: createDefaultPrinterConfig(),
     printers: [],
@@ -331,6 +337,54 @@ function buildInitialSeed(): DatabaseSchema {
     viewsCount: 1420,
     createdAt: now,
   };
+
+  const showcaseReviews: CustomerReview[] = [
+    {
+      id: `rev_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId: showcaseRestaurantId,
+      customerName: 'عبدالله المنصور',
+      rating: 5,
+      comment: 'موزة الضأن بالزعفران ممتازة والتقديم راقٍ جداً، والطلب وصل ساخناً.',
+      ownerReply: 'سعيدون بتجربتك معنا أستاذ عبدالله، أهلاً بك دائماً.',
+      repliedAt: now,
+      visible: true,
+      createdAt: now,
+    },
+    {
+      id: `rev_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId: showcaseRestaurantId,
+      customerName: 'سارة العتيبي',
+      rating: 5,
+      comment: 'الكنافة بالفستق طازجة جداً وسرعة التوصيل ممتازة.',
+      visible: true,
+      createdAt: now,
+    },
+  ];
+
+  const showcaseFoodFaqs: FoodFaqItem[] = [
+    {
+      id: `faq_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId: showcaseRestaurantId,
+      question: 'هل جميع اللحوم والدجاج حلال وطازجة يومياً؟',
+      answer: 'نعم، جميع اللحوم والدجاج لدينا حلال 100% ومذبوحة وفق الشريعة الإسلامية وتُحضّر طازجة يومياً.',
+      source: 'owner',
+      answered: true,
+      visible: true,
+      createdAt: now,
+      answeredAt: now,
+    },
+    {
+      id: `faq_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId: showcaseRestaurantId,
+      question: 'هل تتوفر خيارات قليلة البهارات أو خالية من المكسرات عند الطلب؟',
+      answer: 'بالتأكيد، يمكنك كتابة أي ملاحظة حساسية أو تفضيل بدرجة الحرارة في خانة الملاحظات وسيهتم المطبخ بذلك فوراً.',
+      source: 'owner',
+      answered: true,
+      visible: true,
+      createdAt: now,
+      answeredAt: now,
+    },
+  ];
 
   return {
     users: [],
@@ -345,6 +399,8 @@ function buildInitialSeed(): DatabaseSchema {
     supervisors: [],
     waiters: [],
     printJobs: [],
+    reviews: showcaseReviews,
+    foodFaqs: showcaseFoodFaqs,
     platformSettings: {
       whatsappChannelUrl: 'https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46',
       instagramUrl: 'https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr',
@@ -423,6 +479,8 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
       allowDelivery: r.allowDelivery !== false,
       allowPickup: r.allowPickup !== false,
       allowDineIn: r.allowDineIn !== false,
+      allowCustomerReviews: r.allowCustomerReviews !== false,
+      allowFoodQuestions: r.allowFoodQuestions !== false,
       orderAcceptanceMode: (r.orderAcceptanceMode === 'auto' ? 'auto' : 'manual') as OrderAcceptanceMode,
       printerConfig: basePrinter,
       printers: normalizedPrinters,
@@ -460,6 +518,8 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
     supervisors: Array.isArray(parsed.supervisors) ? parsed.supervisors : [],
     waiters: Array.isArray(parsed.waiters) ? parsed.waiters : [],
     printJobs: Array.isArray(parsed.printJobs) ? parsed.printJobs : [],
+    reviews: Array.isArray(parsed.reviews) ? parsed.reviews : seed.reviews,
+    foodFaqs: Array.isArray(parsed.foodFaqs) ? parsed.foodFaqs : seed.foodFaqs,
     platformSettings: {
       ...seed.platformSettings,
       ...(parsed.platformSettings || {}),
