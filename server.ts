@@ -5314,14 +5314,16 @@ async function startServer(): Promise<void> {
       });
     }
   });
-app.get("/__/auth/handler", async (req, res) => {
+app.use("/__", async (req, res) => {
   try {
     const qs = new URLSearchParams(req.query as any).toString();
-    const url = `https://menu-plus-53f63.firebaseapp.com/__/auth/handler?${qs}`;
-    const r = await fetch(url);
-    const html = await r.text();
-    res.set("Content-Type", "text/html; charset=utf-8");
-    res.send(html);
+    const url = `https://menu-plus-53f63.firebaseapp.com${req.path}${qs ? "?" + qs : ""}`;
+    const r = await fetch(url, { headers: { "User-Agent": req.headers["user-agent"] || "" } });
+    const body = await r.text();
+    res.status(r.status);
+    const ct = r.headers.get("content-type");
+    if (ct) res.set("Content-Type", ct);
+    res.send(body);
   } catch (e) {
     res.status(500).send("auth handler error");
   }
