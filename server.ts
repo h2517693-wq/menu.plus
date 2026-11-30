@@ -5314,20 +5314,7 @@ async function startServer(): Promise<void> {
       });
     }
   });
-app.use("/__", async (req, res) => {
-  try {
-    const qs = new URLSearchParams(req.query as any).toString();
-    const url = `https://menu-plus-53f63.firebaseapp.com${req.path}${qs ? "?" + qs : ""}`;
-    const r = await fetch(url, { headers: { "User-Agent": req.headers["user-agent"] || "" } });
-    const body = await r.text();
-    res.status(r.status);
-    const ct = r.headers.get("content-type");
-    if (ct) res.set("Content-Type", ct);
-    res.send(body);
-  } catch (e) {
-    res.status(500).send("auth handler error");
-  }
-});
+
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
