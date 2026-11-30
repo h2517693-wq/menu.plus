@@ -327,11 +327,11 @@ export function AdminIntegrationsModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto no-print">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-2.5 sm:p-4 overflow-y-auto overflow-x-hidden no-print">
       <div
         className={`w-full ${
           adminToken ? 'max-w-6xl' : 'max-w-xl'
-        } bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 sm:p-7 my-6 relative text-[#F5EFE6] shadow-2xl`}
+        } bg-[#12100E] border border-[#2D261E] rounded-2xl p-4 sm:p-7 my-auto relative text-[#F5EFE6] shadow-2xl overflow-x-hidden`}
       >
         <button
           type="button"

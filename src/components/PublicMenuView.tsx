@@ -633,7 +633,7 @@ export function PublicMenuView({
 
   return (
     <div
-      className={`min-h-screen pb-28 transition-colors ${isLight ? 'text-neutral-900' : 'text-[#F5EFE6]'}`}
+      className={`min-h-screen pb-28 transition-colors overflow-x-hidden ${isLight ? 'text-neutral-900' : 'text-[#F5EFE6]'}`}
       style={{ backgroundColor: bgHex }}
     >
       {/* Top return & track order bar */}
@@ -1449,8 +1449,8 @@ export function PublicMenuView({
 
       {/* Order Checkout Modal */}
       {checkoutOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto no-print">
-          <div className="w-full max-w-lg bg-[#12100E] text-[#F5EFE6] border border-[#2D261E] rounded-2xl p-6 sm:p-8 my-8 relative">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto overflow-x-hidden no-print">
+          <div className="w-full max-w-lg bg-[#12100E] text-[#F5EFE6] border border-[#2D261E] rounded-2xl p-4 sm:p-8 my-auto relative">
             <button
               type="button"
               onClick={() => setCheckoutOpen(false)}
@@ -1471,13 +1471,13 @@ export function PublicMenuView({
             <form onSubmit={handlePlaceOrder} className="space-y-4">
               {/* Fulfillment Mode Selector */}
               {allowedFulfillmentOptions.length > 0 && (
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                   {allowedFulfillmentOptions.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() => setFulfillmentType(opt.id)}
-                      className={`py-2.5 px-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${
+                      className={`py-2.5 px-1.5 sm:px-2 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors leading-tight ${
                         fulfillmentType === opt.id
                           ? theme.primary + ' border-transparent'
                           : 'bg-[#090807] border-[#2D261E] text-[#A89D8D] hover:text-[#F5EFE6]'
@@ -1819,11 +1819,11 @@ export function PublicMenuView({
         const modalHasDiscount = inspectedItem.discountPercent > 0;
         return (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 overflow-y-auto no-print"
+            className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/85 p-3 sm:p-4 overflow-y-auto overflow-x-hidden no-print"
             onClick={() => setInspectedItem(null)}
           >
             <div
-              className="w-full max-w-xl bg-[#12100E] text-[#F5EFE6] border border-[#2D261E] rounded-2xl overflow-hidden shadow-2xl my-6"
+              className="w-full max-w-xl bg-[#12100E] text-[#F5EFE6] border border-[#2D261E] rounded-2xl overflow-hidden shadow-2xl my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="relative h-64 sm:h-80 bg-[#090807] overflow-hidden">
@@ -1996,11 +1996,11 @@ export function PublicMenuView({
       {/* Customer My Orders & Live Lookup Modal */}
       {myOrdersOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 overflow-y-auto no-print"
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/85 p-3 sm:p-4 overflow-y-auto overflow-x-hidden no-print"
           onClick={() => setMyOrdersOpen(false)}
         >
           <div
-            className="w-full max-w-xl bg-[#12100E] text-[#F5EFE6] border border-[#2D261E] rounded-2xl p-6 space-y-5 my-6 shadow-2xl"
+            className="w-full max-w-xl bg-[#12100E] text-[#F5EFE6] border border-[#2D261E] rounded-2xl p-4 sm:p-6 space-y-5 my-auto shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3 border-b border-[#2D261E] pb-3.5">

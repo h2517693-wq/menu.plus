@@ -8,10 +8,13 @@
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   }
 
+  html,
   body {
     font-family: var(--font-sans);
     background-color: #090807;
     color: #F5EFE6;
+    overflow-x: hidden;
+    max-width: 100%;
   }
 }
 

@@ -70,6 +70,8 @@ export function CheckoutModal({
   } | null>(null);
   const [preparingHosted, setPreparingHosted] = useState(false);
   const [verifyingHosted, setVerifyingHosted] = useState(false);
+  const [autoPollingHosted, setAutoPollingHosted] = useState(false);
+  const [showAltCheckout, setShowAltCheckout] = useState(false);
 
   const paypalContainerRef = useRef<HTMLDivElement | null>(null);
   const renderedKeyRef = useRef<string>('');
@@ -119,13 +121,69 @@ export function CheckoutModal({
     if (!open) {
       renderedKeyRef.current = '';
       setHostedOrder(null);
+      setAutoPollingHosted(false);
+      setShowAltCheckout(false);
       return;
     }
     setError('');
     setNotice('');
     setDone(false);
+    setAutoPollingHosted(false);
+    setShowAltCheckout(false);
     prepareHostedCheckout();
   }, [open, planId, billingCycle, prepareHostedCheckout]);
+
+  // Automatic verification on tab return / focus / interval when using external fallback
+  useEffect(() => {
+    if (!open || done || !hostedOrder?.orderId || !autoPollingHosted) return;
+    let active = true;
+    let busy = false;
+
+    const tryAutoCapture = async () => {
+      if (!active || busy) return;
+      busy = true;
+      try {
+        const captured = await capturePayPalOrder(token, {
+          orderId: hostedOrder.orderId,
+          restaurantId: restaurant.id,
+          planId,
+          billingCycle,
+        });
+        if (!active) return;
+        setDone(true);
+        setAutoPollingHosted(false);
+        setError('');
+        setNotice('');
+        onSuccessRef.current(captured.restaurant);
+      } catch {
+        // Still awaiting payment completion in PayPal — continue automatic silent checks
+      } finally {
+        busy = false;
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void tryAutoCapture();
+      }
+    };
+    const onFocus = () => {
+      void tryAutoCapture();
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = window.setInterval(() => {
+      void tryAutoCapture();
+    }, 3000);
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
+    };
+  }, [open, done, hostedOrder?.orderId, autoPollingHosted, token, restaurant.id, planId, billingCycle]);
 
   useEffect(() => {
     if (
@@ -196,17 +254,19 @@ export function CheckoutModal({
             }
           },
           onCancel: () => {
+            setShowAltCheckout(true);
             setNotice(
               isAr
-                ? 'أُغلقت نافذة الدفع المنبثقة. إذا أُغلقت تلقائياً داخل المعاينة، استخدم زر «فتح بوابة الدفع في نافذة مستقلة» بالأسفل لإدخال البطاقة براحتك.'
-                : 'Checkout window closed. If your browser blocked the popup inside the preview, use the standalone checkout button below.'
+                ? 'تم إيقاف النافذة مؤقتاً. يمكنك إعادة الضغط على زر الدفع أعلاه أو استخدام رابط المتصفح البديل بالأسفل.'
+                : 'Payment window closed. Click PayPal / Card above again or use the alternative checkout button below.'
             );
           },
           onError: () => {
+            setShowAltCheckout(true);
             setNotice(
               isAr
-                ? 'تعذر فتح نافذة البطاقة المضمّنة داخل الإطار. يمكنك إتمام الدفع بالبطاقة فوراً عبر زر «فتح بوابة الدفع في نافذة مستقلة» بالأسفل.'
-                : 'Inline popup could not stay open inside the embedded frame. Use the standalone checkout link below to pay with card or PayPal.'
+                ? 'إذا لم تفتح نافذة البطاقة داخل متصفحك، يمكنك إتمام الدفع عبر الرابط السريع بالأسفل وسيتم تفعيل باقتك تلقائياً.'
+                : 'If the inline card popup is blocked on your browser, use the quick link below and your plan will unlock automatically.'
             );
           },
         })
@@ -294,15 +354,15 @@ export function CheckoutModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-lg bg-[#12100E] border border-[#2D261E] rounded-2xl overflow-hidden shadow-2xl my-8 relative">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/75 backdrop-blur-xs p-2.5 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-lg bg-[#12100E] border border-[#2D261E] rounded-2xl overflow-hidden shadow-2xl my-auto">
         {/* Menu Plus Obsidian & Champagne Gold Top Strip */}
-        <div className="bg-[#191612] px-6 py-5 text-[#F5EFE6] flex items-center justify-between gap-4 border-b border-[#D4AF6A]/45">
-          <div>
+        <div className="bg-[#191612] px-4 sm:px-6 py-4 sm:py-5 text-[#F5EFE6] flex items-center justify-between gap-3 border-b border-[#D4AF6A]/45">
+          <div className="min-w-0">
             <div className="text-[11px] font-semibold text-[#D4AF6A] tracking-wide">
               MENU PLUS · SECURE CHECKOUT
             </div>
-            <h3 className="text-xl font-extrabold mt-0.5 text-[#F5EFE6]">
+            <h3 className="text-lg sm:text-xl font-extrabold mt-0.5 text-[#F5EFE6]">
               {isAr ? 'بوابة الدفع وإتمام الاشتراك' : 'Subscription Checkout'}
             </h3>
           </div>
@@ -310,13 +370,13 @@ export function CheckoutModal({
             type="button"
             onClick={onClose}
             aria-label={isAr ? 'إغلاق' : 'Close'}
-            className="p-2 rounded-xl bg-[#12100E] border border-[#2D261E] text-[#A89D8D] hover:text-[#F5EFE6] hover:border-[#D4AF6A] transition-colors"
+            className="p-2 rounded-xl bg-[#12100E] border border-[#2D261E] text-[#A89D8D] hover:text-[#F5EFE6] hover:border-[#D4AF6A] transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 sm:p-7">
+        <div className="p-4 sm:p-7 max-h-[82vh] overflow-y-auto">
           {done ? (
             <div className="py-6 text-center space-y-4">
               <div className="w-14 h-14 rounded-2xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 flex items-center justify-center mx-auto">
@@ -382,22 +442,22 @@ export function CheckoutModal({
                   <div className="p-3.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/35 space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#D4AF6A]">
                       <span className="inline-flex items-center gap-1.5">
-                        <ShieldCheck className="w-4 h-4" />
+                        <ShieldCheck className="w-4 h-4 shrink-0" />
                         <span>
                           {isAr
-                            ? `بوابة الدفع جاهزة (${config.paypalMode === 'live' ? 'دفع فعلي Live' : 'تجريبي'})`
-                            : `Checkout Ready (${config.paypalMode})`}
+                            ? 'دفع إلكتروني آمن عبر PayPal والبطاقة البنكية'
+                            : 'Secured Digital Checkout (PayPal & Cards)'}
                         </span>
                       </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-[#E6DCCB]">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#E6DCCB] shrink-0">
                         <Lock className="w-3 h-3 text-[#D4AF6A]" />
                         <span>SSL</span>
                       </span>
                     </div>
                     <p className="text-xs text-[#E6DCCB] leading-relaxed">
                       {isAr
-                        ? 'اختر الدفع عبر PayPal أو البطاقة البنكية (Visa / Mastercard). وفي حال أُغلقت نافذة البطاقة داخل الإطار، استخدم زر النافذة المستقلة بالأسفل.'
-                        : 'Pay with PayPal or Visa / Mastercard. If the inline card popup is blocked inside this frame, use the standalone checkout link below.'}
+                        ? 'أكمل الدفع مباشرة من الأزرار بالأسفل (PayPal أو بطاقة Visa / Mastercard)، وسيتم تفعيل باقتك تلقائياً فور الدفع.'
+                        : 'Pay directly below using PayPal or Visa / Mastercard; your subscription activates automatically once completed.'}
                     </p>
                   </div>
 
@@ -407,77 +467,78 @@ export function CheckoutModal({
                     </div>
                   )}
 
-                  <div ref={paypalContainerRef} className="min-h-[96px] rounded-xl bg-white/95 p-2" />
+                  <div
+                    ref={paypalContainerRef}
+                    className="min-h-[96px] rounded-xl bg-white/95 p-2.5 sm:p-3 overflow-x-hidden"
+                  />
 
-                  {/* Reliable Standalone Checkout Fallback for Iframe / Card Popups */}
-                  <div className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-[#F5EFE6] flex items-center gap-1.5">
-                        <CreditCard className="w-4 h-4 text-[#D4AF6A]" />
+                  {autoPollingHosted && (
+                    <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-xs text-emerald-200 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
                         <span>
                           {isAr
-                            ? 'الدفع في نافذة مستقلة (PayPal أو البطاقة البنكية)'
-                            : 'Standalone Checkout Page (PayPal / Card)'}
+                            ? 'بانتظار إتمام الدفع — سيتم التفعيل تلقائياً فور نجاح العملية...'
+                            : 'Awaiting payment completion — plan will activate automatically...'}
                         </span>
                       </span>
+                      <button
+                        type="button"
+                        disabled={verifyingHosted}
+                        onClick={handleVerifyHostedOrder}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold shrink-0"
+                      >
+                        {verifyingHosted ? '...' : isAr ? 'تحقق الآن' : 'Check'}
+                      </button>
                     </div>
-                    <p className="text-[11px] text-[#A89D8D] leading-relaxed">
-                      {isAr
-                        ? 'افتح صفحة PayPal الرسمية في تبويب مستقل لإدخال بيانات البطاقة دون انقطاع، ثم اضغط «تأكيد الدفع وتفعيل الباقة».'
-                        : 'Open PayPal’s full hosted page in a clean browser tab to enter card details uninterrupted, then click Verify & Activate.'}
-                    </p>
+                  )}
 
-                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                      {hostedOrder?.approvalUrl ? (
-                        <a
-                          href={hostedOrder.approvalUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex-1 py-2.5 px-3 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>{isAr ? 'فتح صفحة الدفع الكاملة الآن' : 'Open Full Checkout Page'}</span>
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={preparingHosted}
-                          onClick={prepareHostedCheckout}
-                          className="flex-1 py-2.5 px-3 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60 transition-colors"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${preparingHosted ? 'animate-spin' : ''}`} />
+                  {/* Subtle Mobile Browser Fallback Toggle (Only shown if inline popup has issues) */}
+                  <div className="pt-1 text-center">
+                    {!showAltCheckout ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowAltCheckout(true)}
+                        className="text-[11px] text-[#A89D8D] hover:text-[#D4AF6A] underline"
+                      >
+                        {isAr
+                          ? 'مشكلة في فتح نافذة الدفع على الجوال؟ اضغط هنا للرابط السريع'
+                          : 'Trouble opening card sheet on mobile? Use direct link'}
+                      </button>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] text-start space-y-2.5">
+                        <div className="text-xs font-bold text-[#F5EFE6] flex items-center gap-1.5">
+                          <CreditCard className="w-4 h-4 text-[#D4AF6A]" />
                           <span>
-                            {preparingHosted
-                              ? isAr
-                                ? 'جاري تجهيز الرابط...'
-                                : 'Preparing link...'
-                              : isAr
-                              ? 'تجهيز رابط الدفع المباشر'
-                              : 'Prepare Direct Checkout Link'}
+                            {isAr ? 'رابط دفع بديل للجوال (تفعيل تلقائي)' : 'Mobile Fallback Checkout (Auto-Activates)'}
                           </span>
-                        </button>
-                      )}
-
-                      {hostedOrder && (
-                        <button
-                          type="button"
-                          disabled={verifyingHosted}
-                          onClick={handleVerifyHostedOrder}
-                          className="flex-1 py-2.5 px-3 rounded-xl border border-[#D4AF6A]/60 bg-[#D4AF6A]/15 hover:bg-[#D4AF6A] hover:text-[#090807] text-[#D4AF6A] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60 transition-colors"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>
-                            {verifyingHosted
-                              ? isAr
-                                ? 'جاري التحقق...'
-                                : 'Verifying...'
-                              : isAr
-                              ? 'تأكيد الدفع وتفعيل الباقة'
-                              : 'Verify & Activate Plan'}
-                          </span>
-                        </button>
-                      )}
-                    </div>
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          {hostedOrder?.approvalUrl ? (
+                            <a
+                              href={hostedOrder.approvalUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => setAutoPollingHosted(true)}
+                              className="flex-1 py-2.5 px-3 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>{isAr ? 'إتمام الدفع بالمتصفح' : 'Pay in Browser'}</span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={preparingHosted}
+                              onClick={prepareHostedCheckout}
+                              className="flex-1 py-2.5 px-3 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60 transition-colors"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${preparingHosted ? 'animate-spin' : ''}`} />
+                              <span>{preparingHosted ? '...' : isAr ? 'تجهيز رابط الدفع' : 'Prepare Link'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (

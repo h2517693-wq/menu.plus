@@ -33,8 +33,8 @@ export function LegalPoliciesModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto no-print">
-      <div className="w-full max-w-2xl bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 sm:p-8 my-8 relative text-[#F5EFE6] space-y-5 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/75 p-3 sm:p-4 overflow-y-auto overflow-x-hidden no-print">
+      <div className="w-full max-w-2xl bg-[#12100E] border border-[#2D261E] rounded-2xl p-4 sm:p-8 my-auto relative text-[#F5EFE6] space-y-5 shadow-2xl">
         <button
           type="button"
           onClick={onClose}
@@ -61,7 +61,7 @@ export function LegalPoliciesModal({
         </div>
 
         {/* Tabs */}
-        <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-[#090807] border border-[#29231B]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 p-1 rounded-xl bg-[#090807] border border-[#29231B]">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;

@@ -30,6 +30,7 @@ import { DriverPortalView } from './components/DriverPortalView';
 import { PrinterBridgeView } from './components/PrinterBridgeView';
 import { AdminIntegrationsModal } from './components/AdminIntegrationsModal';
 import { LegalPoliciesModal } from './components/LegalPoliciesModal';
+import { LegalPageView } from './components/LegalPageView';
 
 const DEFAULT_CONFIG: PublicPlatformConfig = {
   whatsappChannelUrl: 'https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46',
@@ -71,8 +72,21 @@ export default function App() {
 
   // View routing state
   const [view, setView] = useState<
-    'landing' | 'dashboard' | 'public_menu' | 'driver_portal' | 'printer_bridge'
-  >('landing');
+    | 'landing'
+    | 'dashboard'
+    | 'public_menu'
+    | 'driver_portal'
+    | 'printer_bridge'
+    | 'legal_terms'
+    | 'legal_privacy'
+  >(() => {
+    if (typeof window !== 'undefined') {
+      const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (p === '/terms') return 'legal_terms';
+      if (p === '/privacy') return 'legal_privacy';
+    }
+    return 'landing';
+  });
   const [publicMenuSlug, setPublicMenuSlug] = useState<string>('al-diwan-royal');
   const [driverSlug, setDriverSlug] = useState<string>('');
   const [printerBridgeToken, setPrinterBridgeToken] = useState<string>('');
@@ -114,7 +128,13 @@ export default function App() {
     const invMail = params.get('email') || '';
     const pBridge = params.get('printer_bridge') || '';
 
-    if (pBridge) {
+    const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+
+    if (cleanPath === '/terms') {
+      setView('legal_terms');
+    } else if (cleanPath === '/privacy') {
+      setView('legal_privacy');
+    } else if (pBridge) {
       setPrinterBridgeToken(pBridge);
       setView('printer_bridge');
     } else if (drvSlug) {
@@ -132,6 +152,15 @@ export default function App() {
     } else if (params.get('admin') === '1') {
       setIntegrationsOpen(true);
     }
+
+    const onPopState = () => {
+      const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (p === '/terms') setView('legal_terms');
+      else if (p === '/privacy') setView('legal_privacy');
+      else setView((cur) => (cur === 'legal_terms' || cur === 'legal_privacy' ? 'landing' : cur));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const refreshConfig = useCallback(async () => {
@@ -229,7 +258,29 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
+  const navigateLegalRoute = (target: 'landing' | 'terms' | 'privacy') => {
+    if (target === 'terms') {
+      window.history.pushState({}, '', '/terms');
+      setView('legal_terms');
+    } else if (target === 'privacy') {
+      window.history.pushState({}, '', '/privacy');
+      setView('legal_privacy');
+    } else {
+      window.history.pushState({}, '', '/');
+      setView(user && restaurant ? 'dashboard' : 'landing');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleOpenLegal = (tab: 'terms' | 'privacy' | 'payment' = 'terms') => {
+    if (tab === 'terms') {
+      navigateLegalRoute('terms');
+      return;
+    }
+    if (tab === 'privacy') {
+      navigateLegalRoute('privacy');
+      return;
+    }
     setLegalTab(tab);
     setLegalOpen(true);
   };
@@ -256,7 +307,16 @@ export default function App() {
         </div>
       )}
 
-      {view === 'printer_bridge' && printerBridgeToken ? (
+      {view === 'legal_terms' || view === 'legal_privacy' ? (
+        <LegalPageView
+          page={view === 'legal_privacy' ? 'privacy' : 'terms'}
+          lang={lang}
+          whatsappChannelUrl={config.whatsappChannelUrl}
+          instagramUrl={config.instagramUrl}
+          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          onNavigate={navigateLegalRoute}
+        />
+      ) : view === 'printer_bridge' && printerBridgeToken ? (
         <PrinterBridgeView
           pairingToken={printerBridgeToken}
           lang={lang}

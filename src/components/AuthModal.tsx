@@ -1,16 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
-import { Briefcase, ChevronDown, Eye, EyeOff, Lock, Mail, Phone, ShieldCheck, Store, User, X } from 'lucide-react';
+import {
+  Briefcase,
+  CheckCircle2,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  MailCheck,
+  Phone,
+  RefreshCw,
+  ShieldCheck,
+  Store,
+  User,
+  X,
+} from 'lucide-react';
 import {
   authFirebase,
   authGoogle,
-  authLogin,
-  authRegister,
   authSupervisorLogin,
   completeAuthOnboarding,
 } from '../lib/api';
+import { CountryCodePicker } from './CountryCodePicker';
 import {
   BUSINESS_ACTIVITIES,
-  COUNTRY_DIAL_CODES,
   type BusinessActivityType,
   type Language,
   type PublicPlatformConfig,
@@ -46,6 +59,10 @@ declare global {
   }
 }
 
+function cleanEnvStr(val?: string): string {
+  return (val || '').trim().replace(/^['"]|['"]$/g, '').trim();
+}
+
 async function getFirebaseClientAuth(cfg: NonNullable<PublicPlatformConfig['firebaseConfigPreview']>) {
   const { getApps, initializeApp } = await import('firebase/app');
   const { getAuth } = await import('firebase/auth');
@@ -58,6 +75,31 @@ function buildFullPhone(dialCode: string, localNumber: string): string {
   const digits = localNumber.trim().replace(/^0+/, '');
   if (!digits) return '';
   return `${dialCode} ${digits}`;
+}
+
+function isPlausiblePhoneLocal(localNumber: string): boolean {
+  const digits = localNumber.replace(/\D+/g, '').replace(/^0+/, '');
+  if (digits.length < 7 || digits.length > 13) return false;
+  if (/^(\d)\1+$/.test(digits)) return false;
+  if (digits === '1234567' || digits === '12345678' || digits === '123456789' || digits === '7654321') {
+    return false;
+  }
+  return true;
+}
+
+function isPlausibleName(val: string): boolean {
+  const trimmed = val.trim();
+  if (trimmed.length < 2) return false;
+  if (/^[\d\s\-_.]+$/.test(trimmed)) return false;
+  return true;
+}
+
+interface PendingVerificationState {
+  email: string;
+  name?: string;
+  restaurantName?: string;
+  businessType?: BusinessActivityType;
+  phone?: string;
 }
 
 export function AuthModal({
@@ -76,23 +118,26 @@ export function AuthModal({
   const [name, setName] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
   const [businessType, setBusinessType] = useState<BusinessActivityType>('restaurant');
-  const [countryDial, setCountryDial] = useState<string>('+966');
+  const [countryDial, setCountryDial] = useState<string>('+971');
   const [phoneLocal, setPhoneLocal] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [googleNotice, setGoogleNotice] = useState(false);
+  const [infoMessage, setInfoMessage] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [verificationPending, setVerificationPending] = useState<PendingVerificationState | null>(null);
   const [onboardingSession, setOnboardingSession] = useState<{
     token: string;
     user: PublicUser;
   } | null>(null);
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const redirectCheckedRef = useRef(false);
   const registerDraftRef = useRef({
     businessType: 'restaurant' as BusinessActivityType,
     restaurantName: '',
-    countryDial: '+966',
+    countryDial: '+971',
     phoneLocal: '',
   });
 
@@ -105,21 +150,110 @@ export function AuthModal({
     };
   }, [businessType, restaurantName, countryDial, phoneLocal]);
 
-  const hasFirebase = Boolean(firebaseConfigured && firebaseConfig?.apiKey && firebaseConfig?.projectId);
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
+
+  const envFbApiKey = cleanEnvStr(
+    (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined) ||
+      (import.meta.env.VITE_FIREBASE_WEB_API_KEY as string | undefined)
+  );
+  const envFbProjectId = cleanEnvStr(import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined);
+  const resolvedFirebaseConfig: PublicPlatformConfig['firebaseConfigPreview'] =
+    firebaseConfig?.apiKey && firebaseConfig?.projectId
+      ? {
+          ...firebaseConfig,
+          authDomain:
+            firebaseConfig.authDomain || `${firebaseConfig.projectId}.firebaseapp.com`,
+        }
+      : envFbApiKey && envFbProjectId
+      ? {
+          apiKey: envFbApiKey,
+          authDomain:
+            cleanEnvStr(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined) ||
+            `${envFbProjectId}.firebaseapp.com`,
+          projectId: envFbProjectId,
+          storageBucket: cleanEnvStr(
+            import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined
+          ),
+          messagingSenderId: cleanEnvStr(
+            import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined
+          ),
+          appId: cleanEnvStr(import.meta.env.VITE_FIREBASE_APP_ID as string | undefined),
+          measurementId: cleanEnvStr(
+            import.meta.env.VITE_FIREBASE_MEASUREMENT_ID as string | undefined
+          ),
+        }
+      : null;
+
+  const hasFirebase = Boolean(
+    (firebaseConfigured && firebaseConfig?.apiKey && firebaseConfig?.projectId) ||
+      (resolvedFirebaseConfig?.apiKey && resolvedFirebaseConfig?.projectId)
+  );
 
   useEffect(() => {
     setMode(initialMode);
     setError('');
-    setGoogleNotice(false);
+    setInfoMessage('');
     setShowPassword(false);
+    setVerificationPending(null);
     setOnboardingSession(null);
     if (open && prefillEmail) {
       setEmail(prefillEmail);
     }
+    if (!open) {
+      redirectCheckedRef.current = false;
+    }
   }, [initialMode, open, prefillEmail]);
 
+  // Complete mobile Google Redirect flow if returning from signInWithRedirect
   useEffect(() => {
-    if (!open || onboardingSession || hasFirebase || !googleClientId || !googleBtnRef.current) return;
+    if (!hasFirebase || !resolvedFirebaseConfig || redirectCheckedRef.current) return;
+    redirectCheckedRef.current = true;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { getRedirectResult } = await import('firebase/auth');
+        const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
+        const cred = await getRedirectResult(auth);
+        if (!cred || cancelled) return;
+        setLoading(true);
+        const idToken = await cred.user.getIdToken();
+        const draft = registerDraftRef.current;
+        const fullPhone = buildFullPhone(draft.countryDial, draft.phoneLocal);
+        const res = await authFirebase({
+          idToken,
+          name: cred.user.displayName || undefined,
+          restaurantName: draft.restaurantName.trim() || undefined,
+          businessType: fullPhone ? draft.businessType : undefined,
+          phone: fullPhone || undefined,
+        });
+        if (cancelled) return;
+        if (res.needsOnboarding) {
+          setRestaurantName((prev) => prev || (lang === 'ar' ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`));
+          setOnboardingSession({ token: res.token, user: res.user });
+        } else {
+          onSuccess(res.token, res.user);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'تعذر إتمام تسجيل الدخول عبر Google.');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hasFirebase, resolvedFirebaseConfig, lang, onSuccess]);
+
+  useEffect(() => {
+    if (!open || onboardingSession || verificationPending || hasFirebase || !googleClientId || !googleBtnRef.current) {
+      return;
+    }
 
     const initGoogle = () => {
       if (!window.google || !googleBtnRef.current) return;
@@ -151,10 +285,12 @@ export function AuthModal({
         },
       });
       googleBtnRef.current.innerHTML = '';
+      const btnWidth =
+        typeof window !== 'undefined' ? Math.min(340, Math.max(220, window.innerWidth - 76)) : 320;
       window.google.accounts.id.renderButton(googleBtnRef.current, {
         theme: 'filled_black',
         size: 'large',
-        width: 340,
+        width: btnWidth,
         text: 'continue_with',
       });
     };
@@ -170,7 +306,7 @@ export function AuthModal({
     script.defer = true;
     script.onload = initGoogle;
     document.head.appendChild(script);
-  }, [open, onboardingSession, hasFirebase, googleClientId, onSuccess]);
+  }, [open, onboardingSession, verificationPending, hasFirebase, googleClientId, onSuccess]);
 
   if (!open) return null;
 
@@ -179,41 +315,233 @@ export function AuthModal({
     BUSINESS_ACTIVITIES.find((b) => b.id === businessType)?.[isAr ? 'labelAr' : 'labelEn'] ||
     (isAr ? 'مطعم' : 'Restaurant');
 
+  const formatAuthError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    if (raw.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'menuplus.online';
+      return isAr
+        ? `النطاق (${host}) غير مضاف بعد في Firebase Authentication → Settings → Authorized domains.`
+        : `Domain (${host}) is not listed under Firebase Authorized Domains.`;
+    }
+    if (raw.includes('auth/popup-blocked')) {
+      return isAr
+        ? 'حظر المتصفح النافذة المنبثقة؛ اسمح بالنوافذ المنبثقة وأعد المحاولة.'
+        : 'Browser blocked the sign-in popup; please allow popups and retry.';
+    }
+    if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
+      return isAr ? 'تم إغلاق نافذة تسجيل الدخول قبل الإتمام.' : 'Sign-in window was closed before completion.';
+    }
+    if (raw.includes('auth/email-already-in-use')) {
+      return isAr
+        ? 'هذا البريد الإلكتروني مسجل مسبقاً في Firebase؛ اختر «تسجيل الدخول».'
+        : 'This email is already registered in Firebase; please sign in instead.';
+    }
+    if (raw.includes('auth/invalid-email')) {
+      return isAr ? 'صيغة البريد الإلكتروني غير صحيحة.' : 'Invalid email address format.';
+    }
+    if (raw.includes('auth/weak-password')) {
+      return isAr ? 'كلمة المرور ضعيفة، يجب أن لا تقل عن 6 أحرف.' : 'Password must be at least 6 characters.';
+    }
+    if (
+      raw.includes('auth/invalid-credential') ||
+      raw.includes('auth/wrong-password') ||
+      raw.includes('auth/user-not-found')
+    ) {
+      return isAr ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Invalid email or password.';
+    }
+    if (raw.includes('auth/operation-not-allowed')) {
+      return isAr
+        ? 'يرجى تفعيل طريقة الدخول (Email/Password و Google) من لوحة Firebase Authentication → Sign-in method.'
+        : 'Please enable Email/Password and Google sign-in providers in Firebase Console.';
+    }
+    if (raw.includes('auth/too-many-requests')) {
+      return isAr
+        ? 'تم إرسال عدة محاولات متتالية؛ انتظر قليلاً ثم أعد المحاولة.'
+        : 'Too many attempts; please wait a moment and try again.';
+    }
+    if (raw.includes('auth/network-request-failed')) {
+      return isAr
+        ? 'تعذر الاتصال بخادم Firebase؛ تحقق من اتصال الإنترنت وأعد المحاولة.'
+        : 'Network error connecting to Firebase; please try again.';
+    }
+    if (raw.includes('auth/account-exists-with-different-credential')) {
+      return isAr
+        ? 'هذا البريد مسجل بطريقة دخول أخرى؛ سجّل الدخول بالبريد وكلمة المرور أو عبر Google.'
+        : 'An account already exists with this email using a different sign-in method.';
+    }
+    return raw || (isAr ? 'حدث خطأ أثناء المصادقة.' : 'Authentication error.');
+  };
+
   const handleFirebaseGoogle = async () => {
-    if (!hasFirebase || !firebaseConfig) {
-      setGoogleNotice(true);
+    setError('');
+    setInfoMessage('');
+    if (!hasFirebase || !resolvedFirebaseConfig) {
+      setError(
+        isAr
+          ? 'مصادقة Firebase غير مفعّلة على هذه النسخة بعد. ارفع آخر تحديث إلى GitHub/Render وتأكد من إضافة متغيرات VITE_FIREBASE_* السبعة.'
+          : 'Firebase Authentication is not active on this build yet. Push the latest update to GitHub/Render and confirm all 7 VITE_FIREBASE_* environment variables.'
+      );
       return;
     }
-    setError('');
+
     setLoading(true);
     try {
-      const { GoogleAuthProvider, signInWithPopup } = await import('firebase/auth');
-      const auth = await getFirebaseClientAuth(firebaseConfig);
+      const { GoogleAuthProvider, signInWithPopup, signInWithRedirect } = await import('firebase/auth');
+      const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
       const provider = new GoogleAuthProvider();
-      const cred = await signInWithPopup(auth, provider);
+      provider.setCustomParameters({ prompt: 'select_account' });
+
+      let cred;
+      try {
+        cred = await signInWithPopup(auth, provider);
+      } catch (popupErr) {
+        const msg = popupErr instanceof Error ? popupErr.message : '';
+        if (
+          msg.includes('auth/popup-blocked') ||
+          msg.includes('auth/operation-not-supported-in-this-environment')
+        ) {
+          await signInWithRedirect(auth, provider);
+          return;
+        }
+        throw popupErr;
+      }
+
       const idToken = await cred.user.getIdToken();
-      const fullPhone = buildFullPhone(countryDial, phoneLocal);
+      const fullPhone = isPlausiblePhoneLocal(phoneLocal)
+        ? buildFullPhone(countryDial, phoneLocal)
+        : '';
       const res = await authFirebase({
         idToken,
         name: cred.user.displayName || undefined,
-        restaurantName: restaurantName.trim() || undefined,
-        businessType: mode === 'register' ? businessType : undefined,
+        restaurantName:
+          mode === 'register' && isPlausibleName(restaurantName) ? restaurantName.trim() : undefined,
+        businessType: mode === 'register' && fullPhone ? businessType : undefined,
         phone: fullPhone || undefined,
       });
       if (res.needsOnboarding) {
-        setRestaurantName((prev) => prev || `مطعم ${res.user.name}`);
+        setRestaurantName((prev) =>
+          prev || (isAr ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`)
+        );
         setOnboardingSession({ token: res.token, user: res.user });
       } else {
         onSuccess(res.token, res.user);
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : isAr
-          ? 'تعذر المتابعة عبر Google Firebase.'
-          : 'Firebase Google sign-in failed.'
+      setError(formatAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCheckEmailVerified = async () => {
+    if (!verificationPending || !resolvedFirebaseConfig) return;
+    setError('');
+    setInfoMessage('');
+    setLoading(true);
+    try {
+      const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        setError(
+          isAr
+            ? 'انتهت الجلسة المؤقتة؛ يرجى تسجيل الدخول ببريدك الإلكتروني وكلمة المرور.'
+            : 'Session expired; please sign in with your email and password.'
+        );
+        setVerificationPending(null);
+        setMode('login');
+        return;
+      }
+      await currentUser.reload();
+      if (!currentUser.emailVerified) {
+        setError(
+          isAr
+            ? 'لم يتم تأكيد البريد الإلكتروني بعد. افتح رسالة التفعيل في بريدك (وتحقق أيضاً من مجلد الرسائل غير المرغوب فيها Spam) واضغط على الرابط ثم أعد المحاولة.'
+            : 'Email is not verified yet. Open the verification email (check Spam too), click the link, then try again.'
+        );
+        return;
+      }
+
+      const idToken = await currentUser.getIdToken(true);
+      const res = await authFirebase({
+        idToken,
+        name: verificationPending.name || currentUser.displayName || undefined,
+        restaurantName: verificationPending.restaurantName || undefined,
+        businessType: verificationPending.businessType,
+        phone: verificationPending.phone || undefined,
+      });
+      if (res.needsOnboarding) {
+        setRestaurantName((prev) =>
+          prev || (isAr ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`)
+        );
+        setVerificationPending(null);
+        setOnboardingSession({ token: res.token, user: res.user });
+      } else {
+        onSuccess(res.token, res.user);
+      }
+    } catch (err) {
+      setError(formatAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    if (!verificationPending || !resolvedFirebaseConfig || resendCooldown > 0) return;
+    setError('');
+    setInfoMessage('');
+    setLoading(true);
+    try {
+      const { sendEmailVerification } = await import('firebase/auth');
+      const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
+      if (!auth.currentUser) {
+        setError(isAr ? 'يرجى تسجيل الدخول مجدداً لإرسال الرابط.' : 'Please sign in again to resend.');
+        return;
+      }
+      await sendEmailVerification(auth.currentUser);
+      setResendCooldown(45);
+      setInfoMessage(
+        isAr
+          ? `تمت إعادة إرسال رابط التفعيل إلى ${verificationPending.email}.`
+          : `Verification link resent to ${verificationPending.email}.`
       );
+    } catch (err) {
+      setError(formatAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setError('');
+    setInfoMessage('');
+    if (!hasFirebase || !resolvedFirebaseConfig) {
+      setError(
+        isAr
+          ? 'مصادقة Firebase غير مفعّلة على هذه النسخة بعد.'
+          : 'Firebase Authentication is not active on this build yet.'
+      );
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError(
+        isAr
+          ? 'أدخل بريدك الإلكتروني في الحقل أعلاه أولاً ثم اضغط نسيت كلمة المرور.'
+          : 'Enter your email address first, then click Forgot Password.'
+      );
+      return;
+    }
+    setLoading(true);
+    try {
+      const { sendPasswordResetEmail } = await import('firebase/auth');
+      const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
+      await sendPasswordResetEmail(auth, email.trim());
+      setInfoMessage(
+        isAr
+          ? `تم إرسال رابط استعادة كلمة المرور عبر Firebase إلى ${email.trim()}.`
+          : `Password reset email sent via Firebase to ${email.trim()}.`
+      );
+    } catch (err) {
+      setError(formatAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -222,21 +550,29 @@ export function AuthModal({
   const handleCompleteOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onboardingSession) return;
-    const fullPhone = buildFullPhone(countryDial, phoneLocal);
-    if (!fullPhone || fullPhone.replace(/\D+/g, '').length < 6) {
+    if (!isPlausibleName(restaurantName)) {
       setError(
         isAr
-          ? 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.'
-          : 'Please select a country code and enter a valid phone number.'
+          ? 'يرجى إدخال اسم حقيقي للمطعم أو النشاط التجاري (حرفين على الأقل).'
+          : 'Please enter a real business name (at least 2 characters).'
       );
       return;
     }
+    if (!isPlausiblePhoneLocal(phoneLocal)) {
+      setError(
+        isAr
+          ? 'يرجى اختيار كود الدولة وإدخال رقم هاتف حقيقي وصحيح.'
+          : 'Please select a country code and enter a valid real phone number.'
+      );
+      return;
+    }
+    const fullPhone = buildFullPhone(countryDial, phoneLocal);
     setError('');
     setLoading(true);
     try {
       const res = await completeAuthOnboarding(onboardingSession.token, {
         businessType,
-        restaurantName: restaurantName.trim() || undefined,
+        restaurantName: restaurantName.trim(),
         phone: fullPhone,
       });
       onSuccess(onboardingSession.token, res.user);
@@ -256,68 +592,129 @@ export function AuthModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const fullPhone = buildFullPhone(countryDial, phoneLocal);
-    if ((mode === 'register' || mode === 'supervisor') && (!fullPhone || fullPhone.replace(/\D+/g, '').length < 6)) {
-      setError(
-        isAr
-          ? 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.'
-          : 'Please select a country code and enter a valid phone number.'
-      );
-      return;
-    }
+    setInfoMessage('');
 
-    setLoading(true);
-    try {
-      if (mode === 'supervisor') {
+    const fullPhone = buildFullPhone(countryDial, phoneLocal);
+
+    if (mode === 'supervisor') {
+      if (!fullPhone || fullPhone.replace(/\D+/g, '').length < 6) {
+        setError(
+          isAr
+            ? 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح للمشرف.'
+            : 'Please select a country code and enter a valid supervisor phone number.'
+        );
+        return;
+      }
+      setLoading(true);
+      try {
         const res = await authSupervisorLogin({
           email,
           password,
           phone: fullPhone,
         });
         onSuccess(res.token, res.user);
-      } else if (hasFirebase && firebaseConfig) {
-        const {
-          createUserWithEmailAndPassword,
-          signInWithEmailAndPassword,
-          updateProfile,
-        } = await import('firebase/auth');
-        const auth = await getFirebaseClientAuth(firebaseConfig);
-        if (mode === 'register') {
-          const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-          if (name.trim()) {
-            await updateProfile(cred.user, { displayName: name.trim() }).catch(() => undefined);
-          }
-          const idToken = await cred.user.getIdToken();
-          const res = await authFirebase({
-            idToken,
-            name: name.trim(),
-            restaurantName: restaurantName.trim(),
-            businessType,
-            phone: fullPhone,
-          });
-          onSuccess(res.token, res.user);
-        } else {
-          const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-          const idToken = await cred.user.getIdToken();
-          const res = await authFirebase({ idToken });
-          onSuccess(res.token, res.user);
+      } catch (err) {
+        setError(formatAuthError(err));
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (!hasFirebase || !resolvedFirebaseConfig) {
+      setError(
+        isAr
+          ? 'مصادقة Firebase غير مفعّلة على هذه النسخة بعد. يجب رفع التحديث إلى GitHub/Render وتفعيل متغيرات VITE_FIREBASE_* حتى يعمل إنشاء الحساب وتسجيل الدخول الحقيقي.'
+          : 'Firebase Authentication is not active on this build yet. Push the latest code to GitHub/Render with your VITE_FIREBASE_* keys.'
+      );
+      return;
+    }
+
+    if (mode === 'register') {
+      if (!isPlausibleName(name)) {
+        setError(
+          isAr
+            ? 'يرجى إدخال الاسم الكامل الحقيقي (لا يقبل أرقاماً أو حقلاً وهمياً).'
+            : 'Please enter your real full name.'
+        );
+        return;
+      }
+      if (!inviteCode && !isPlausibleName(restaurantName)) {
+        setError(
+          isAr
+            ? 'يرجى إدخال اسم حقيقي للنشاط التجاري.'
+            : 'Please enter a real business name.'
+        );
+        return;
+      }
+      if (!isPlausiblePhoneLocal(phoneLocal)) {
+        setError(
+          isAr
+            ? 'يرجى إدخال رقم هاتف حقيقي وصحيح مع كود الدولة.'
+            : 'Please enter a valid real phone number with country code.'
+        );
+        return;
+      }
+    }
+
+    setLoading(true);
+    try {
+      const {
+        createUserWithEmailAndPassword,
+        sendEmailVerification,
+        signInWithEmailAndPassword,
+        updateProfile,
+      } = await import('firebase/auth');
+      const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
+
+      if (mode === 'register') {
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        if (name.trim()) {
+          await updateProfile(cred.user, { displayName: name.trim() }).catch(() => undefined);
         }
-      } else if (mode === 'register') {
-        const res = await authRegister({
-          name,
-          email,
-          password,
-          restaurantName,
+        await sendEmailVerification(cred.user);
+        setResendCooldown(45);
+        setVerificationPending({
+          email: email.trim(),
+          name: name.trim(),
+          restaurantName: restaurantName.trim(),
           businessType,
           phone: fullPhone,
         });
-        onSuccess(res.token, res.user);
+        setInfoMessage(
+          isAr
+            ? `أرسلنا رابط تفعيل حقيقي إلى ${email.trim()} عبر Firebase.`
+            : `We sent a real verification link to ${email.trim()} via Firebase.`
+        );
       } else {
-        const res = await authLogin({ email, password });
-        onSuccess(res.token, res.user);
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        if (!cred.user.emailVerified) {
+          await sendEmailVerification(cred.user).catch(() => undefined);
+          setResendCooldown(45);
+          setVerificationPending({
+            email: cred.user.email || email.trim(),
+            name: cred.user.displayName || undefined,
+          });
+          setInfoMessage(
+            isAr
+              ? 'حسابك مسجل في Firebase لكنه بانتظار تأكيد البريد الإلكتروني. أرسلنا رابط التفعيل إلى بريدك.'
+              : 'Your Firebase account needs email verification. We sent a verification link to your inbox.'
+          );
+          return;
+        }
+        const idToken = await cred.user.getIdToken();
+        const res = await authFirebase({ idToken });
+        if (res.needsOnboarding) {
+          setRestaurantName((prev) =>
+            prev || (isAr ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`)
+          );
+          setOnboardingSession({ token: res.token, user: res.user });
+        } else {
+          onSuccess(res.token, res.user);
+        }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'حدث خطأ أثناء المصادقة.');
+      setError(formatAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -361,18 +758,12 @@ export function AuthModal({
           : 'Phone Number (Select Country Flag & Code)'}
       </label>
       <div className="flex items-stretch gap-2" dir="ltr">
-        <select
-          aria-label={isAr ? 'كود الدولة' : 'Country Dial Code'}
+        <CountryCodePicker
           value={countryDial}
-          onChange={(e) => setCountryDial(e.target.value)}
-          className="w-[155px] shrink-0 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-2.5 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-        >
-          {COUNTRY_DIAL_CODES.map((c) => (
-            <option key={c.code} value={c.dial}>
-              {c.flag} {c.dial} · {isAr ? c.nameAr : c.nameEn}
-            </option>
-          ))}
-        </select>
+          onChange={setCountryDial}
+          lang={lang}
+          ariaLabel={isAr ? 'كود الدولة' : 'Country Dial Code'}
+        />
         <div className="relative flex-1 min-w-0">
           <Phone className="w-4 h-4 text-[#A89D8D] absolute top-3 left-3" />
           <input
@@ -382,7 +773,7 @@ export function AuthModal({
             inputMode="tel"
             value={phoneLocal}
             onChange={(e) => setPhoneLocal(e.target.value.replace(/[^\d\s-]/g, ''))}
-            placeholder="5X XXX XXXX"
+            placeholder="50 123 4567"
             className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pl-9 pr-3 py-2.5 text-sm font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
           />
         </div>
@@ -390,10 +781,121 @@ export function AuthModal({
     </div>
   );
 
+  if (verificationPending) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto">
+        <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 sm:p-8 relative my-auto max-h-[92vh] overflow-y-auto">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={isAr ? 'إغلاق' : 'Close'}
+            className="absolute top-4 left-4 p-2 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612] transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          <div className="w-12 h-12 rounded-2xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 flex items-center justify-center mb-4">
+            <MailCheck className="w-6 h-6 text-[#D4AF6A]" />
+          </div>
+
+          <h2 className="text-xl font-bold text-[#F5EFE6]">
+            {isAr ? 'تأكيد البريد الإلكتروني عبر Firebase' : 'Verify Your Email via Firebase'}
+          </h2>
+          <p className="mt-2 text-xs text-[#A89D8D] leading-relaxed">
+            {isAr
+              ? 'لضمان عدم استخدام بيانات أو بريد وهمي، أرسلنا رابط تفعيل حقيقي إلى:'
+              : 'To prevent fake emails, we sent a real verification link to:'}
+          </p>
+          <div
+            dir="ltr"
+            className="mt-2 px-3 py-2 rounded-lg bg-[#090807] border border-[#2D261E] text-sm font-mono-tabular text-[#D4AF6A] text-center break-all"
+          >
+            {verificationPending.email}
+          </div>
+          <p className="mt-2.5 text-xs text-[#E6DCCB] leading-relaxed">
+            {isAr
+              ? 'افتح رسالة التفعيل في بريدك (وتفقد أيضاً مجلد الرسائل غير المرغوب فيها Spam)، اضغط على رابط التفعيل، ثم عد واضغط على الزر أدناه.'
+              : 'Open the email (check Spam folder too), click the verification link, then return and tap the button below.'}
+          </p>
+
+          {infoMessage && (
+            <div className="mt-3 p-3 rounded-lg bg-emerald-950/50 border border-emerald-700/50 text-xs text-emerald-200 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+              <span>{infoMessage}</span>
+            </div>
+          )}
+
+          {error && (
+            <div className="mt-3 p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+              {error}
+            </div>
+          )}
+
+          <div className="mt-5 space-y-2.5">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleCheckEmailVerified}
+              className="w-full py-3 px-4 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60 transition-colors"
+            >
+              {loading
+                ? isAr
+                  ? 'جاري التحقق من التفعيل...'
+                  : 'Checking verification...'
+                : isAr
+                ? 'تحققت من البريد — دخول للوحة التحكم'
+                : 'I Verified My Email — Continue'}
+            </button>
+
+            <button
+              type="button"
+              disabled={loading || resendCooldown > 0}
+              onClick={handleResendVerificationEmail}
+              className="w-full py-2.5 px-4 rounded-lg border border-[#2D261E] bg-[#191612] hover:border-[#D4AF6A] text-xs font-semibold text-[#E6DCCB] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>
+                {resendCooldown > 0
+                  ? isAr
+                    ? `إعادة الإرسال بعد ${resendCooldown} ثانية`
+                    : `Resend available in ${resendCooldown}s`
+                  : isAr
+                  ? 'إعادة إرسال رابط التفعيل'
+                  : 'Resend Verification Link'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={async () => {
+                if (resolvedFirebaseConfig) {
+                  try {
+                    const { signOut } = await import('firebase/auth');
+                    const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
+                    await signOut(auth);
+                  } catch {
+                    // Ignore signOut errors
+                  }
+                }
+                setVerificationPending(null);
+                setError('');
+                setInfoMessage('');
+              }}
+              className="w-full py-2 text-xs text-[#A89D8D] hover:text-[#F5EFE6] transition-colors"
+            >
+              {isAr ? 'العودة وتغيير البريد الإلكتروني' : 'Back & Use Another Email'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (onboardingSession) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-        <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 sm:p-8 relative max-h-[92vh] overflow-y-auto">
+      <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto">
+        <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 sm:p-8 relative my-auto max-h-[92vh] overflow-y-auto">
           <div className="mb-5">
             <div className="text-xs font-bold text-[#D4AF6A] mb-1">
               {isAr ? 'مرحباً بك عبر Google' : 'Welcome via Google'} · {onboardingSession.user.email}
@@ -403,8 +905,8 @@ export function AuthModal({
             </h2>
             <p className="mt-1 text-xs text-[#A89D8D]">
               {isAr
-                ? 'اختر نوع النشاط (مطعم، كافيه، إلخ) وأضف رقم هاتفك مع كود الدولة للدخول إلى لوحتك.'
-                : 'Select your business activity and enter your phone number with country code.'}
+                ? 'اختر نوع النشاط (مطعم، كافيه، إلخ) وأدخل اسم نشاطك ورقم هاتفك الحقيقي مع كود الدولة للدخول إلى لوحتك.'
+                : 'Select your business activity and enter your real business name and phone number.'}
             </p>
           </div>
 
@@ -456,8 +958,8 @@ export function AuthModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 sm:p-8 relative max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 sm:p-8 relative my-auto max-h-[92vh] overflow-y-auto">
         <button
           type="button"
           onClick={onClose}
@@ -487,8 +989,8 @@ export function AuthModal({
                 ? 'أدخل البريد الإلكتروني وكلمة المرور ورقم الهاتف المسجل من قبل مالك المطعم.'
                 : 'Enter the email, password, and phone number registered by the restaurant owner.'
               : isAr
-              ? 'أنشئ المنيو الرقمي والباركود لمطعمك مع تجربة مجانية 7 أيام.'
-              : 'Launch your digital QR menu with a 7-day free trial.'}
+              ? 'أنشئ المنيو الرقمي والباركود لمطعمك مع تجربة مجانية 7 أيام عبر مصادقة Firebase الموثّقة.'
+              : 'Launch your digital QR menu with a 7-day free trial via verified Firebase Auth.'}
           </p>
           {inviteCode && (
             <div className="mt-3 p-3 rounded-xl bg-[#D4AF6A]/10 border border-[#D4AF6A]/40 text-xs text-[#E6DCCB] leading-relaxed">
@@ -505,6 +1007,7 @@ export function AuthModal({
             onClick={() => {
               setMode('register');
               setError('');
+              setInfoMessage('');
             }}
             className={`py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
               mode === 'register' ? 'bg-[#D4AF6A] text-[#090807]' : 'text-[#A89D8D] hover:text-[#F5EFE6]'
@@ -517,6 +1020,7 @@ export function AuthModal({
             onClick={() => {
               setMode('login');
               setError('');
+              setInfoMessage('');
             }}
             className={`py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
               mode === 'login' ? 'bg-[#D4AF6A] text-[#090807]' : 'text-[#A89D8D] hover:text-[#F5EFE6]'
@@ -529,6 +1033,7 @@ export function AuthModal({
             onClick={() => {
               setMode('supervisor');
               setError('');
+              setInfoMessage('');
             }}
             className={`py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
               mode === 'supervisor' ? 'bg-[#D4AF6A] text-[#090807]' : 'text-[#A89D8D] hover:text-[#F5EFE6]'
@@ -538,6 +1043,14 @@ export function AuthModal({
             <span>{isAr ? 'دخول المشرفين' : 'Supervisor'}</span>
           </button>
         </div>
+
+        {mode !== 'supervisor' && !hasFirebase && !googleClientId && (
+          <div className="mb-4 p-3 rounded-xl bg-amber-950/40 border border-amber-700/50 text-xs text-amber-200 leading-relaxed">
+            {isAr
+              ? 'تنبيه: مفاتيح Firebase (VITE_FIREBASE_*) غير ظاهرة في هذه النسخة بعد. ارفع التحديث الأخير إلى GitHub ثم أعد النشر على Render لتفعيل التسجيل عبر Google والبريد الموثّق.'
+              : 'Notice: Firebase keys (VITE_FIREBASE_*) are not active on this build yet. Push the latest code to GitHub and deploy on Render.'}
+          </div>
+        )}
 
         {mode !== 'supervisor' && (
           <>
@@ -561,22 +1074,13 @@ export function AuthModal({
                   </svg>
                   <span>{isAr ? 'المتابعة عبر Google' : 'Continue with Google'}</span>
                 </button>
-                {googleNotice && (
-                  <div className="mt-2 p-3 rounded-lg bg-[#191612] border border-[#D4AF6A]/30 text-xs text-[#E6DCCB]">
-                    <p>
-                      {isAr
-                        ? 'تسجيل الدخول السريع عبر Google قيد التفعيل؛ يمكنك إنشاء حسابك أو الدخول بالبريد الإلكتروني مباشرة أدناه.'
-                        : 'Google Sign-In is being finalized. You can sign up or sign in directly with email below.'}
-                    </p>
-                  </div>
-                )}
               </div>
             )}
 
             <div className="relative flex items-center justify-center my-4">
               <div className="border-t border-[#29231B] w-full" />
               <span className="px-3 bg-[#12100E] text-xs text-[#A89D8D] whitespace-nowrap">
-                {isAr ? 'أو بالبريد الإلكتروني' : 'or with email'}
+                {isAr ? 'أو بالبريد الإلكتروني عبر Firebase' : 'or with Firebase email'}
               </span>
               <div className="border-t border-[#29231B] w-full" />
             </div>
@@ -647,9 +1151,21 @@ export function AuthModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
-              {isAr ? 'كلمة المرور' : 'Password'}
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-medium text-[#E6DCCB]">
+                {isAr ? 'كلمة المرور' : 'Password'}
+              </label>
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleForgotPassword}
+                  className="text-[11px] font-medium text-[#D4AF6A] hover:underline disabled:opacity-50"
+                >
+                  {isAr ? 'نسيت كلمة المرور؟' : 'Forgot password?'}
+                </button>
+              )}
+            </div>
             <div className="relative">
               <Lock className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
               <input
@@ -683,6 +1199,13 @@ export function AuthModal({
 
           {mode === 'supervisor' && renderPhoneWithCountryCode()}
 
+          {infoMessage && (
+            <div className="p-3 rounded-lg bg-emerald-950/50 border border-emerald-700/50 text-xs text-emerald-200 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+              <span>{infoMessage}</span>
+            </div>
+          )}
+
           {error && (
             <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
               {error}
@@ -700,8 +1223,8 @@ export function AuthModal({
                 : 'Processing...'
               : mode === 'register'
               ? isAr
-                ? 'إنشاء الحساب والدخول للوحة المطعم'
-                : 'Create Account & Open Dashboard'
+                ? 'إنشاء الحساب وتأكيد البريد عبر Firebase'
+                : 'Create Account & Verify Email'
               : mode === 'supervisor'
               ? isAr
                 ? 'دخول كمشرف للمنيو'

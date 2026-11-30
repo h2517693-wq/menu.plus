@@ -142,38 +142,7 @@ export const BUSINESS_ACTIVITIES: ReadonlyArray<{
   { id: 'hotel_lounge', labelAr: 'فندق / لاونج ضيافة', labelEn: 'Hotel & Lounge' },
 ];
 
-export const COUNTRY_DIAL_CODES: ReadonlyArray<{
-  code: string;
-  dial: string;
-  flag: string;
-  nameAr: string;
-  nameEn: string;
-}> = [
-  { code: 'SA', dial: '+966', flag: '🇸🇦', nameAr: 'السعودية', nameEn: 'Saudi Arabia' },
-  { code: 'AE', dial: '+971', flag: '🇦🇪', nameAr: 'الإمارات', nameEn: 'UAE' },
-  { code: 'QA', dial: '+974', flag: '🇶🇦', nameAr: 'قطر', nameEn: 'Qatar' },
-  { code: 'KW', dial: '+965', flag: '🇰🇼', nameAr: 'الكويت', nameEn: 'Kuwait' },
-  { code: 'BH', dial: '+973', flag: '🇧🇭', nameAr: 'البحرين', nameEn: 'Bahrain' },
-  { code: 'OM', dial: '+968', flag: '🇴🇲', nameAr: 'عُمان', nameEn: 'Oman' },
-  { code: 'JO', dial: '+962', flag: '🇯🇴', nameAr: 'الأردن', nameEn: 'Jordan' },
-  { code: 'LB', dial: '+961', flag: '🇱🇧', nameAr: 'لبنان', nameEn: 'Lebanon' },
-  { code: 'SY', dial: '+963', flag: '🇸🇾', nameAr: 'سوريا', nameEn: 'Syria' },
-  { code: 'IQ', dial: '+964', flag: '🇮🇶', nameAr: 'العراق', nameEn: 'Iraq' },
-  { code: 'PS', dial: '+970', flag: '🇵🇸', nameAr: 'فلسطين', nameEn: 'Palestine' },
-  { code: 'EG', dial: '+20', flag: '🇪🇬', nameAr: 'مصر', nameEn: 'Egypt' },
-  { code: 'MA', dial: '+212', flag: '🇲🇦', nameAr: 'المغرب', nameEn: 'Morocco' },
-  { code: 'TN', dial: '+216', flag: '🇹🇳', nameAr: 'تونس', nameEn: 'Tunisia' },
-  { code: 'DZ', dial: '+213', flag: '🇩🇿', nameAr: 'الجزائر', nameEn: 'Algeria' },
-  { code: 'TR', dial: '+90', flag: '🇹🇷', nameAr: 'تركيا', nameEn: 'Turkey' },
-  { code: 'GB', dial: '+44', flag: '🇬🇧', nameAr: 'بريطانيا', nameEn: 'United Kingdom' },
-  { code: 'US', dial: '+1', flag: '🇺🇸', nameAr: 'أمريكا / كندا', nameEn: 'USA / Canada' },
-  { code: 'DE', dial: '+49', flag: '🇩🇪', nameAr: 'ألمانيا', nameEn: 'Germany' },
-  { code: 'FR', dial: '+33', flag: '🇫🇷', nameAr: 'فرنسا', nameEn: 'France' },
-  { code: 'ES', dial: '+34', flag: '🇪🇸', nameAr: 'إسبانيا', nameEn: 'Spain' },
-  { code: 'IT', dial: '+39', flag: '🇮🇹', nameAr: 'إيطاليا', nameEn: 'Italy' },
-  { code: 'MY', dial: '+60', flag: '🇲🇾', nameAr: 'ماليزيا', nameEn: 'Malaysia' },
-  { code: 'ID', dial: '+62', flag: '🇮🇩', nameAr: 'إندونيسيا', nameEn: 'Indonesia' },
-];
+export { COUNTRY_DIAL_CODES, type CountryDialCode } from './data/countryDialCodes';
 
 export interface PublicUser {
   id: string;

@@ -28,7 +28,7 @@
       "billingCycle": "annual",
       "subscriptionStatus": "active",
       "subscriptionExpiresAt": "2027-11-25T14:10:42.744Z",
-      "viewsCount": 1440,
+      "viewsCount": 1441,
       "createdAt": "2026-11-25T14:10:42.744Z",
       "menuBgColor": "#090807",
       "whatsappNumber": "+966500000000",
@@ -55,6 +55,12 @@
         "copies": 1,
         "isPrimary": true,
         "categoryIds": [],
+        "orderTypes": [
+          "delivery",
+          "pickup",
+          "dine_in"
+        ],
+        "printTrigger": "on_create",
         "headerNote": "",
         "footerNote": "",
         "ipAddress": "",
@@ -70,7 +76,8 @@
       "defaultDriverName": "",
       "defaultDriverPhone": "",
       "printers": [],
-      "nextOrderSeq": 1
+      "nextOrderSeq": 1,
+      "orderCancellationCode": "0000"
     },
     {
       "id": "rest_b4c7f553",
@@ -108,6 +115,12 @@
         "copies": 1,
         "isPrimary": true,
         "categoryIds": [],
+        "orderTypes": [
+          "delivery",
+          "pickup",
+          "dine_in"
+        ],
+        "printTrigger": "on_create",
         "headerNote": "",
         "footerNote": "",
         "ipAddress": "",
@@ -129,7 +142,8 @@
       "locationLat": null,
       "locationLng": null,
       "printers": [],
-      "nextOrderSeq": 1
+      "nextOrderSeq": 1,
+      "orderCancellationCode": "0000"
     }
   ],
   "categories": [
@@ -431,6 +445,7 @@
   ],
   "supervisors": [],
   "waiters": [],
+  "printJobs": [],
   "platformSettings": {
     "whatsappChannelUrl": "https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46",
     "instagramUrl": "https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr",

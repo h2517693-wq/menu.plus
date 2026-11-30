@@ -470,10 +470,10 @@ export function LandingPage({
   const totalMonthlyImpact = estimatedReprintSavings + estimatedUpsellLift;
 
   return (
-    <div className="min-h-screen bg-[#090807] text-[#F5EFE6]">
+    <div className="min-h-screen bg-[#090807] text-[#F5EFE6] overflow-x-hidden">
       {/* Strict 3-Zone Top Bar Contract separated by gap-8 */}
       <header className="border-b border-[#29231B] bg-[#090807]/95 backdrop-blur-sm sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-5 py-3 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-5 py-3 flex items-center justify-between gap-3 sm:gap-8">
           <a
             href="#top"
             className="text-lg font-bold tracking-tight text-[#D4AF6A] font-display-serif whitespace-nowrap shrink-0"
@@ -1721,10 +1721,13 @@ export function LandingPage({
       {onOpenLegal && (
         <section className="max-w-7xl mx-auto px-5 pb-10">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <button
-              type="button"
-              onClick={() => onOpenLegal('terms')}
-              className="text-start p-5 rounded-xl bg-[#12100E] border border-[#29231B] hover:border-[#D4AF6A]/60 transition-colors space-y-2"
+            <a
+              href="/terms"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenLegal('terms');
+              }}
+              className="block text-start p-5 rounded-xl bg-[#12100E] border border-[#29231B] hover:border-[#D4AF6A]/60 transition-colors space-y-2"
             >
               <div className="flex items-center justify-between text-[#D4AF6A]">
                 <FileCheck2 className="w-4 h-4" />
@@ -1738,12 +1741,15 @@ export function LandingPage({
                   ? 'حوكمة الطلبات المباشرة، الطاولات المؤقتة، صلاحية المالك، وكود إلغاء الطلبات.'
                   : 'Direct dashboard order flow, timed tables, owner controls & cancellation PIN.'}
               </p>
-            </button>
+            </a>
 
-            <button
-              type="button"
-              onClick={() => onOpenLegal('privacy')}
-              className="text-start p-5 rounded-xl bg-[#12100E] border border-[#29231B] hover:border-[#D4AF6A]/60 transition-colors space-y-2"
+            <a
+              href="/privacy"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenLegal('privacy');
+              }}
+              className="block text-start p-5 rounded-xl bg-[#12100E] border border-[#29231B] hover:border-[#D4AF6A]/60 transition-colors space-y-2"
             >
               <div className="flex items-center justify-between text-[#D4AF6A]">
                 <Lock className="w-4 h-4" />
@@ -1757,7 +1763,7 @@ export function LandingPage({
                   ? 'عزل بيانات كل مطعم، تشفير كلمات المرور، واستخدام خرائط التوصيل للتنفيذ فقط.'
                   : 'Strict workspace isolation, scrypt encryption, and delivery-only map coordinates.'}
               </p>
-            </button>
+            </a>
 
             <button
               type="button"
@@ -1795,20 +1801,26 @@ export function LandingPage({
           <div className="flex flex-wrap items-center justify-center gap-4">
             {onOpenLegal && (
               <>
-                <button
-                  type="button"
-                  onClick={() => onOpenLegal('privacy')}
+                <a
+                  href="/privacy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenLegal('privacy');
+                  }}
                   className="hover:text-[#D4AF6A] transition-colors font-medium"
                 >
                   {isAr ? 'سياسة الخصوصية' : 'Privacy Policy'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenLegal('terms')}
+                </a>
+                <a
+                  href="/terms"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenLegal('terms');
+                  }}
                   className="hover:text-[#D4AF6A] transition-colors font-medium"
                 >
                   {isAr ? 'الشروط والأحكام' : 'Terms & Conditions'}
-                </button>
+                </a>
                 <button
                   type="button"
                   onClick={() => onOpenLegal('payment')}

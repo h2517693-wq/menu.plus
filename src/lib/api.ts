@@ -392,6 +392,22 @@ export function updateRestaurant(
   );
 }
 
+export function changeOrderCancellationCode(
+  token: string,
+  restaurantId: string,
+  oldCode: string,
+  newCode: string
+): Promise<{ restaurant: Restaurant }> {
+  return apiRequest(
+    `/api/restaurant/${encodeURIComponent(restaurantId)}/change-cancel-code`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ oldCode, newCode }),
+    },
+    token
+  );
+}
+
 export function createCategory(
   token: string,
   payload: { restaurantId: string; name: string; nameEn?: string }

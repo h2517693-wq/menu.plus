@@ -69,6 +69,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
+  changeOrderCancellationCode,
   clearAllNotifications,
   createCategory,
   createItem,
@@ -113,8 +114,8 @@ import {
   printOrderToRegisteredPrinter,
   uint8ArrayToBase64,
 } from '../lib/thermalPrinter';
+import { CountryCodePicker } from './CountryCodePicker';
 import {
-  COUNTRY_DIAL_CODES,
   DEFAULT_SUPERVISOR_PERMISSIONS,
   FREE_TRIAL_LIMITS,
   FULL_SUPERVISOR_PERMISSIONS,
@@ -677,6 +678,12 @@ export function RestaurantDashboard({
   );
   const [showBrandCancellationCode, setShowBrandCancellationCode] = useState<boolean>(false);
   const [cancelCodeBusy, setCancelCodeBusy] = useState<boolean>(false);
+  const [forgotCancelCodeOpen, setForgotCancelCodeOpen] = useState<boolean>(false);
+  const [oldCancelCodeInput, setOldCancelCodeInput] = useState<string>('');
+  const [newCancelCodeInput, setNewCancelCodeInput] = useState<string>('');
+  const [showOldCancelCode, setShowOldCancelCode] = useState<boolean>(false);
+  const [showNewCancelCode, setShowNewCancelCode] = useState<boolean>(false);
+  const [resetCancelCodeError, setResetCancelCodeError] = useState<string>('');
 
   // Order Cancellation PIN Modal
   const [cancelModalOrder, setCancelModalOrder] = useState<CustomerOrder | null>(null);
@@ -1991,6 +1998,53 @@ export function RestaurantDashboard({
     }
   };
 
+  const handleOpenForgotCancelCode = () => {
+    setOldCancelCodeInput('');
+    setNewCancelCodeInput('');
+    setShowOldCancelCode(false);
+    setShowNewCancelCode(false);
+    setResetCancelCodeError('');
+    setForgotCancelCodeOpen(true);
+  };
+
+  const handleResetOrderCancellationCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner || guardExpired()) return;
+    const oldClean = oldCancelCodeInput.trim();
+    const newClean = newCancelCodeInput.trim();
+    if (!oldClean || newClean.length < 3 || newClean.length > 16) {
+      setResetCancelCodeError(
+        isAr
+          ? 'يرجى إدخال الكود القديم والكود الجديد (من 3 إلى 16 خانة).'
+          : 'Enter the old PIN and a new PIN (3–16 characters).'
+      );
+      return;
+    }
+    setCancelCodeBusy(true);
+    setResetCancelCodeError('');
+    try {
+      const res = await changeOrderCancellationCode(token, restaurant.id, oldClean, newClean);
+      setBrandCancellationCode(res.restaurant.orderCancellationCode || newClean);
+      setForgotCancelCodeOpen(false);
+      await onRefresh(restaurant.id);
+      showNotice(
+        isAr
+          ? 'تم التحقق من الكود القديم وتحديث كود إلغاء الطلبات الجديد بنجاح.'
+          : 'Old PIN verified and new cancellation PIN saved.'
+      );
+    } catch (err) {
+      setResetCancelCodeError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'كود الإلغاء القديم غير صحيح أو تعذر التحديث.'
+          : 'Old PIN incorrect or update failed.'
+      );
+    } finally {
+      setCancelCodeBusy(false);
+    }
+  };
+
   const handleSavePaperProperties = async () => {
     if (guardExpired()) return;
     setPrinterBusy(true);
@@ -2998,7 +3052,7 @@ export function RestaurantDashboard({
   );
 
   return (
-    <div className="min-h-screen bg-[#090807] text-[#F5EFE6] flex">
+    <div className="min-h-screen bg-[#090807] text-[#F5EFE6] flex overflow-x-hidden max-w-full">
       {/* Desktop Obsidian Sidebar */}
       <aside className="hidden lg:block w-64 bg-[#12100E] border-e border-[#2D261E] shrink-0 sticky top-0 h-screen overflow-y-auto no-print">
         {renderSidebarContent()}
@@ -4129,6 +4183,14 @@ export function RestaurantDashboard({
                       className="px-3.5 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
                     >
                       {cancelCodeBusy ? '...' : isAr ? 'حفظ الكود' : 'Save PIN'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cancelCodeBusy || isExpired}
+                      onClick={handleOpenForgotCancelCode}
+                      className="px-3 py-1.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/40 text-[#D4AF6A] text-[11px] font-bold hover:border-[#D4AF6A] disabled:opacity-50"
+                    >
+                      {isAr ? 'نسيت كلمة المرور / تغيير؟' : 'Forgot / Change PIN?'}
                     </button>
                   </div>
                 ) : (
@@ -6640,23 +6702,33 @@ export function RestaurantDashboard({
                       )}
                     </div>
                     {isOwner && (
-                      <div className="relative max-w-xs">
-                        <input
-                          type={showBrandCancellationCode ? 'text' : 'password'}
-                          dir="ltr"
-                          maxLength={16}
-                          value={brandCancellationCode}
-                          onChange={(e) => setBrandCancellationCode(e.target.value)}
-                          placeholder="0000"
-                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl ps-3 pe-9 py-2 text-sm font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A]"
-                        />
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="relative max-w-xs flex-1 min-w-[160px]">
+                          <input
+                            type={showBrandCancellationCode ? 'text' : 'password'}
+                            dir="ltr"
+                            maxLength={16}
+                            value={brandCancellationCode}
+                            onChange={(e) => setBrandCancellationCode(e.target.value)}
+                            placeholder="0000"
+                            className="w-full bg-[#191612] border border-[#2D261E] rounded-xl ps-3 pe-9 py-2 text-sm font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowBrandCancellationCode((v) => !v)}
+                            aria-label={showBrandCancellationCode ? 'Hide PIN' : 'Show PIN'}
+                            className="absolute inset-y-0 end-2.5 flex items-center text-[#A89D8D] hover:text-[#F5EFE6]"
+                          >
+                            {showBrandCancellationCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setShowBrandCancellationCode((v) => !v)}
-                          aria-label={showBrandCancellationCode ? 'Hide PIN' : 'Show PIN'}
-                          className="absolute inset-y-0 end-2.5 flex items-center text-[#A89D8D] hover:text-[#F5EFE6]"
+                          disabled={cancelCodeBusy || isExpired}
+                          onClick={handleOpenForgotCancelCode}
+                          className="px-3.5 py-2 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] text-xs font-bold hover:border-[#D4AF6A] disabled:opacity-50"
                         >
-                          {showBrandCancellationCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {isAr ? 'نسيت كلمة المرور؟ (تغيير بالكود القديم)' : 'Forgot / Reset with Old PIN'}
                         </button>
                       </div>
                     )}
@@ -6715,7 +6787,7 @@ export function RestaurantDashboard({
                       <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
                       <span>{isAr ? 'مشاهدة الفيديو التعليمي' : 'Watch Tutorial Video'}</span>
                       <span className="px-1.5 py-0.5 rounded-md bg-[#D4AF6A]/15 text-[#D4AF6A] text-[10px] font-extrabold">
-                        {isAr ? 'فيديو 2 د · عربي + EN' : '2m · AR + EN'}
+                        {isAr ? 'فيديو 1:45 د · عربي + EN' : '1:45 · AR + EN'}
                       </span>
                     </button>
                   </div>
@@ -6849,7 +6921,7 @@ export function RestaurantDashboard({
                                 <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
                                 <span>{isAr ? 'مشاهدة الفيديو التعليمي' : 'Watch Tutorial Video'}</span>
                                 <span className="px-1.5 py-0.5 rounded-md bg-[#D4AF6A]/15 text-[#D4AF6A] text-[10px] font-extrabold">
-                                  {isAr ? 'فيديو 2 د · عربي + EN' : '2m · AR + EN'}
+                                  {isAr ? 'فيديو 1:45 د · عربي + EN' : '1:45 · AR + EN'}
                                 </span>
                               </button>
                             </div>
@@ -7538,7 +7610,7 @@ export function RestaurantDashboard({
                                 <PlayCircle className="w-4 h-4" />
                                 <span>{isAr ? 'مشاهدة الفيديو التعليمي' : 'Watch Video'}</span>
                                 <span className="px-1.5 py-0.5 rounded-md bg-[#090807]/15 text-[10px] font-extrabold">
-                                  2:05
+                                  1:45
                                 </span>
                               </button>
                             </div>
@@ -8454,7 +8526,7 @@ export function RestaurantDashboard({
                             <span className="px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] text-[#D4AF6A] font-bold">
                               {isAr ? 'مترجم بالإنجليزية بالكامل (EN Subtitles)' : 'Full English Subtitles'}
                             </span>
-                            <span>02:05</span>
+                            <span>01:45</span>
                           </div>
                         </div>
                       </div>
@@ -8656,18 +8728,14 @@ export function RestaurantDashboard({
                           <label className="text-[11px] font-bold text-[#A89D8D] block">
                             {isAr ? 'رقم هاتف المشرف' : 'Supervisor Phone'}
                           </label>
-                          <div className="flex gap-1.5" dir="ltr">
-                            <select
+                          <div className="flex gap-1.5 items-stretch" dir="ltr">
+                            <CountryCodePicker
                               value={supDial}
-                              onChange={(e) => setSupDial(e.target.value)}
-                              className="w-28 bg-[#12100E] border border-[#2D261E] rounded-xl px-2 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                            >
-                              {COUNTRY_DIAL_CODES.map((c) => (
-                                <option key={c.code} value={c.dial}>
-                                  {c.flag} {c.dial}
-                                </option>
-                              ))}
-                            </select>
+                              onChange={setSupDial}
+                              lang={lang}
+                              ariaLabel={isAr ? 'كود الدولة' : 'Country Dial Code'}
+                              buttonClassName="bg-[#12100E] rounded-xl px-2.5 py-2"
+                            />
                             <input
                               type="tel"
                               required
@@ -10404,9 +10472,118 @@ export function RestaurantDashboard({
         lang={lang}
         onClose={() => setReceiptOrder(null)}
       />
+      {/* Owner Forgot / Change Cancellation PIN Modal (Old Code -> New Code) */}
+      {forgotCancelCodeOpen && isOwner && (
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto no-print">
+          <form
+            onSubmit={handleResetOrderCancellationCode}
+            className="w-full max-w-sm bg-[#12100E] border border-[#D4AF6A]/55 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl my-auto"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 text-[#D4AF6A] text-[11px] font-bold">
+                  <KeyRound className="w-3 h-3" />
+                  <span>{isAr ? 'تغيير كود إلغاء الطلبات' : 'Change Cancellation PIN'}</span>
+                </div>
+                <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                  {isAr ? 'إعادة تعيين كود الإلغاء للمطعم' : 'Reset Restaurant Cancel PIN'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setForgotCancelCodeOpen(false)}
+                className="p-1 text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#A89D8D] leading-relaxed">
+              {isAr
+                ? 'أدخل الكود القديم (الافتراضي 0000 إذا لم تغيّره من قبل)، ثم أدخل الكود الجديد واضغط حفظ.'
+                : 'Enter your old PIN (default 0000 if unchanged), then enter the new PIN and save.'}
+            </p>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                  {isAr ? 'كود الإلغاء القديم' : 'Old Cancellation PIN'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showOldCancelCode ? 'text' : 'password'}
+                    dir="ltr"
+                    required
+                    maxLength={16}
+                    value={oldCancelCodeInput}
+                    onChange={(e) => setOldCancelCodeInput(e.target.value)}
+                    placeholder="0000"
+                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl ps-3 pe-9 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOldCancelCode((v) => !v)}
+                    className="absolute inset-y-0 end-2.5 flex items-center text-[#A89D8D] hover:text-[#F5EFE6]"
+                  >
+                    {showOldCancelCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#E6DCCB] mb-1">
+                  {isAr ? 'كود الإلغاء الجديد (3 خانات فأكثر)' : 'New Cancellation PIN (min 3 chars)'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewCancelCode ? 'text' : 'password'}
+                    dir="ltr"
+                    required
+                    minLength={3}
+                    maxLength={16}
+                    value={newCancelCodeInput}
+                    onChange={(e) => setNewCancelCodeInput(e.target.value)}
+                    placeholder="••••"
+                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl ps-3 pe-9 py-2 text-xs font-mono-tabular text-[#D4AF6A] font-bold focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewCancelCode((v) => !v)}
+                    className="absolute inset-y-0 end-2.5 flex items-center text-[#A89D8D] hover:text-[#F5EFE6]"
+                  >
+                    {showNewCancelCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {resetCancelCodeError && (
+              <div className="text-xs text-rose-300 font-semibold">{resetCancelCodeError}</div>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={cancelCodeBusy}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs font-extrabold disabled:opacity-50"
+              >
+                {cancelCodeBusy ? '...' : isAr ? 'حفظ الكود الجديد' : 'Save New PIN'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setForgotCancelCodeOpen(false)}
+                className="py-2.5 px-4 rounded-xl border border-[#2D261E] text-xs text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Order Cancellation PIN Modal */}
       {cancelModalOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 no-print">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto no-print">
           <form
             onSubmit={handleConfirmCancelOrderWithPin}
             className="w-full max-w-sm bg-[#12100E] border border-rose-500/50 rounded-2xl p-6 space-y-4 shadow-2xl"

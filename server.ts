@@ -6,6 +6,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+import { renderStaticLegalHtmlPage } from './src/lib/legalContent.ts';
 import {
   createDefaultPrinterConfig,
   createStarterTablesForRestaurant,
@@ -278,6 +279,20 @@ function sanitizeString(val: unknown, maxLen: number): string {
 
 function normalizeDigits(val?: string): string {
   return (val || '').replace(/\D+/g, '').replace(/^00/, '');
+}
+
+function cleanEnvValue(val?: string): string {
+  return (val || '').trim().replace(/^['"]|['"]$/g, '').trim();
+}
+
+function isPlausiblePhone(phone?: string): boolean {
+  const digits = normalizeDigits(phone);
+  if (digits.length < 7 || digits.length > 16) return false;
+  // Strip common 1-3 digit country codes to inspect subscriber digits
+  const tail = digits.length > 9 ? digits.slice(-7) : digits;
+  if (/^(\d)\1+$/.test(tail)) return false;
+  if (tail === '1234567' || tail === '7654321' || digits.endsWith('12345678')) return false;
+  return true;
 }
 
 function phonesMatch(a?: string, b?: string): boolean {
@@ -702,17 +717,44 @@ function getEffectivePayPalConfig(): {
 function getEffectiveFirebaseConfig(): FirebaseWebConfig | null {
   const db = readDb();
   const saved = db.platformSettings.firebaseConfig;
-  const apiKey = (process.env.FIREBASE_WEB_API_KEY || saved?.apiKey || '').trim();
-  const authDomain = (process.env.FIREBASE_AUTH_DOMAIN || saved?.authDomain || '').trim();
-  const projectId = (process.env.FIREBASE_PROJECT_ID || saved?.projectId || '').trim();
-  const storageBucket = (process.env.FIREBASE_STORAGE_BUCKET || saved?.storageBucket || '').trim();
-  const messagingSenderId = (
+  const apiKey = cleanEnvValue(
+    process.env.FIREBASE_WEB_API_KEY ||
+      process.env.VITE_FIREBASE_WEB_API_KEY ||
+      process.env.FIREBASE_API_KEY ||
+      process.env.VITE_FIREBASE_API_KEY ||
+      saved?.apiKey
+  );
+  const projectId = cleanEnvValue(
+    process.env.FIREBASE_PROJECT_ID ||
+      process.env.VITE_FIREBASE_PROJECT_ID ||
+      saved?.projectId
+  );
+  const authDomain =
+    cleanEnvValue(
+      process.env.FIREBASE_AUTH_DOMAIN ||
+        process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+        saved?.authDomain
+    ) || (projectId ? `${projectId}.firebaseapp.com` : '');
+  const storageBucket = cleanEnvValue(
+    process.env.FIREBASE_STORAGE_BUCKET ||
+      process.env.VITE_FIREBASE_STORAGE_BUCKET ||
+      saved?.storageBucket
+  );
+  const messagingSenderId = cleanEnvValue(
     process.env.FIREBASE_MESSAGING_SENDER_ID ||
-    saved?.messagingSenderId ||
-    ''
-  ).trim();
-  const appId = (process.env.FIREBASE_APP_ID || saved?.appId || '').trim();
-  const measurementId = (process.env.FIREBASE_MEASUREMENT_ID || saved?.measurementId || '').trim();
+      process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+      saved?.messagingSenderId
+  );
+  const appId = cleanEnvValue(
+    process.env.FIREBASE_APP_ID ||
+      process.env.VITE_FIREBASE_APP_ID ||
+      saved?.appId
+  );
+  const measurementId = cleanEnvValue(
+    process.env.FIREBASE_MEASUREMENT_ID ||
+      process.env.VITE_FIREBASE_MEASUREMENT_ID ||
+      saved?.measurementId
+  );
   if (!apiKey || !projectId) return null;
   return {
     apiKey,
@@ -1715,8 +1757,15 @@ async function startServer(): Promise<void> {
     res.status(201).json({ reservation });
   });
 
-  // Register via Email & Password
+  // Register via Email & Password (blocked when Firebase Auth is active so all owner accounts use real Firebase verification)
   app.post('/api/auth/register', async (req, res) => {
+    if (getEffectiveFirebaseConfig()) {
+      res.status(403).json({
+        error: 'يجب إنشاء الحساب عبر Firebase Authentication وتأكيد البريد الإلكتروني أولاً.',
+      });
+      return;
+    }
+
     const email = sanitizeString(req.body?.email, 120).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const name = sanitizeString(req.body?.name, 80);
@@ -1732,12 +1781,12 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.' });
       return;
     }
-    if (name.length < 2) {
-      res.status(400).json({ error: 'يرجى إدخال الاسم الكامل.' });
+    if (name.length < 2 || /^\d+$/.test(name)) {
+      res.status(400).json({ error: 'يرجى إدخال الاسم الكامل الحقيقي.' });
       return;
     }
-    if (!phone || phone.replace(/\D+/g, '').length < 6) {
-      res.status(400).json({ error: 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.' });
+    if (!isPlausiblePhone(phone)) {
+      res.status(400).json({ error: 'يرجى اختيار كود الدولة وإدخال رقم هاتف حقيقي وصحيح.' });
       return;
     }
 
@@ -1790,8 +1839,15 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Login via Email & Password
+  // Login via Email & Password (blocked when Firebase Auth is active so all owner logins go through Firebase)
   app.post('/api/auth/login', async (req, res) => {
+    if (getEffectiveFirebaseConfig()) {
+      res.status(403).json({
+        error: 'يجب تسجيل الدخول عبر Firebase Authentication.',
+      });
+      return;
+    }
+
     const email = sanitizeString(req.body?.email, 120).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -1948,10 +2004,10 @@ async function startServer(): Promise<void> {
         });
       }
 
+      const isSupervisor = readDb().supervisors.some((s) => s.email.toLowerCase() === email);
       const needsOnboarding =
-        isNewUser &&
-        !readDb().supervisors.some((s) => s.email.toLowerCase() === email) &&
-        (!user.phone || !user.businessType);
+        !isSupervisor &&
+        (!user.phone || !user.businessType || (isNewUser && (!requestedPhone || !requestedRestName)));
       const token = signToken({ sub: user.id, email: user.email, role: user.role });
       res.json({ token, user: toPublicUser(user), needsOnboarding });
     } catch {
@@ -1968,8 +2024,8 @@ async function startServer(): Promise<void> {
     const requestedBiz = req.body?.businessType
       ? sanitizeBusinessActivity(req.body.businessType)
       : undefined;
-    const db = readDb();
-    const fbApiKey = (process.env.FIREBASE_WEB_API_KEY || db.platformSettings.firebaseConfig?.apiKey || '').trim();
+    const fbCfg = getEffectiveFirebaseConfig();
+    const fbApiKey = fbCfg?.apiKey || '';
 
     if (!fbApiKey) {
       res.status(400).json({
@@ -2010,18 +2066,30 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const isGoogleProvider = Boolean(
+        fbUser.providerUserInfo?.some((p) => p.providerId === 'google.com')
+      );
+      if (!fbUser.emailVerified && !isGoogleProvider) {
+        res.status(403).json({
+          error: 'يرجى تأكيد بريدك الإلكتروني أولاً عبر رابط التفعيل المرسل من Firebase إلى بريدك.',
+          needsEmailVerification: true,
+        });
+        return;
+      }
+
       const email = fbUser.email.toLowerCase();
       const displayName = sanitizeString(
         requestedName || fbUser.displayName || email.split('@')[0],
         80
       );
-      const isGoogleProvider = Boolean(
-        fbUser.providerUserInfo?.some((p) => p.providerId === 'google.com')
-      );
 
       let user = readDb().users.find((u) => u.email === email);
       let isNewUser = false;
       if (!user) {
+        if (requestedPhone && !isPlausiblePhone(requestedPhone)) {
+          res.status(400).json({ error: 'يرجى إدخال رقم هاتف حقيقي وصحيح مع كود الدولة.' });
+          return;
+        }
         isNewUser = true;
         const userId = `usr_${crypto.randomUUID().slice(0, 10)}`;
         const now = new Date().toISOString();
@@ -2067,10 +2135,12 @@ async function startServer(): Promise<void> {
         });
       }
 
+      const isSupervisor = readDb().supervisors.some((s) => s.email.toLowerCase() === email);
       const needsOnboarding =
-        isNewUser &&
-        !readDb().supervisors.some((s) => s.email.toLowerCase() === email) &&
-        (!user.phone || !user.businessType);
+        !isSupervisor &&
+        (!user.phone ||
+          !user.businessType ||
+          (isNewUser && isGoogleProvider && (!requestedPhone || !requestedRestName)));
       const token = signToken({ sub: user.id, email: user.email, role: user.role });
       res.json({ token, user: toPublicUser(user), needsOnboarding });
     } catch {
@@ -2083,8 +2153,12 @@ async function startServer(): Promise<void> {
     const businessType = sanitizeBusinessActivity(req.body?.businessType);
     const phone = sanitizeString(req.body?.phone, 32);
     const restaurantName = sanitizeString(req.body?.restaurantName, 80);
-    if (!phone || phone.replace(/\D+/g, '').length < 6) {
-      res.status(400).json({ error: 'يرجى اختيار كود الدولة وإدخال رقم هاتف صحيح.' });
+    if (!isPlausiblePhone(phone)) {
+      res.status(400).json({ error: 'يرجى اختيار كود الدولة وإدخال رقم هاتف حقيقي وصحيح.' });
+      return;
+    }
+    if (restaurantName.length < 2 || /^\d+$/.test(restaurantName)) {
+      res.status(400).json({ error: 'يرجى إدخال اسم حقيقي للمطعم أو النشاط التجاري.' });
       return;
     }
 
@@ -2690,6 +2764,52 @@ async function startServer(): Promise<void> {
         ...updated,
         orderCancellationCode:
           updated.ownerId === req.auth!.sub ? updated.orderCancellationCode || '0000' : undefined,
+      },
+    });
+  });
+
+  // Owner-only Change / Reset Order Cancellation PIN using Old PIN -> New PIN
+  app.post('/api/restaurant/:id/change-cancel-code', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const oldCode = sanitizeString(req.body?.oldCode, 32).trim();
+    const newCode = sanitizeString(req.body?.newCode, 32).trim();
+
+    if (!oldCode || !newCode) {
+      res.status(400).json({ error: 'يرجى إدخال الكود القديم والكود الجديد.' });
+      return;
+    }
+    if (newCode.length < 3 || newCode.length > 16) {
+      res.status(400).json({ error: 'يجب أن يكون كود إلغاء الطلبات الجديد من 3 إلى 16 خانة.' });
+      return;
+    }
+
+    const db = readDb();
+    const target = db.restaurants.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (target.ownerId !== req.auth!.sub) {
+      res.status(403).json({ error: 'تغيير كود إلغاء الطلبات متاح لمالك المطعم الأصلي حصراً.' });
+      return;
+    }
+
+    const expectedOld = (target.orderCancellationCode || '0000').trim();
+    if (oldCode !== expectedOld) {
+      res.status(403).json({ error: 'كود إلغاء الطلبات القديم غير صحيح.' });
+      return;
+    }
+
+    const updated = await mutateDb((draft) => {
+      const r = draft.restaurants.find((x) => x.id === id)!;
+      r.orderCancellationCode = newCode;
+      return r;
+    });
+
+    res.json({
+      restaurant: {
+        ...updated,
+        orderCancellationCode: updated.orderCancellationCode || '0000',
       },
     });
   });
@@ -4877,17 +4997,35 @@ async function startServer(): Promise<void> {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    app.get(['/privacy', '/privacy/', '/terms', '/terms/'], async (req, res, next) => {
+      try {
+        const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const pageType = req.path.toLowerCase().startsWith('/privacy') ? 'privacy' : 'terms';
+        res.status(200).type('html').send(renderStaticLegalHtmlPage(transformed, pageType));
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
       const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
+      if (!fs.existsSync(indexFile)) {
         res.status(404).send('Build output not found.');
+        return;
       }
+      const reqPath = req.path.replace(/\/+$/, '').toLowerCase();
+      if (reqPath === '/privacy' || reqPath === '/terms') {
+        const html = fs.readFileSync(indexFile, 'utf-8');
+        res
+          .type('html')
+          .send(renderStaticLegalHtmlPage(html, reqPath === '/privacy' ? 'privacy' : 'terms'));
+        return;
+      }
+      res.sendFile(indexFile);
     });
   }
 
