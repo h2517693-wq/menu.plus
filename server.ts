@@ -22,6 +22,7 @@ import {
   verifyPassword,
   type DatabaseSchema,
   type FirebaseWebConfig,
+  type StoredUser,
 } from './src/server/store.ts';
 import {
   BUSINESS_ACTIVITIES,
@@ -245,10 +246,18 @@ function queueAutoPrintJobsForOrder(
 }
 
 const PORT = Number(process.env.PORT || 3000);
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  const dbSecret = readDb().platformSettings.sessionSecret;
+  if (dbSecret && dbSecret.length >= 16) {
+    return dbSecret;
+  }
+  return FALLBACK_SESSION_SECRET;
+}
 
 interface TokenPayload {
   sub: string;
@@ -264,7 +273,7 @@ interface AuthedRequest extends Request {
 function signToken(payload: Omit<TokenPayload, 'exp'>, ttlMs = 7 * 24 * 60 * 60 * 1000): string {
   const full: TokenPayload = { ...payload, exp: Date.now() + ttlMs };
   const encoded = Buffer.from(JSON.stringify(full), 'utf-8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
 
@@ -273,7 +282,7 @@ function verifyToken(token: string): TokenPayload | null {
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
   const a = Buffer.from(sig, 'utf-8');
   const b = Buffer.from(expectedSig, 'utf-8');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -414,6 +423,7 @@ function toPublicUser(u: {
   name: string;
   phone?: string;
   businessType?: BusinessActivityType;
+  firebaseUid?: string;
   provider: 'email' | 'google';
   role: 'restaurant_owner' | 'platform_admin';
   createdAt: string;
@@ -424,6 +434,7 @@ function toPublicUser(u: {
     name: u.name,
     phone: u.phone || '',
     businessType: u.businessType,
+    firebaseUid: u.firebaseUid,
     provider: u.provider,
     role: u.role,
     createdAt: u.createdAt,
@@ -593,9 +604,56 @@ function hasRestaurantPermission(
 
 function canManageRestaurant(db: DatabaseSchema, rest: Restaurant, userId: string): boolean {
   if (rest.ownerId === userId) return true;
+  const user = db.users.find((u) => u.id === userId);
+  if (user && rest.ownerFirebaseUid) {
+    if (user.firebaseUid && rest.ownerFirebaseUid === user.firebaseUid) return true;
+    if (user.linkedFirebaseUids?.includes(rest.ownerFirebaseUid)) return true;
+  }
   return db.supervisors.some(
     (s) => s.restaurantId === rest.id && s.status === 'active' && s.userId === userId
   );
+}
+
+function findUserByFirebaseIdentity(
+  db: DatabaseSchema,
+  firebaseUid: string | undefined,
+  email: string
+): StoredUser | undefined {
+  const cleanEmail = email.trim().toLowerCase();
+  if (firebaseUid) {
+    const byUid = db.users.find(
+      (u) => u.firebaseUid === firebaseUid || u.linkedFirebaseUids?.includes(firebaseUid)
+    );
+    if (byUid) return byUid;
+  }
+  return db.users.find((u) => u.email.trim().toLowerCase() === cleanEmail);
+}
+
+function relinkUserRestaurants(
+  draft: DatabaseSchema,
+  user: StoredUser,
+  firebaseUid?: string
+): number {
+  const uidSet = new Set<string>();
+  if (user.firebaseUid) uidSet.add(user.firebaseUid);
+  if (firebaseUid) uidSet.add(firebaseUid);
+  for (const linked of user.linkedFirebaseUids || []) {
+    if (linked) uidSet.add(linked);
+  }
+  let count = 0;
+  for (const r of draft.restaurants) {
+    if (r.ownerId === 'system_showcase') continue;
+    const matchesOwner =
+      r.ownerId === user.id || (r.ownerFirebaseUid && uidSet.has(r.ownerFirebaseUid));
+    if (matchesOwner) {
+      r.ownerId = user.id;
+      if (!r.ownerFirebaseUid && (firebaseUid || user.firebaseUid)) {
+        r.ownerFirebaseUid = firebaseUid || user.firebaseUid;
+      }
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function activateSupervisorsForUser(
@@ -652,7 +710,8 @@ function createStarterRestaurantData(
   restaurantName: string,
   restaurantNameEn: string,
   phone = '',
-  businessType: BusinessActivityType = 'restaurant'
+  businessType: BusinessActivityType = 'restaurant',
+  options?: { ownerFirebaseUid?: string; needsProfileSetup?: boolean }
 ): {
   restaurant: Restaurant;
   categories: MenuCategory[];
@@ -668,6 +727,8 @@ function createStarterRestaurantData(
   const restaurant: Restaurant = {
     id: restaurantId,
     ownerId,
+    ownerFirebaseUid: options?.ownerFirebaseUid,
+    needsProfileSetup: Boolean(options?.needsProfileSetup),
     slug,
     name: restaurantName.slice(0, 80),
     nameEn: (restaurantNameEn || restaurantName).slice(0, 80),
@@ -832,6 +893,190 @@ function getEffectiveFirebaseConfig(): FirebaseWebConfig | null {
     appId,
     measurementId,
   };
+}
+
+interface FirestoreWorkspaceSnapshot {
+  version: number;
+  updatedAt: string;
+  user: Omit<StoredUser, 'passwordHash' | 'salt'>;
+  restaurants: Restaurant[];
+  categories: MenuCategory[];
+  menuItems: MenuItem[];
+  payments: PaymentRecord[];
+  tables: RestaurantTable[];
+  orders: CustomerOrder[];
+  reservations: TableReservation[];
+  notifications: RestaurantNotification[];
+  supervisors: RestaurantSupervisor[];
+  waiters: RestaurantWaiter[];
+  reviews: CustomerReview[];
+  foodFaqs: FoodFaqItem[];
+}
+
+function buildOwnerWorkspaceSnapshot(
+  db: DatabaseSchema,
+  user: StoredUser
+): FirestoreWorkspaceSnapshot {
+  const ownedRests = db.restaurants.filter(
+    (r) =>
+      r.ownerId === user.id ||
+      (user.firebaseUid && r.ownerFirebaseUid === user.firebaseUid)
+  );
+  const restIds = new Set(ownedRests.map((r) => r.id));
+  const { passwordHash: _ph, salt: _s, ...safeUser } = user;
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    user: safeUser,
+    restaurants: ownedRests,
+    categories: db.categories.filter((c) => restIds.has(c.restaurantId)),
+    menuItems: db.menuItems.filter((i) => restIds.has(i.restaurantId)),
+    payments: db.payments.filter((p) => p.userId === user.id || restIds.has(p.restaurantId)),
+    tables: db.tables.filter((t) => restIds.has(t.restaurantId)),
+    orders: db.orders.filter((o) => restIds.has(o.restaurantId)).slice(-200),
+    reservations: db.reservations.filter((r) => restIds.has(r.restaurantId)).slice(-150),
+    notifications: db.notifications.filter((n) => restIds.has(n.restaurantId)).slice(-80),
+    supervisors: db.supervisors.filter((s) => restIds.has(s.restaurantId)),
+    waiters: db.waiters.filter((w) => restIds.has(w.restaurantId)),
+    reviews: db.reviews.filter((rv) => restIds.has(rv.restaurantId)).slice(-100),
+    foodFaqs: db.foodFaqs.filter((fq) => restIds.has(fq.restaurantId)).slice(-100),
+  };
+}
+
+async function saveUserWorkspaceToFirestore(
+  firebaseUid: string,
+  idToken: string,
+  fbCfg: FirebaseWebConfig | null,
+  db: DatabaseSchema,
+  user: StoredUser
+): Promise<boolean> {
+  if (!fbCfg?.projectId || !firebaseUid || !idToken) return false;
+  try {
+    const snapshot = buildOwnerWorkspaceSnapshot(db, user);
+    let payloadJson = JSON.stringify(snapshot);
+    if (payloadJson.length > 900_000) {
+      snapshot.orders = snapshot.orders.slice(-50);
+      snapshot.notifications = snapshot.notifications.slice(-20);
+      payloadJson = JSON.stringify(snapshot);
+      if (payloadJson.length > 900_000) return false;
+    }
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      fbCfg.projectId
+    )}/databases/(default)/documents/menuplus_workspaces/${encodeURIComponent(firebaseUid)}`;
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fields: {
+          ownerUid: { stringValue: firebaseUid },
+          email: { stringValue: user.email },
+          updatedAt: { stringValue: snapshot.updatedAt },
+          payloadJson: { stringValue: payloadJson },
+        },
+      }),
+      signal: AbortSignal.timeout(1800),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function loadUserWorkspaceFromFirestore(
+  firebaseUid: string,
+  idToken: string,
+  fbCfg: FirebaseWebConfig | null
+): Promise<FirestoreWorkspaceSnapshot | null> {
+  if (!fbCfg?.projectId || !firebaseUid || !idToken) return null;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      fbCfg.projectId
+    )}/databases/(default)/documents/menuplus_workspaces/${encodeURIComponent(firebaseUid)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!res.ok) return null;
+    const doc = (await res.json()) as {
+      fields?: { payloadJson?: { stringValue?: string } };
+    };
+    const raw = doc.fields?.payloadJson?.stringValue;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as FirestoreWorkspaceSnapshot;
+    if (!parsed || !parsed.user || !parsed.user.id || !parsed.user.email) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function mergeSnapshotIntoDb(
+  draft: DatabaseSchema,
+  snapshot: FirestoreWorkspaceSnapshot,
+  firebaseUid: string
+): StoredUser {
+  const existingUser = findUserByFirebaseIdentity(draft, firebaseUid, snapshot.user.email);
+  let targetUser: StoredUser;
+  if (existingUser) {
+    existingUser.firebaseUid = existingUser.firebaseUid || firebaseUid;
+    existingUser.linkedFirebaseUids = Array.from(
+      new Set([...(existingUser.linkedFirebaseUids || []), firebaseUid].filter(Boolean))
+    );
+    targetUser = existingUser;
+  } else {
+    targetUser = {
+      ...snapshot.user,
+      firebaseUid: snapshot.user.firebaseUid || firebaseUid,
+      linkedFirebaseUids: Array.from(
+        new Set([...(snapshot.user.linkedFirebaseUids || []), firebaseUid].filter(Boolean))
+      ),
+      authProviders: snapshot.user.authProviders?.length
+        ? snapshot.user.authProviders
+        : [snapshot.user.provider],
+      passwordHash: '',
+      salt: '',
+    };
+    draft.users.push(targetUser);
+  }
+
+  const pushUniqueById = <T extends { id: string }>(arr: T[], incoming: T[] | undefined) => {
+    if (!Array.isArray(incoming)) return;
+    const existingIds = new Set(arr.map((x) => x.id));
+    for (const item of incoming) {
+      if (item && item.id && !existingIds.has(item.id)) {
+        arr.push(item);
+        existingIds.add(item.id);
+      }
+    }
+  };
+
+  const normalizedRests = (snapshot.restaurants || [])
+    .filter((r) => r && r.id && r.ownerId !== 'system_showcase')
+    .map((r) => ({
+      ...r,
+      ownerId: targetUser.id,
+      ownerFirebaseUid: r.ownerFirebaseUid || firebaseUid,
+    }));
+  pushUniqueById(draft.restaurants, normalizedRests);
+  pushUniqueById(draft.categories, snapshot.categories);
+  pushUniqueById(draft.menuItems, snapshot.menuItems);
+  pushUniqueById(draft.payments, snapshot.payments);
+  pushUniqueById(draft.tables, snapshot.tables);
+  pushUniqueById(draft.orders, snapshot.orders);
+  pushUniqueById(draft.reservations, snapshot.reservations);
+  pushUniqueById(draft.notifications, snapshot.notifications);
+  pushUniqueById(draft.supervisors, snapshot.supervisors);
+  pushUniqueById(draft.waiters, snapshot.waiters);
+  pushUniqueById(draft.reviews, snapshot.reviews);
+  pushUniqueById(draft.foodFaqs, snapshot.foodFaqs);
+
+  return targetUser;
 }
 
 async function getPayPalAccessToken(
@@ -2247,9 +2492,135 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Check if email already exists (in local store & Firebase Auth) + return sign-in providers safely
+  app.post('/api/auth/check-email', async (req, res) => {
+    const email = sanitizeString(req.body?.email, 120).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'صيغة البريد الإلكتروني غير صحيحة.' });
+      return;
+    }
+
+    const db = readDb();
+    const providers = new Set<'email' | 'google'>();
+    const localUser = db.users.find((u) => u.email.toLowerCase() === email);
+    if (localUser) {
+      if (Array.isArray(localUser.authProviders) && localUser.authProviders.length > 0) {
+        for (const p of localUser.authProviders) providers.add(p);
+      } else {
+        providers.add(localUser.provider);
+      }
+    }
+
+    const fbCfg = getEffectiveFirebaseConfig();
+    const fbApiKey = fbCfg?.apiKey || '';
+    if (fbApiKey) {
+      try {
+        const origin =
+          (typeof req.headers.origin === 'string' && isSafeHttpUrl(req.headers.origin)
+            ? req.headers.origin
+            : '') ||
+          (fbCfg?.authDomain ? `https://${fbCfg.authDomain}` : 'https://menuplus.online');
+        const checkRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(
+            fbApiKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identifier: email,
+              continueUri: origin,
+            }),
+            signal: AbortSignal.timeout(2000),
+          }
+        );
+        if (checkRes.ok) {
+          const checkData = (await checkRes.json()) as {
+            registered?: boolean;
+            signinMethods?: string[];
+            allProviders?: string[];
+          };
+          const methods = [
+            ...(Array.isArray(checkData.signinMethods) ? checkData.signinMethods : []),
+            ...(Array.isArray(checkData.allProviders) ? checkData.allProviders : []),
+          ];
+          if (methods.includes('google.com')) providers.add('google');
+          if (methods.includes('password') || methods.includes('emailLink')) providers.add('email');
+          if (checkData.registered && providers.size === 0) {
+            providers.add('email');
+          }
+        }
+      } catch {
+        // Non-fatal fallback to local DB check
+      }
+    }
+
+    res.json({
+      exists: providers.size > 0,
+      providers: Array.from(providers),
+    });
+  });
+
+  // Best-effort owner cloud backup to Firebase Firestore (requires authenticated owner + Firebase ID token)
+  app.post('/api/workspace/cloud-backup', requireAuth, async (req: AuthedRequest, res) => {
+    const firebaseIdToken =
+      typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (!fbCfg?.apiKey || !fbCfg?.projectId || !firebaseIdToken) {
+      res.json({ ok: false });
+      return;
+    }
+    try {
+      const lookupRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+          fbCfg.apiKey
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken: firebaseIdToken }),
+          signal: AbortSignal.timeout(2000),
+        }
+      );
+      if (!lookupRes.ok) {
+        res.json({ ok: false });
+        return;
+      }
+      const data = (await lookupRes.json()) as {
+        users?: { localId?: string; email?: string }[];
+      };
+      const fbUser = data.users?.[0];
+      const db = readDb();
+      const user = db.users.find((u) => u.id === req.auth!.sub);
+      if (!fbUser?.localId || !user) {
+        res.json({ ok: false });
+        return;
+      }
+      const ownsUid =
+        user.firebaseUid === fbUser.localId ||
+        Boolean(user.linkedFirebaseUids?.includes(fbUser.localId)) ||
+        user.email.toLowerCase() === (fbUser.email || '').toLowerCase();
+      if (!ownsUid) {
+        res.status(403).json({ error: 'غير مصرح بمزامنة هذا الحساب.' });
+        return;
+      }
+      const ok = await saveUserWorkspaceToFirestore(
+        fbUser.localId,
+        firebaseIdToken,
+        fbCfg,
+        db,
+        user
+      );
+      res.json({ ok });
+    } catch {
+      res.json({ ok: false });
+    }
+  });
+
   // Firebase Auth ID Token Verification (Email/Password or Google via Firebase Web Config)
   app.post('/api/auth/firebase', async (req, res) => {
     const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    const flow = req.body?.flow === 'register' ? 'register' : 'login';
     const requestedName = sanitizeString(req.body?.name, 80);
     const requestedRestName = sanitizeString(req.body?.restaurantName, 80);
     const requestedPhone = sanitizeString(req.body?.phone, 32);
@@ -2301,6 +2672,9 @@ async function startServer(): Promise<void> {
       const isGoogleProvider = Boolean(
         fbUser.providerUserInfo?.some((p) => p.providerId === 'google.com')
       );
+      const hasPasswordProvider = Boolean(
+        fbUser.providerUserInfo?.some((p) => p.providerId === 'password')
+      );
       if (!fbUser.emailVerified && !isGoogleProvider) {
         res.status(403).json({
           error: 'يرجى تأكيد بريدك الإلكتروني أولاً عبر رابط التفعيل المرسل من Firebase إلى بريدك.',
@@ -2310,17 +2684,43 @@ async function startServer(): Promise<void> {
       }
 
       const email = fbUser.email.toLowerCase();
+      const firebaseUid = fbUser.localId || '';
       const displayName = sanitizeString(
         requestedName || fbUser.displayName || email.split('@')[0],
         80
       );
 
       const currentDb = readDb();
-      let user = currentDb.users.find(
-        (u) =>
-          (fbUser.localId && u.firebaseUid === fbUser.localId) ||
-          u.email.toLowerCase() === email
-      );
+      let user = findUserByFirebaseIdentity(currentDb, firebaseUid, email);
+
+      // If user isn't in local DB yet (e.g. after ephemeral Render container restart),
+      // attempt to restore their saved workspace snapshot from Firestore automatically.
+      if (!user && firebaseUid) {
+        const restoredSnapshot = await loadUserWorkspaceFromFirestore(firebaseUid, idToken, fbCfg);
+        if (restoredSnapshot) {
+          user = await mutateDb((draft) =>
+            mergeSnapshotIntoDb(draft, restoredSnapshot, firebaseUid)
+          );
+        }
+      }
+
+      // Reject duplicate email signup when email already belongs to an existing account with another UID/provider
+      if (
+        user &&
+        flow === 'register' &&
+        !isGoogleProvider &&
+        user.firebaseUid &&
+        firebaseUid &&
+        user.firebaseUid !== firebaseUid &&
+        !user.linkedFirebaseUids?.includes(firebaseUid)
+      ) {
+        res.status(409).json({
+          error:
+            'هذا البريد الإلكتروني مستخدم بالفعل. يرجى تسجيل الدخول إلى حسابك أو استخدام بريد إلكتروني آخر',
+        });
+        return;
+      }
+
       let isNewUser = false;
       if (!user) {
         if (requestedPhone && !isPlausiblePhone(requestedPhone)) {
@@ -2330,13 +2730,19 @@ async function startServer(): Promise<void> {
         isNewUser = true;
         const userId = `usr_${crypto.randomUUID().slice(0, 10)}`;
         const now = new Date().toISOString();
-        const newUser = {
+        const detectedProviders: Array<'email' | 'google'> = [];
+        if (isGoogleProvider) detectedProviders.push('google');
+        if (hasPasswordProvider || !isGoogleProvider) detectedProviders.push('email');
+
+        const newUser: StoredUser = {
           id: userId,
           email,
           name: displayName,
           phone: requestedPhone,
           businessType: requestedBiz,
-          firebaseUid: fbUser.localId || undefined,
+          firebaseUid: firebaseUid || undefined,
+          linkedFirebaseUids: firebaseUid ? [firebaseUid] : [],
+          authProviders: detectedProviders,
           passwordHash: '',
           salt: '',
           provider: isGoogleProvider ? ('google' as const) : ('email' as const),
@@ -2346,16 +2752,20 @@ async function startServer(): Promise<void> {
         const hasInvite = currentDb.supervisors.some(
           (s) => s.email.toLowerCase() === email && s.status === 'pending'
         );
+        const deferGoogleOnboarding =
+          isGoogleProvider && (!requestedPhone || !requestedRestName);
         const restName = requestedRestName || `مطعم ${displayName}`;
-        const starter = hasInvite
-          ? null
-          : createStarterRestaurantData(
-              userId,
-              restName,
-              restName,
-              requestedPhone,
-              requestedBiz || 'restaurant'
-            );
+        const starter =
+          hasInvite || deferGoogleOnboarding
+            ? null
+            : createStarterRestaurantData(
+                userId,
+                restName,
+                restName,
+                requestedPhone,
+                requestedBiz || 'restaurant',
+                { ownerFirebaseUid: firebaseUid || undefined, needsProfileSetup: false }
+              );
         await mutateDb((draft) => {
           draft.users.push(newUser);
           activateSupervisorsForUser(draft, newUser);
@@ -2368,29 +2778,47 @@ async function startServer(): Promise<void> {
         });
         user = newUser;
       } else {
-        const ownedRest = currentDb.restaurants.find((r) => r.ownerId === user!.id);
         await mutateDb((draft) => {
           const uDraft = draft.users.find((x) => x.id === user!.id);
           if (uDraft) {
-            if (fbUser.localId && !uDraft.firebaseUid) {
-              uDraft.firebaseUid = fbUser.localId;
+            if (firebaseUid) {
+              if (!uDraft.firebaseUid) {
+                uDraft.firebaseUid = firebaseUid;
+              }
+              uDraft.linkedFirebaseUids = Array.from(
+                new Set([...(uDraft.linkedFirebaseUids || []), firebaseUid])
+              );
             }
+            const nextProviders = new Set<'email' | 'google'>(
+              uDraft.authProviders?.length ? uDraft.authProviders : [uDraft.provider]
+            );
+            if (isGoogleProvider) nextProviders.add('google');
+            if (hasPasswordProvider) nextProviders.add('email');
+            uDraft.authProviders = Array.from(nextProviders);
+
+            relinkUserRestaurants(draft, uDraft, firebaseUid || undefined);
+            const ownedRest = draft.restaurants.find((r) => r.ownerId === uDraft.id);
+
             if (!uDraft.phone && (requestedPhone || ownedRest?.phone)) {
               uDraft.phone = requestedPhone || ownedRest?.phone || '';
             }
             if (!uDraft.businessType && (requestedBiz || ownedRest?.businessType)) {
               uDraft.businessType = requestedBiz || ownedRest?.businessType || 'restaurant';
             }
-            if (requestedRestName && ownedRest) {
-              const rDraft = draft.restaurants.find((r) => r.id === ownedRest.id);
-              if (rDraft && (rDraft.name.startsWith('مطعم ') || rDraft.name.endsWith("'s Place"))) {
-                rDraft.name = requestedRestName;
-                rDraft.nameEn = requestedRestName;
-              }
+            if (
+              requestedRestName &&
+              ownedRest &&
+              ownedRest.needsProfileSetup === true
+            ) {
+              ownedRest.name = requestedRestName;
+              ownedRest.nameEn = requestedRestName;
+              ownedRest.needsProfileSetup = false;
             }
             user = uDraft;
           }
-          if (draft.supervisors.some((s) => s.email.toLowerCase() === email && s.status === 'pending')) {
+          if (
+            draft.supervisors.some((s) => s.email.toLowerCase() === email && s.status === 'pending')
+          ) {
             activateSupervisorsForUser(draft, uDraft || user!);
           }
         });
@@ -2398,15 +2826,24 @@ async function startServer(): Promise<void> {
 
       const freshDb = readDb();
       const isSupervisor = freshDb.supervisors.some((s) => s.email.toLowerCase() === email);
-      const hasManagedRestaurant = freshDb.restaurants.some((r) => canManageRestaurant(freshDb, r, user!.id));
+      const managedRestaurants = freshDb.restaurants.filter((r) =>
+        canManageRestaurant(freshDb, r, user!.id)
+      );
+      const hasCompletedRestaurant = managedRestaurants.some((r) => !r.needsProfileSetup);
       const needsOnboarding =
         !isSupervisor &&
-        !hasManagedRestaurant &&
-        (!user.phone ||
-          !user.businessType ||
+        !hasCompletedRestaurant &&
+        (managedRestaurants.length === 0 ||
+          Boolean(managedRestaurants[0]?.needsProfileSetup) ||
           (isNewUser && isGoogleProvider && (!requestedPhone || !requestedRestName)));
-      const token = signToken({ sub: user.id, email: user.email, role: user.role });
-      res.json({ token, user: toPublicUser(user), needsOnboarding });
+
+      // Best-effort sync to Firestore in background
+      if (firebaseUid) {
+        void saveUserWorkspaceToFirestore(firebaseUid, idToken, fbCfg, freshDb, user!);
+      }
+
+      const token = signToken({ sub: user!.id, email: user!.email, role: user!.role });
+      res.json({ token, user: toPublicUser(user!), needsOnboarding });
     } catch {
       res.status(502).json({ error: 'حدث خطأ أثناء الاتصال بخدمة التحقق من Firebase.' });
     }
@@ -2431,18 +2868,18 @@ async function startServer(): Promise<void> {
       if (!user) return null;
       user.businessType = businessType;
       user.phone = phone;
+      relinkUserRestaurants(draft, user);
       let owned = draft.restaurants.find((r) => r.ownerId === user.id);
       if (owned) {
         owned.businessType = businessType;
         owned.phone = phone;
         owned.whatsappNumber = owned.whatsappNumber || phone;
-        if (
-          restaurantName.length >= 2 &&
-          (!owned.name || owned.name.startsWith('مطعم ') || owned.name.endsWith("'s Place"))
-        ) {
+        owned.ownerFirebaseUid = owned.ownerFirebaseUid || user.firebaseUid;
+        if (owned.needsProfileSetup || !owned.name) {
           owned.name = restaurantName;
           owned.nameEn = restaurantName;
         }
+        owned.needsProfileSetup = false;
       } else {
         const isSupervisor = draft.supervisors.some(
           (s) => s.email.toLowerCase() === user.email.toLowerCase()
@@ -2453,7 +2890,8 @@ async function startServer(): Promise<void> {
             restaurantName,
             restaurantName,
             phone,
-            businessType
+            businessType,
+            { ownerFirebaseUid: user.firebaseUid, needsProfileSetup: false }
           );
           draft.restaurants.push(starter.restaurant);
           draft.categories.push(...starter.categories);
@@ -2482,10 +2920,23 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Also link any pending invite matching the authenticated user's email
-    if (db.supervisors.some((s) => s.email.toLowerCase() === user.email.toLowerCase() && s.status === 'pending')) {
+    // Link any pending supervisor invite or any orphaned restaurant sharing the same Firebase UID
+    const hasPendingInvite = db.supervisors.some(
+      (s) => s.email.toLowerCase() === user.email.toLowerCase() && s.status === 'pending'
+    );
+    const uidSet = new Set<string>(
+      [user.firebaseUid, ...(user.linkedFirebaseUids || [])].filter((x): x is string => Boolean(x))
+    );
+    const hasUnlinkedUidRestaurant =
+      uidSet.size > 0 &&
+      db.restaurants.some(
+        (r) => r.ownerFirebaseUid && uidSet.has(r.ownerFirebaseUid) && r.ownerId !== user.id
+      );
+    if (hasPendingInvite || hasUnlinkedUidRestaurant) {
       await mutateDb((draft) => {
-        activateSupervisorsForUser(draft, user);
+        const uDraft = draft.users.find((u) => u.id === user.id) || user;
+        activateSupervisorsForUser(draft, uDraft);
+        relinkUserRestaurants(draft, uDraft);
       });
     }
 
@@ -2617,7 +3068,11 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const starter = createStarterRestaurantData(req.auth!.sub, name, nameEn);
+    const ownerUser = db.users.find((u) => u.id === req.auth!.sub);
+    const starter = createStarterRestaurantData(req.auth!.sub, name, nameEn, whatsappNumber, 'restaurant', {
+      ownerFirebaseUid: ownerUser?.firebaseUid,
+      needsProfileSetup: false,
+    });
     starter.restaurant.currency = currency;
     starter.restaurant.whatsappNumber = whatsappNumber;
     starter.restaurant.phone = whatsappNumber;
@@ -3054,6 +3509,7 @@ async function startServer(): Promise<void> {
 
     const updated = await mutateDb((draft) => {
       const r = draft.restaurants.find((x) => x.id === id)!;
+      r.needsProfileSetup = false;
       r.name = name;
       r.nameEn = nameEn || name;
       r.tagline = tagline;

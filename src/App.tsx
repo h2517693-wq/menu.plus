@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   acceptSupervisorInvite,
+  backupWorkspaceToCloud,
   capturePayPalOrder,
   fetchMyWorkspace,
   fetchPublicConfig,
@@ -293,6 +294,19 @@ export default function App() {
     setIsOwner(data.isOwner !== false);
     setTrialDaysRemaining(data.trialDaysRemaining ?? 7);
     setIsSubscriptionExpired(Boolean(data.isSubscriptionExpired));
+
+    // Best-effort non-blocking cloud backup to Firebase Firestore when signed in via Firebase Auth
+    void Promise.all([import('firebase/app'), import('firebase/auth')])
+      .then(async ([{ getApps }, { getAuth }]) => {
+        const existing = getApps().find((a) => a.name === 'menuplus-runtime');
+        const currentUser = existing ? getAuth(existing).currentUser : null;
+        if (!currentUser) return;
+        const fbIdToken = await currentUser.getIdToken().catch(() => '');
+        if (fbIdToken) {
+          await backupWorkspaceToCloud(authToken, fbIdToken).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
   // Restore saved session on browser reload
@@ -416,9 +430,11 @@ export default function App() {
   const handleAuthSuccess = async (newToken: string, authedUser: PublicUser) => {
     try {
       window.localStorage.setItem(AUTH_TOKEN_KEY, newToken);
+      window.localStorage.removeItem(SELECTED_REST_KEY);
     } catch {
       // Ignore storage errors
     }
+    setSelectedRestaurantId(undefined);
     setToken(newToken);
     setUser(authedUser);
     if (inviteCode) {
@@ -439,24 +455,29 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    const activeToken = token;
     try {
       window.localStorage.removeItem(AUTH_TOKEN_KEY);
       window.localStorage.removeItem(SELECTED_REST_KEY);
       window.localStorage.removeItem('menuplus_pending_paypal');
+      window.sessionStorage.removeItem('menuplus_pending_google_draft');
     } catch {
       // Ignore storage errors
     }
-    if (config.firebaseConfigured && config.firebaseConfigPreview?.apiKey) {
-      void Promise.all([import('firebase/app'), import('firebase/auth')])
-        .then(([{ getApps }, { getAuth, signOut }]) => {
-          const existing = getApps().find((a) => a.name === 'menuplus-runtime');
-          if (existing) {
-            return signOut(getAuth(existing));
+    void Promise.all([import('firebase/app'), import('firebase/auth')])
+      .then(async ([{ getApps }, { getAuth, signOut }]) => {
+        const existing = getApps().find((a) => a.name === 'menuplus-runtime');
+        if (!existing) return;
+        const auth = getAuth(existing);
+        if (activeToken && auth.currentUser) {
+          const fbIdToken = await auth.currentUser.getIdToken().catch(() => '');
+          if (fbIdToken) {
+            await backupWorkspaceToCloud(activeToken, fbIdToken).catch(() => undefined);
           }
-          return undefined;
-        })
-        .catch(() => undefined);
-    }
+        }
+        await signOut(auth);
+      })
+      .catch(() => undefined);
     setToken(null);
     setUser(null);
     setRestaurants([]);

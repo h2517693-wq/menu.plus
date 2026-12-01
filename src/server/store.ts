@@ -56,6 +56,8 @@ export interface StoredUser {
   phone?: string;
   businessType?: BusinessActivityType;
   firebaseUid?: string;
+  linkedFirebaseUids?: string[];
+  authProviders?: Array<'email' | 'google'>;
   passwordHash: string;
   salt: string;
   provider: 'email' | 'google';
@@ -82,6 +84,7 @@ export interface PlatformSettings {
   paypalDetached?: boolean;
   mapsDetached?: boolean;
   orderCancellationCode?: string;
+  sessionSecret?: string;
   googleClientId: string;
   firebaseConfig: FirebaseWebConfig | null;
   adminPasscodeHash: string;
@@ -413,6 +416,7 @@ function buildInitialSeed(): DatabaseSchema {
       paypalMode: 'sandbox',
       paypalDetached: false,
       orderCancellationCode: '0000',
+      sessionSecret: crypto.randomBytes(32).toString('hex'),
       googleClientId: '',
       firebaseConfig: null,
       adminPasscodeHash: '',
@@ -465,6 +469,8 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
 
     return {
       ...r,
+      ownerFirebaseUid: typeof r.ownerFirebaseUid === 'string' ? r.ownerFirebaseUid : undefined,
+      needsProfileSetup: Boolean(r.needsProfileSetup),
       email: r.email || '',
       menuBgColor: r.menuBgColor || '#090807',
       menuTextColor: r.menuTextColor || '',
@@ -519,8 +525,25 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
       cookingMethod: it.cookingMethod || '',
     };
   });
+  const users = Array.isArray(parsed.users)
+    ? parsed.users.map((u) => {
+        const linked = Array.isArray(u.linkedFirebaseUids)
+          ? Array.from(new Set(u.linkedFirebaseUids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)))
+          : u.firebaseUid
+          ? [u.firebaseUid]
+          : [];
+        const providers = Array.isArray(u.authProviders)
+          ? Array.from(new Set(u.authProviders.filter((p): p is 'email' | 'google' => p === 'email' || p === 'google')))
+          : [u.provider];
+        return {
+          ...u,
+          linkedFirebaseUids: linked,
+          authProviders: providers,
+        };
+      })
+    : [];
   return {
-    users: Array.isArray(parsed.users) ? parsed.users : [],
+    users,
     restaurants,
     categories: Array.isArray(parsed.categories) ? parsed.categories : seed.categories,
     menuItems,
@@ -547,6 +570,11 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
         parsed.platformSettings.orderCancellationCode.trim().length > 0
           ? parsed.platformSettings.orderCancellationCode.trim()
           : '0000',
+      sessionSecret:
+        typeof parsed.platformSettings?.sessionSecret === 'string' &&
+        parsed.platformSettings.sessionSecret.length >= 16
+          ? parsed.platformSettings.sessionSecret
+          : seed.platformSettings.sessionSecret,
       paypalDetached: Boolean(parsed.platformSettings?.paypalDetached),
       firebaseConfig: parsed.platformSettings?.firebaseConfig
         ? {

@@ -289,8 +289,32 @@ export function authGoogle(
   });
 }
 
+export function checkAuthEmail(
+  email: string
+): Promise<{ exists: boolean; providers: Array<'email' | 'google'> }> {
+  return apiRequest('/api/auth/check-email', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function backupWorkspaceToCloud(
+  token: string,
+  firebaseIdToken: string
+): Promise<{ ok: boolean }> {
+  return apiRequest(
+    '/api/workspace/cloud-backup',
+    {
+      method: 'POST',
+      body: JSON.stringify({ firebaseIdToken }),
+    },
+    token
+  );
+}
+
 export function authFirebase(payload: {
   idToken: string;
+  flow?: 'login' | 'register';
   name?: string;
   restaurantName?: string;
   businessType?: BusinessActivityType;

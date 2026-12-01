@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Briefcase,
   CheckCircle2,
   ChevronDown,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   Mail,
   MailCheck,
@@ -19,6 +21,7 @@ import {
   authFirebase,
   authGoogle,
   authSupervisorLogin,
+  checkAuthEmail,
   completeAuthOnboarding,
 } from '../lib/api';
 import { CountryCodePicker } from './CountryCodePicker';
@@ -68,10 +71,12 @@ function cleanEnvStr(val?: string): string {
 
 async function getFirebaseClientAuth(cfg: NonNullable<PublicPlatformConfig['firebaseConfigPreview']>) {
   const { getApps, initializeApp } = await import('firebase/app');
-  const { getAuth } = await import('firebase/auth');
+  const { browserLocalPersistence, getAuth, setPersistence } = await import('firebase/auth');
   const existing = getApps().find((a) => a.name === 'menuplus-runtime');
   const app = existing || initializeApp(cfg, 'menuplus-runtime');
-  return getAuth(app);
+  const auth = getAuth(app);
+  await setPersistence(auth, browserLocalPersistence).catch(() => undefined);
+  return auth;
 }
 
 function buildFullPhone(dialCode: string, localNumber: string): string {
@@ -165,6 +170,8 @@ export function AuthModal({
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [forgotPasswordMode, setForgotPasswordMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
   const [verificationPending, setVerificationPending] = useState<PendingVerificationState | null>(null);
   const [onboardingSession, setOnboardingSession] = useState<{
     token: string;
@@ -238,13 +245,19 @@ export function AuthModal({
     setError('');
     setInfoMessage('');
     setShowPassword(false);
+    setForgotPasswordMode(false);
     setVerificationPending(null);
     setOnboardingSession(null);
     if (open && prefillEmail) {
       setEmail(prefillEmail);
     }
     if (!open) {
-      redirectCheckedRef.current = false;
+      setPassword('');
+      setResetEmail('');
+      if (!prefillEmail) setEmail('');
+      setName('');
+      setRestaurantName('');
+      setPhoneLocal('');
     }
   }, [initialMode, open, prefillEmail]);
 
@@ -286,6 +299,7 @@ export function AuthModal({
         const restNameVal = (activeDraft.restaurantName || '').trim();
         const res = await authFirebase({
           idToken,
+          flow: isRegisterFlow ? 'register' : 'login',
           name: cred.user.displayName || undefined,
           restaurantName:
             isRegisterFlow && isPlausibleName(restNameVal) ? restNameVal : undefined,
@@ -409,8 +423,8 @@ export function AuthModal({
     }
     if (raw.includes('auth/email-already-in-use')) {
       return isAr
-        ? 'هذا البريد الإلكتروني مسجل مسبقاً في Firebase؛ اختر «تسجيل الدخول».'
-        : 'This email is already registered in Firebase; please sign in instead.';
+        ? 'هذا البريد الإلكتروني مستخدم بالفعل. يرجى تسجيل الدخول إلى حسابك أو استخدام بريد إلكتروني آخر'
+        : 'This email is already in use. Please sign in to your account or use another email.';
     }
     if (raw.includes('auth/invalid-email')) {
       return isAr ? 'صيغة البريد الإلكتروني غير صحيحة.' : 'Invalid email address format.';
@@ -442,8 +456,21 @@ export function AuthModal({
     }
     if (raw.includes('auth/account-exists-with-different-credential')) {
       return isAr
-        ? 'هذا البريد مسجل بطريقة دخول أخرى؛ سجّل الدخول بالبريد وكلمة المرور أو عبر Google.'
-        : 'An account already exists with this email using a different sign-in method.';
+        ? 'هذا البريد الإلكتروني مستخدم بالفعل. يرجى تسجيل الدخول إلى حسابك أو استخدام بريد إلكتروني آخر'
+        : 'This email is already in use with a different sign-in method. Please sign in to your account.';
+    }
+    if (
+      raw.includes('auth/unauthorized-continue-uri') ||
+      raw.includes('auth/invalid-continue-uri')
+    ) {
+      return isAr
+        ? 'النطاق الحالي غير مصرح به لروابط إعادة التعيين في Firebase Authorized Domains.'
+        : 'Current domain is not authorized for reset redirect URLs in Firebase Console.';
+    }
+    if (raw.startsWith('Firebase:')) {
+      return isAr
+        ? 'تعذر إتمام العملية عبر Firebase. يرجى التحقق من البيانات والمحاولة مجدداً.'
+        : 'Could not complete the Firebase request. Please verify your details and try again.';
     }
     return raw || (isAr ? 'حدث خطأ أثناء المصادقة.' : 'Authentication error.');
   };
@@ -497,6 +524,7 @@ export function AuthModal({
           : '';
       const res = await authFirebase({
         idToken,
+        flow: mode === 'register' ? 'register' : 'login',
         name: cred.user.displayName || undefined,
         restaurantName:
           mode === 'register' && isPlausibleName(restaurantName) ? restaurantName.trim() : undefined,
@@ -550,6 +578,7 @@ export function AuthModal({
       const savedDraft = readPendingRegDraft(verificationPending.email);
       const res = await authFirebase({
         idToken,
+        flow: 'register',
         name: verificationPending.name || savedDraft?.name || currentUser.displayName || undefined,
         restaurantName: verificationPending.restaurantName || savedDraft?.restaurantName || undefined,
         businessType: verificationPending.businessType || savedDraft?.businessType,
@@ -598,7 +627,15 @@ export function AuthModal({
     }
   };
 
-  const handleForgotPassword = async () => {
+  const openForgotPasswordView = () => {
+    setError('');
+    setInfoMessage('');
+    setResetEmail(email.trim());
+    setForgotPasswordMode(true);
+  };
+
+  const handleSendPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError('');
     setInfoMessage('');
     if (!hasFirebase || !resolvedFirebaseConfig) {
@@ -609,23 +646,62 @@ export function AuthModal({
       );
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    const cleanEmail = resetEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError(
         isAr
-          ? 'أدخل بريدك الإلكتروني في الحقل أعلاه أولاً ثم اضغط نسيت كلمة المرور.'
-          : 'Enter your email address first, then click Forgot Password.'
+          ? 'يرجى إدخال بريد إلكتروني صحيح لإرسال رابط إعادة تعيين كلمة المرور.'
+          : 'Please enter a valid email address to receive the password reset link.'
       );
       return;
     }
     setLoading(true);
     try {
+      // Do not offer Firebase password reset for Google-only sign-in accounts
+      try {
+        const emailCheck = await checkAuthEmail(cleanEmail);
+        if (
+          emailCheck.exists &&
+          emailCheck.providers.includes('google') &&
+          !emailCheck.providers.includes('email')
+        ) {
+          setError(
+            isAr
+              ? 'هذا الحساب مسجّل عبر Google ولا يستخدم كلمة مرور تقليدية. يرجى العودة والضغط على «المتابعة عبر Google» لتسجيل الدخول.'
+              : 'This account uses Google Sign-In and does not have a Firebase password. Please go back and click Continue with Google.'
+          );
+          return;
+        }
+      } catch {
+        // Proceed cleanly with Firebase Auth reset if pre-check is unavailable
+      }
+
       const { sendPasswordResetEmail } = await import('firebase/auth');
       const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
-      await sendPasswordResetEmail(auth, email.trim());
+      const continueUrl =
+        typeof window !== 'undefined' && window.location.origin
+          ? window.location.origin
+          : 'https://menuplus.online';
+      try {
+        await sendPasswordResetEmail(auth, cleanEmail, {
+          url: continueUrl,
+          handleCodeInApp: false,
+        });
+      } catch (resetErr) {
+        const msg = resetErr instanceof Error ? resetErr.message : String(resetErr || '');
+        if (
+          msg.includes('auth/unauthorized-continue-uri') ||
+          msg.includes('auth/invalid-continue-uri')
+        ) {
+          await sendPasswordResetEmail(auth, cleanEmail);
+        } else {
+          throw resetErr;
+        }
+      }
       setInfoMessage(
         isAr
-          ? `تم إرسال رابط استعادة كلمة المرور عبر Firebase إلى ${email.trim()}.`
-          : `Password reset email sent via Firebase to ${email.trim()}.`
+          ? 'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني. يرجى تفقد صندوق الوارد والبريد غير المرغوب فيه'
+          : 'A password reset link has been sent to your email. Please check your inbox and spam folder.'
       );
     } catch (err) {
       setError(formatAuthError(err));
@@ -755,14 +831,33 @@ export function AuthModal({
       const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
 
       if (mode === 'register') {
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        const cleanEmail = email.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+          setError(isAr ? 'صيغة البريد الإلكتروني غير صحيحة.' : 'Invalid email address format.');
+          return;
+        }
+        try {
+          const emailCheck = await checkAuthEmail(cleanEmail);
+          if (emailCheck.exists) {
+            setError(
+              isAr
+                ? 'هذا البريد الإلكتروني مستخدم بالفعل. يرجى تسجيل الدخول إلى حسابك أو استخدام بريد إلكتروني آخر'
+                : 'This email is already in use. Please sign in to your account or use another email.'
+            );
+            return;
+          }
+        } catch {
+          // Continue to Firebase email-already-in-use enforcement
+        }
+
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         if (name.trim()) {
           await updateProfile(cred.user, { displayName: name.trim() }).catch(() => undefined);
         }
         await sendEmailVerification(cred.user);
         setResendCooldown(45);
         const draftObj: PendingVerificationState = {
-          email: email.trim(),
+          email: cleanEmail,
           name: name.trim(),
           restaurantName: restaurantName.trim(),
           businessType,
@@ -772,8 +867,8 @@ export function AuthModal({
         setVerificationPending(draftObj);
         setInfoMessage(
           isAr
-            ? `أرسلنا رابط تفعيل حقيقي إلى ${email.trim()} عبر Firebase.`
-            : `We sent a real verification link to ${email.trim()} via Firebase.`
+            ? `أرسلنا رابط تفعيل حقيقي إلى ${cleanEmail} عبر Firebase.`
+            : `We sent a real verification link to ${cleanEmail} via Firebase.`
         );
       } else {
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
@@ -799,6 +894,7 @@ export function AuthModal({
         const savedDraft = readPendingRegDraft(cred.user.email || email.trim());
         const res = await authFirebase({
           idToken,
+          flow: 'login',
           name: savedDraft?.name || cred.user.displayName || undefined,
           restaurantName: savedDraft?.restaurantName || undefined,
           businessType: savedDraft?.businessType,
@@ -1058,6 +1154,97 @@ export function AuthModal({
     );
   }
 
+  if (forgotPasswordMode) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto">
+        <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 sm:p-8 relative my-auto max-h-[92vh] overflow-y-auto">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={isAr ? 'إغلاق' : 'Close'}
+            className="absolute top-4 left-4 p-2 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612] transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          <div className="w-12 h-12 rounded-2xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 flex items-center justify-center mb-4">
+            <KeyRound className="w-6 h-6 text-[#D4AF6A]" />
+          </div>
+
+          <h2 className="text-xl font-bold text-[#F5EFE6]">
+            {isAr ? 'إعادة تعيين كلمة المرور' : 'Reset Your Password'}
+          </h2>
+          <p className="mt-2 text-xs text-[#A89D8D] leading-relaxed">
+            {isAr
+              ? 'أدخل بريدك الإلكتروني المسجل بالبريد وكلمة المرور وسنرسل لك رابطاً آمناً لإعادة تعيين كلمة المرور عبر Firebase.'
+              : 'Enter the email address registered with email & password, and we will send you a secure Firebase password reset link.'}
+          </p>
+
+          <form onSubmit={handleSendPasswordReset} className="mt-5 space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                {isAr ? 'البريد الإلكتروني' : 'Email Address'}
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                <input
+                  type="email"
+                  required
+                  dir="ltr"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  placeholder="owner@restaurant.com"
+                  className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                />
+              </div>
+            </div>
+
+            {infoMessage && (
+              <div className="p-3 rounded-lg bg-emerald-950/50 border border-emerald-700/50 text-xs text-emerald-200 flex items-start gap-2 leading-relaxed">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                <span>{infoMessage}</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200 leading-relaxed">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 px-4 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60 transition-colors"
+            >
+              {loading
+                ? isAr
+                  ? 'جاري الإرسال...'
+                  : 'Sending...'
+                : isAr
+                ? 'إرسال رابط إعادة تعيين كلمة المرور'
+                : 'Send Password Reset Link'}
+            </button>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                setForgotPasswordMode(false);
+                setError('');
+                setInfoMessage('');
+              }}
+              className="w-full py-2.5 px-4 rounded-lg border border-[#2D261E] bg-[#191612] hover:border-[#D4AF6A] text-xs font-semibold text-[#E6DCCB] transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+              <span>{isAr ? 'العودة إلى تسجيل الدخول' : 'Back to Sign In'}</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto">
       <div className="w-full max-w-md bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 sm:p-8 relative my-auto max-h-[92vh] overflow-y-auto">
@@ -1260,10 +1447,10 @@ export function AuthModal({
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={handleForgotPassword}
+                  onClick={openForgotPasswordView}
                   className="text-[11px] font-medium text-[#D4AF6A] hover:underline disabled:opacity-50"
                 >
-                  {isAr ? 'نسيت كلمة المرور؟' : 'Forgot password?'}
+                  {isAr ? 'هل نسيت كلمة المرور؟' : 'Forgot password?'}
                 </button>
               )}
             </div>

@@ -150,6 +150,7 @@ export interface PublicUser {
   name: string;
   phone?: string;
   businessType?: BusinessActivityType;
+  firebaseUid?: string;
   provider: 'email' | 'google';
   role: 'restaurant_owner' | 'platform_admin';
   createdAt: string;
@@ -224,7 +225,9 @@ export type OrderAcceptanceMode = 'manual' | 'auto';
 export interface Restaurant {
   id: string;
   ownerId: string;
+  ownerFirebaseUid?: string;
   ownerName?: string;
+  needsProfileSetup?: boolean;
   slug: string;
   name: string;
   nameEn: string;
