@@ -105,7 +105,12 @@ import {
   updateTable,
 } from '../lib/api';
 import { SUPPORTED_CURRENCIES } from '../lib/currencies';
-import { downloadOrdersReportPdf } from '../lib/pdfExport';
+import {
+  computeMonthlyStatementData,
+  downloadMonthlyStatementCsv,
+  downloadMonthlyStatementPdf,
+  downloadOrdersReportPdf,
+} from '../lib/pdfExport';
 import {
   installAudioAutoUnlock,
   playOrderAlertSound,
@@ -559,6 +564,16 @@ export function RestaurantDashboard({
   const [brandDriverName, setBrandDriverName] = useState(restaurant.defaultDriverName || '');
   const [brandDriverPhone, setBrandDriverPhone] = useState(restaurant.defaultDriverPhone || '');
   const [allowDelivery, setAllowDelivery] = useState(restaurant.allowDelivery !== false);
+  const [brandDeliveryFee, setBrandDeliveryFee] = useState<string>(() =>
+    typeof restaurant.deliveryFee === 'number' && restaurant.deliveryFee > 0
+      ? String(restaurant.deliveryFee)
+      : '0'
+  );
+  const [brandFreeDelivery, setBrandFreeDelivery] = useState<boolean>(() =>
+    typeof restaurant.freeDelivery === 'boolean'
+      ? restaurant.freeDelivery
+      : !(typeof restaurant.deliveryFee === 'number' && restaurant.deliveryFee > 0)
+  );
   const [allowPickup, setAllowPickup] = useState(restaurant.allowPickup !== false);
   const [allowDineIn, setAllowDineIn] = useState(restaurant.allowDineIn !== false);
   const [allowCustomerReviews, setAllowCustomerReviews] = useState(
@@ -745,11 +760,17 @@ export function RestaurantDashboard({
   const [showNewCancelCode, setShowNewCancelCode] = useState<boolean>(false);
   const [resetCancelCodeError, setResetCancelCodeError] = useState<string>('');
 
-  // Order Cancellation PIN Modal
+  // Order Cancellation PIN Modal + Owner/Supervisor Authorizer
   const [cancelModalOrder, setCancelModalOrder] = useState<CustomerOrder | null>(null);
   const [cancelPinInput, setCancelPinInput] = useState('');
+  const [cancelAuthorizerIdx, setCancelAuthorizerIdx] = useState('0');
   const [cancelPinError, setCancelPinError] = useState('');
   const [cancelPinBusy, setCancelPinBusy] = useState(false);
+
+  // Monthly Comprehensive Statement Month Filter (YYYY-MM)
+  const [selectedReportMonth, setSelectedReportMonth] = useState<string>(() =>
+    new Date().toISOString().slice(0, 7)
+  );
 
   // Unified Incoming Queue filter + Shared Driver link copy state
   const [queueFilter, setQueueFilter] = useState<'all' | 'delivery' | 'pickup' | 'dine_in'>('all');
@@ -864,6 +885,16 @@ export function RestaurantDashboard({
     setBrandDriverName(restaurant.defaultDriverName || '');
     setBrandDriverPhone(restaurant.defaultDriverPhone || '');
     setAllowDelivery(restaurant.allowDelivery !== false);
+    setBrandDeliveryFee(
+      typeof restaurant.deliveryFee === 'number' && restaurant.deliveryFee > 0
+        ? String(restaurant.deliveryFee)
+        : '0'
+    );
+    setBrandFreeDelivery(
+      typeof restaurant.freeDelivery === 'boolean'
+        ? restaurant.freeDelivery
+        : !(typeof restaurant.deliveryFee === 'number' && restaurant.deliveryFee > 0)
+    );
     setAllowPickup(restaurant.allowPickup !== false);
     setAllowDineIn(restaurant.allowDineIn !== false);
     setAllowCustomerReviews(restaurant.allowCustomerReviews !== false);
@@ -1152,6 +1183,47 @@ export function RestaurantDashboard({
     }
     return [...byDay.values()].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
   }, [orders]);
+
+  const cancellationAuthorizers = useMemo(() => {
+    const list: { name: string; role: 'owner' | 'supervisor'; label: string }[] = [];
+    const seen = new Set<string>();
+    const ownerDisplay = (restaurant.ownerName || (isOwner ? user.name : '') || '').trim();
+    if (ownerDisplay) {
+      seen.add(`owner:${ownerDisplay.toLowerCase()}`);
+      list.push({
+        name: ownerDisplay,
+        role: 'owner',
+        label: isAr ? `المالك: ${ownerDisplay}` : `Owner: ${ownerDisplay}`,
+      });
+    }
+    for (const sup of supervisors) {
+      const nm = sup.name.trim();
+      if (!nm) continue;
+      const key = `sup:${nm.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        name: nm,
+        role: 'supervisor',
+        label: isAr ? `المشرف: ${nm}` : `Supervisor: ${nm}`,
+      });
+    }
+    if (list.length === 0 && user.name.trim()) {
+      list.push({
+        name: user.name.trim(),
+        role: isOwner ? 'owner' : 'supervisor',
+        label: isAr
+          ? `${isOwner ? 'المالك' : 'المشرف'}: ${user.name.trim()}`
+          : `${isOwner ? 'Owner' : 'Supervisor'}: ${user.name.trim()}`,
+      });
+    }
+    return list;
+  }, [restaurant.ownerName, isOwner, user.name, supervisors, isAr]);
+
+  const monthlyStatementStats = useMemo(
+    () => computeMonthlyStatementData(selectedReportMonth, orders, payments),
+    [selectedReportMonth, orders, payments]
+  );
 
   const ordersForPdfExport = useMemo(() => {
     const now = new Date();
@@ -1671,6 +1743,14 @@ export function RestaurantDashboard({
   const handleOrderStatusChange = async (orderId: string, status: OrderStatus) => {
     if (guardExpired()) return;
     const targetOrder = orders.find((o) => o.id === orderId);
+    if (targetOrder?.status === 'cancelled') {
+      setStatusError(
+        isAr
+          ? 'هذا الطلب ملغى نهائياً ولا يمكن تعديله أو تحويله إلى مكتمل أو أي حالة أخرى.'
+          : 'This order is permanently cancelled and cannot be modified.'
+      );
+      return;
+    }
     if (status === 'cancelled') {
       if (!canCancelOrders) {
         setStatusError(isAr ? 'ليست لديك صلاحية إلغاء الطلبات.' : 'You do not have permission to cancel orders.');
@@ -1679,6 +1759,7 @@ export function RestaurantDashboard({
       if (targetOrder) {
         setCancelModalOrder(targetOrder);
         setCancelPinInput('');
+        setCancelAuthorizerIdx('0');
         setCancelPinError('');
       }
       return;
@@ -1747,9 +1828,23 @@ export function RestaurantDashboard({
   const handleConfirmCancelOrderWithPin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cancelModalOrder) return;
+    if (cancelModalOrder.status === 'cancelled') {
+      setCancelModalOrder(null);
+      return;
+    }
     const code = cancelPinInput.trim();
     if (!code) {
       setCancelPinError(isAr ? 'يرجى إدخال كود إلغاء الطلب.' : 'Please enter the cancellation code.');
+      return;
+    }
+    const chosenAuthorizer =
+      cancellationAuthorizers[Number(cancelAuthorizerIdx)] || cancellationAuthorizers[0];
+    if (!chosenAuthorizer?.name) {
+      setCancelPinError(
+        isAr
+          ? 'يرجى اختيار اسم المالك أو أحد المشرفين لتوثيق علمه بالإلغاء.'
+          : 'Please select an owner or supervisor name.'
+      );
       return;
     }
     setCancelPinBusy(true);
@@ -1757,6 +1852,8 @@ export function RestaurantDashboard({
     try {
       await updateOrderStatus(token, cancelModalOrder.id, 'cancelled', {
         cancellationCode: code,
+        cancelledByName: chosenAuthorizer.name,
+        cancelledByRole: chosenAuthorizer.role,
       });
       if (soundEnabled) {
         playOrderCancelledSound();
@@ -1764,7 +1861,14 @@ export function RestaurantDashboard({
       await onRefresh(restaurant.id);
       setCancelModalOrder(null);
       setCancelPinInput('');
-      showNotice(isAr ? 'تم إلغاء الطلب بنجاح.' : 'Order cancelled.');
+      setCancelAuthorizerIdx('0');
+      showNotice(
+        isAr
+          ? `تم إلغاء الطلب نهائياً بمعرفة ${
+              chosenAuthorizer.role === 'supervisor' ? 'المشرف' : 'المالك'
+            }: ${chosenAuthorizer.name}`
+          : `Order permanently cancelled by ${chosenAuthorizer.name}.`
+      );
     } catch (err) {
       setCancelPinError(
         err instanceof Error ? err.message : isAr ? 'كود الإلغاء غير صحيح.' : 'Invalid cancellation code.'
@@ -1776,6 +1880,12 @@ export function RestaurantDashboard({
 
   const handleSaveOrderDriver = async (order: CustomerOrder) => {
     if (guardExpired()) return;
+    if (order.status === 'cancelled') {
+      setStatusError(
+        isAr ? 'لا يمكن تعديل بيانات التوصيل لطلب ملغى نهائياً.' : 'Cannot update driver on a cancelled order.'
+      );
+      return;
+    }
     const draft = driverDrafts[order.id];
     const driverName = (draft?.driverName ?? order.driverName ?? brandDriverName).trim();
     const driverPhone = (draft?.driverPhone ?? order.driverPhone ?? brandDriverPhone).trim();
@@ -2065,6 +2175,8 @@ export function RestaurantDashboard({
         defaultDriverName: brandDriverName.trim(),
         defaultDriverPhone: brandDriverPhone.trim(),
         allowDelivery,
+        deliveryFee: Math.max(0, Number.parseFloat(brandDeliveryFee) || 0),
+        freeDelivery: brandFreeDelivery,
         allowPickup,
         allowDineIn,
         allowCustomerReviews,
@@ -4060,6 +4172,174 @@ export function RestaurantDashboard({
                 </div>
               </div>
 
+              {/* Monthly Comprehensive Restaurant Statement (Sales + Cancelled + Subscription Paid) — All Plans */}
+              <div className="p-6 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/45 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/40 text-emerald-300">
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'كشف حساب المطعم الشهري' : 'Monthly Restaurant Statement'}</span>
+                    </div>
+                    <h2 className="text-base font-extrabold text-[#F5EFE6]">
+                      {isAr
+                        ? 'التقرير الشهري الشامل (المبيعات + الطلبات الملغاة + مدفوعات الاشتراك)'
+                        : 'Monthly Statement (Sold Orders + Cancelled + Subscription Payments)'}
+                    </h2>
+                    <p className="text-xs text-[#A89D8D]">
+                      {isAr
+                        ? 'اعرض وحمّل كشف الشهر كاملاً بملف PDF أو Excel CSV لمتابعة صافي ما تم بيعه، ما تم إلغاؤه مع اسم المشرف/المالك، وما دُفع للاشتراك بالمنصة.'
+                        : 'Download your monthly statement as PDF or Excel CSV covering valid sales, permanently cancelled orders with authorizer name, and subscription payments.'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#191612] border border-[#2D261E] text-xs text-[#E6DCCB]">
+                      <Calendar className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                      <input
+                        type="month"
+                        value={selectedReportMonth}
+                        onChange={(e) => {
+                          if (e.target.value) setSelectedReportMonth(e.target.value);
+                        }}
+                        className="bg-transparent text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadMonthlyStatementPdf({
+                          restaurant,
+                          monthKey: selectedReportMonth,
+                          orders,
+                          payments,
+                          lang,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                    >
+                      <FileDown className="w-4 h-4" />
+                      <span>{isAr ? 'تحميل الكشف الشهري (PDF)' : 'Download Monthly PDF'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadMonthlyStatementCsv({
+                          restaurant,
+                          monthKey: selectedReportMonth,
+                          orders,
+                          payments,
+                          lang,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#191612] border border-emerald-500/45 text-emerald-300 hover:bg-emerald-950/50 text-xs font-bold"
+                    >
+                      <FileDown className="w-4 h-4" />
+                      <span>{isAr ? 'ملف Excel (CSV)' : 'Excel (CSV)'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E]">
+                    <div className="text-[11px] text-[#A89D8D]">
+                      {isAr ? 'صافي المبيعات الفعّالة' : 'Valid Net Sales'}
+                    </div>
+                    <div className="text-lg font-extrabold font-mono-tabular text-emerald-400 mt-1">
+                      {restaurant.currency}
+                      {monthlyStatementStats.netSales.toFixed(2)}
+                    </div>
+                    <div className="text-[11px] text-[#A89D8D] mt-0.5">
+                      {monthlyStatementStats.validOrders.length} {isAr ? 'طلب مباع' : 'valid orders'} ·{' '}
+                      {isAr ? 'توصيل' : 'deliv'} {restaurant.currency}
+                      {monthlyStatementStats.totalDeliveryFees.toFixed(0)}
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E]">
+                    <div className="text-[11px] text-[#A89D8D]">
+                      {isAr ? 'تفصيل الدفع (كاش / POS)' : 'Cash vs POS Card'}
+                    </div>
+                    <div className="text-sm font-extrabold font-mono-tabular text-[#F5EFE6] mt-1">
+                      {restaurant.currency}
+                      {monthlyStatementStats.cashSales.toFixed(0)} / {restaurant.currency}
+                      {monthlyStatementStats.cardSales.toFixed(0)}
+                    </div>
+                    <div className="text-[11px] text-[#A89D8D] mt-0.5">
+                      {isAr ? 'الخصومات:' : 'Discounts:'} -{restaurant.currency}
+                      {monthlyStatementStats.totalDiscounts.toFixed(2)}
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-rose-950/20 border border-rose-500/35">
+                    <div className="text-[11px] text-rose-300">
+                      {isAr ? 'الطلبات الملغاة نهائياً' : 'Cancelled Orders'}
+                    </div>
+                    <div className="text-lg font-extrabold font-mono-tabular text-rose-400 mt-1">
+                      {monthlyStatementStats.cancelledOrders.length} ({restaurant.currency}
+                      {monthlyStatementStats.cancelledTotal.toFixed(2)})
+                    </div>
+                    <div className="text-[11px] text-rose-200/80 mt-0.5 truncate">
+                      {monthlyStatementStats.cancelledOrders[0]?.cancelledByName
+                        ? `${isAr ? 'آخر إلغاء بمعرفة:' : 'Last by:'} ${
+                            monthlyStatementStats.cancelledOrders[0].cancelledByName
+                          }`
+                        : isAr
+                        ? 'غير قابلة للتعديل بعد الإلغاء'
+                        : 'Locked after cancellation'}
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-amber-950/20 border border-[#D4AF6A]/40">
+                    <div className="text-[11px] text-[#D4AF6A]">
+                      {isAr ? 'مدفوعات الاشتراك بالمنصة' : 'Subscription Paid'}
+                    </div>
+                    <div className="text-lg font-extrabold font-mono-tabular text-[#D4AF6A] mt-1">
+                      ${monthlyStatementStats.totalSubscriptionPaidUsd.toFixed(2)}
+                    </div>
+                    <div className="text-[11px] text-[#A89D8D] mt-0.5">
+                      {monthlyStatementStats.monthPayments.length}{' '}
+                      {isAr ? 'عملية دفع خلال الشهر' : 'payment(s) in month'}
+                    </div>
+                  </div>
+                </div>
+
+                {monthlyStatementStats.cancelledOrders.length > 0 && (
+                  <div className="rounded-xl bg-[#090807] border border-rose-500/30 p-3 space-y-2">
+                    <div className="text-xs font-bold text-rose-300">
+                      {isAr
+                        ? `سجل الطلبات الملغاة خلال ${selectedReportMonth} (موثّق باسم المالك/المشرف):`
+                        : `Cancelled Orders in ${selectedReportMonth}:`}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                      {monthlyStatementStats.cancelledOrders.slice(0, 6).map((cOrd) => (
+                        <div
+                          key={cOrd.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-950/25 border border-rose-500/25"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono-tabular font-bold text-rose-300">
+                              #{cOrd.orderNumber}
+                            </span>{' '}
+                            <span className="text-[#F5EFE6]">{cOrd.customerName}</span>
+                            {cOrd.cancelledByName && (
+                              <div className="text-[10px] text-rose-200/85 truncate">
+                                {isAr
+                                  ? `بمعرفة ${cOrd.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${cOrd.cancelledByName}`
+                                  : `By ${cOrd.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${cOrd.cancelledByName}`}
+                              </div>
+                            )}
+                          </div>
+                          <span className="font-mono-tabular font-bold text-rose-300 shrink-0">
+                            {cOrd.currency}
+                            {cOrd.grandTotal.toFixed(2)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {!canUseEnterpriseAnalytics ? (
                 <div className="p-6 rounded-2xl bg-gradient-to-br from-[#191612] via-[#12100E] to-[#090807] border border-[#D4AF6A]/40 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-4">
@@ -4661,22 +4941,56 @@ export function RestaurantDashboard({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={ordersForPdfExport.filtered.length === 0}
-                    onClick={() =>
-                      downloadOrdersReportPdf(
-                        ordersForPdfExport.filtered,
-                        restaurant,
-                        lang,
-                        ordersForPdfExport.label
-                      )
-                    }
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-45 whitespace-nowrap"
-                  >
-                    <FileDown className="w-4 h-4" />
-                    <span>{isAr ? 'تحميل سجل المدة المحددة (PDF)' : 'Download Period PDF'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={ordersForPdfExport.filtered.length === 0}
+                      onClick={() =>
+                        downloadOrdersReportPdf(
+                          ordersForPdfExport.filtered,
+                          restaurant,
+                          lang,
+                          ordersForPdfExport.label
+                        )
+                      }
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-45 whitespace-nowrap"
+                    >
+                      <FileDown className="w-4 h-4" />
+                      <span>{isAr ? 'تحميل سجل المدة المحددة (PDF)' : 'Download Period PDF'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadMonthlyStatementPdf({
+                          restaurant,
+                          monthKey: selectedReportMonth,
+                          orders,
+                          payments,
+                          lang,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A]/15 text-xs font-bold whitespace-nowrap"
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>{isAr ? `الكشف الشهري ${selectedReportMonth} (PDF)` : `Monthly ${selectedReportMonth} PDF`}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadMonthlyStatementCsv({
+                          restaurant,
+                          monthKey: selectedReportMonth,
+                          orders,
+                          payments,
+                          lang,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#191612] border border-emerald-500/45 text-emerald-300 hover:bg-emerald-950/40 text-xs font-bold whitespace-nowrap"
+                    >
+                      <FileDown className="w-4 h-4" />
+                      <span>{isAr ? 'ملف Excel (CSV)' : 'Excel (CSV)'}</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -4856,6 +5170,7 @@ export function RestaurantDashboard({
               ) : (
                 <div className="space-y-4">
                   {filteredOrders.map((order) => {
+                    const isCancelled = order.status === 'cancelled';
                     const statusMeta = ORDER_STATUS_LABELS[order.status];
                     const fulfillmentText =
                       order.fulfillmentType === 'delivery'
@@ -4873,8 +5188,42 @@ export function RestaurantDashboard({
                     return (
                       <article
                         key={order.id}
-                        className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-4"
+                        className={`p-5 rounded-2xl border space-y-4 ${
+                          isCancelled
+                            ? 'bg-rose-950/15 border-rose-500/50'
+                            : 'bg-[#12100E] border-[#2D261E]'
+                        }`}
                       >
+                        {isCancelled && (
+                          <div className="px-3.5 py-2.5 rounded-xl bg-rose-950/75 border border-rose-500/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2 font-extrabold text-rose-200">
+                              <Lock className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                              <span>
+                                {isAr
+                                  ? 'طلب ملغى نهائياً — غير قابل للتعديل أو التحويل إلى مكتمل'
+                                  : 'PERMANENTLY CANCELLED — LOCKED'}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-rose-100 font-semibold">
+                              {order.cancelledByName && (
+                                <span>
+                                  {isAr
+                                    ? `تم الإلغاء بمعرفة ${
+                                        order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'
+                                      }: ${order.cancelledByName}`
+                                    : `Authorized by ${
+                                        order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'
+                                      }: ${order.cancelledByName}`}
+                                </span>
+                              )}
+                              {order.cancelledAt && (
+                                <span className="font-mono-tabular text-rose-300" dir="ltr">
+                                  {new Date(order.cancelledAt).toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#2D261E] pb-4">
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -4909,7 +5258,7 @@ export function RestaurantDashboard({
                                     : 'Cash'}
                                 </span>
                               </span>
-                              {(order.reminderCount || 0) > 0 && (
+                              {(order.reminderCount || 0) > 0 && !isCancelled && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-950/75 border border-rose-500/45 text-rose-200 font-bold">
                                   <BellRing className="w-3 h-3" />
                                   <span>
@@ -4919,7 +5268,7 @@ export function RestaurantDashboard({
                                   </span>
                                 </span>
                               )}
-                              {order.acceptedAt && (
+                              {order.acceptedAt && !isCancelled && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] text-emerald-300 font-semibold">
                                   <Timer className="w-3 h-3" />
                                   <span>
@@ -4978,102 +5327,104 @@ export function RestaurantDashboard({
                                 )}
 
                                 {/* Inline Driver / Courier Assignment for Customer Live Tracking */}
-                                <div className="p-2.5 rounded-xl bg-[#181410] border border-[#2D261E] flex flex-wrap items-center gap-2 text-[11px]">
-                                  <Truck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                                  <input
-                                    type="text"
-                                    value={
-                                      driverDrafts[order.id]?.driverName ??
-                                      order.driverName ??
-                                      brandDriverName ??
-                                      ''
-                                    }
-                                    onChange={(e) =>
-                                      setDriverDrafts((prev) => ({
-                                        ...prev,
-                                        [order.id]: {
-                                          driverName: e.target.value,
-                                          driverPhone:
-                                            prev[order.id]?.driverPhone ??
-                                            order.driverPhone ??
-                                            brandDriverPhone ??
-                                            '',
-                                          estimatedMinutes:
-                                            prev[order.id]?.estimatedMinutes ??
-                                            String(order.estimatedMinutes ?? 25),
-                                        },
-                                      }))
-                                    }
-                                    placeholder={isAr ? 'اسم مندوب الدلفري' : 'Driver name'}
-                                    className="w-32 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-1 text-[11px] text-[#F5EFE6] placeholder-[#7A7064]"
-                                  />
-                                  <input
-                                    type="tel"
-                                    dir="ltr"
-                                    value={
-                                      driverDrafts[order.id]?.driverPhone ??
-                                      order.driverPhone ??
-                                      brandDriverPhone ??
-                                      ''
-                                    }
-                                    onChange={(e) =>
-                                      setDriverDrafts((prev) => ({
-                                        ...prev,
-                                        [order.id]: {
-                                          driverName:
-                                            prev[order.id]?.driverName ??
-                                            order.driverName ??
-                                            brandDriverName ??
-                                            '',
-                                          driverPhone: e.target.value,
-                                          estimatedMinutes:
-                                            prev[order.id]?.estimatedMinutes ??
-                                            String(order.estimatedMinutes ?? 25),
-                                        },
-                                      }))
-                                    }
-                                    placeholder={isAr ? 'رقم الدلفري' : 'Driver phone'}
-                                    className="w-32 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-1 text-[11px] font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064]"
-                                  />
-                                  <input
-                                    type="number"
-                                    min="5"
-                                    max="180"
-                                    value={
-                                      driverDrafts[order.id]?.estimatedMinutes ??
-                                      String(order.estimatedMinutes ?? 25)
-                                    }
-                                    onChange={(e) =>
-                                      setDriverDrafts((prev) => ({
-                                        ...prev,
-                                        [order.id]: {
-                                          driverName:
-                                            prev[order.id]?.driverName ??
-                                            order.driverName ??
-                                            brandDriverName ??
-                                            '',
-                                          driverPhone:
-                                            prev[order.id]?.driverPhone ??
-                                            order.driverPhone ??
-                                            brandDriverPhone ??
-                                            '',
-                                          estimatedMinutes: e.target.value,
-                                        },
-                                      }))
-                                    }
-                                    title={isAr ? 'الوقت المقدر بالدقائق' : 'ETA Minutes'}
-                                    className="w-16 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-1 text-[11px] font-mono-tabular text-[#F5EFE6]"
-                                  />
-                                  <span className="text-[#A89D8D]">{isAr ? 'دقيقة' : 'min'}</span>
-                                  <button
-                                    type="button"
-                                    disabled={isExpired}
-                                    onClick={() => handleSaveOrderDriver(order)}
-                                    className="px-2.5 py-1 rounded-lg bg-[#D4AF6A]/20 hover:bg-[#D4AF6A]/35 border border-[#D4AF6A]/40 text-[#D4AF6A] font-bold"
-                                  >
-                                    {isAr ? 'حفظ الدلفري' : 'Save Driver'}
-                                  </button>
-                                </div>
+                                {!isCancelled && (
+                                  <div className="p-2.5 rounded-xl bg-[#181410] border border-[#2D261E] flex flex-wrap items-center gap-2 text-[11px]">
+                                    <Truck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    <input
+                                      type="text"
+                                      value={
+                                        driverDrafts[order.id]?.driverName ??
+                                        order.driverName ??
+                                        brandDriverName ??
+                                        ''
+                                      }
+                                      onChange={(e) =>
+                                        setDriverDrafts((prev) => ({
+                                          ...prev,
+                                          [order.id]: {
+                                            driverName: e.target.value,
+                                            driverPhone:
+                                              prev[order.id]?.driverPhone ??
+                                              order.driverPhone ??
+                                              brandDriverPhone ??
+                                              '',
+                                            estimatedMinutes:
+                                              prev[order.id]?.estimatedMinutes ??
+                                              String(order.estimatedMinutes ?? 25),
+                                          },
+                                        }))
+                                      }
+                                      placeholder={isAr ? 'اسم مندوب الدلفري' : 'Driver name'}
+                                      className="w-32 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-1 text-[11px] text-[#F5EFE6] placeholder-[#7A7064]"
+                                    />
+                                    <input
+                                      type="tel"
+                                      dir="ltr"
+                                      value={
+                                        driverDrafts[order.id]?.driverPhone ??
+                                        order.driverPhone ??
+                                        brandDriverPhone ??
+                                        ''
+                                      }
+                                      onChange={(e) =>
+                                        setDriverDrafts((prev) => ({
+                                          ...prev,
+                                          [order.id]: {
+                                            driverName:
+                                              prev[order.id]?.driverName ??
+                                              order.driverName ??
+                                              brandDriverName ??
+                                              '',
+                                            driverPhone: e.target.value,
+                                            estimatedMinutes:
+                                              prev[order.id]?.estimatedMinutes ??
+                                              String(order.estimatedMinutes ?? 25),
+                                          },
+                                        }))
+                                      }
+                                      placeholder={isAr ? 'رقم الدلفري' : 'Driver phone'}
+                                      className="w-32 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-1 text-[11px] font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064]"
+                                    />
+                                    <input
+                                      type="number"
+                                      min="5"
+                                      max="180"
+                                      value={
+                                        driverDrafts[order.id]?.estimatedMinutes ??
+                                        String(order.estimatedMinutes ?? 25)
+                                      }
+                                      onChange={(e) =>
+                                        setDriverDrafts((prev) => ({
+                                          ...prev,
+                                          [order.id]: {
+                                            driverName:
+                                              prev[order.id]?.driverName ??
+                                              order.driverName ??
+                                              brandDriverName ??
+                                              '',
+                                            driverPhone:
+                                              prev[order.id]?.driverPhone ??
+                                              order.driverPhone ??
+                                              brandDriverPhone ??
+                                              '',
+                                            estimatedMinutes: e.target.value,
+                                          },
+                                        }))
+                                      }
+                                      title={isAr ? 'الوقت المقدر بالدقائق' : 'ETA Minutes'}
+                                      className="w-16 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-1 text-[11px] font-mono-tabular text-[#F5EFE6]"
+                                    />
+                                    <span className="text-[#A89D8D]">{isAr ? 'دقيقة' : 'min'}</span>
+                                    <button
+                                      type="button"
+                                      disabled={isExpired}
+                                      onClick={() => handleSaveOrderDriver(order)}
+                                      className="px-2.5 py-1 rounded-lg bg-[#D4AF6A]/20 hover:bg-[#D4AF6A]/35 border border-[#D4AF6A]/40 text-[#D4AF6A] font-bold"
+                                    >
+                                      {isAr ? 'حفظ الدلفري' : 'Save Driver'}
+                                    </button>
+                                  </div>
+                                )}
                               </div>
                             )}
                             {order.deliveryNotes && (
@@ -5084,7 +5435,7 @@ export function RestaurantDashboard({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {(order.status === 'pending' || order.status === 'new') && (
+                            {!isCancelled && (order.status === 'pending' || order.status === 'new') && (
                               <button
                                 type="button"
                                 disabled={isExpired}
@@ -5095,23 +5446,24 @@ export function RestaurantDashboard({
                                 <span>{isAr ? 'قبول الطلب' : 'Accept'}</span>
                               </button>
                             )}
-                            {(order.status === 'pending' ||
-                              order.status === 'accepted' ||
-                              order.status === 'new') && (
-                              <button
-                                type="button"
-                                disabled={isExpired}
-                                onClick={() => handleOrderStatusChange(order.id, 'preparing')}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30 text-xs font-bold disabled:opacity-50"
-                              >
-                                <Clock className="w-3.5 h-3.5" />
-                                <span>{isAr ? 'قيد التحضير' : 'Preparing'}</span>
-                              </button>
-                            )}
+                            {!isCancelled &&
+                              (order.status === 'pending' ||
+                                order.status === 'accepted' ||
+                                order.status === 'new') && (
+                                <button
+                                  type="button"
+                                  disabled={isExpired}
+                                  onClick={() => handleOrderStatusChange(order.id, 'preparing')}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30 text-xs font-bold disabled:opacity-50"
+                                >
+                                  <Clock className="w-3.5 h-3.5" />
+                                  <span>{isAr ? 'قيد التحضير' : 'Preparing'}</span>
+                                </button>
+                              )}
                             {order.fulfillmentType === 'delivery' &&
                               order.status !== 'out_for_delivery' &&
                               order.status !== 'completed' &&
-                              order.status !== 'cancelled' && (
+                              !isCancelled && (
                                 <button
                                   type="button"
                                   disabled={isExpired}
@@ -5122,7 +5474,7 @@ export function RestaurantDashboard({
                                   <span>{isAr ? 'جاري التوصيل' : 'Out for Delivery'}</span>
                                 </button>
                               )}
-                            {canCancelOrders && order.status !== 'cancelled' && order.status !== 'completed' && (
+                            {canCancelOrders && !isCancelled && order.status !== 'completed' && (
                               <button
                                 type="button"
                                 disabled={isExpired}
@@ -5134,24 +5486,31 @@ export function RestaurantDashboard({
                               </button>
                             )}
 
-                            <select
-                              value={order.status}
-                              disabled={isExpired}
-                              onChange={(e) =>
-                                handleOrderStatusChange(order.id, e.target.value as OrderStatus)
-                              }
-                              className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-1.5 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] disabled:opacity-50"
-                            >
-                              <option value="pending">{isAr ? 'بانتظار القبول' : 'Awaiting Approval'}</option>
-                              <option value="accepted">{isAr ? 'تم القبول' : 'Accepted'}</option>
-                              <option value="preparing">{isAr ? 'قيد التحضير' : 'Preparing'}</option>
-                              <option value="ready">{isAr ? 'جاهز' : 'Ready'}</option>
-                              <option value="out_for_delivery">{isAr ? 'جاري التوصيل' : 'Out for Delivery'}</option>
-                              <option value="completed">{isAr ? 'مكتمل' : 'Completed'}</option>
-                              {canCancelOrders && (
-                                <option value="cancelled">{isAr ? 'ملغى' : 'Cancelled'}</option>
-                              )}
-                            </select>
+                            {isCancelled ? (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/80 border border-rose-500/50 text-rose-200 text-xs font-extrabold">
+                                <Lock className="w-3.5 h-3.5 text-rose-300" />
+                                <span>{isAr ? 'ملغى نهائياً — مقفل' : 'Cancelled — Locked'}</span>
+                              </span>
+                            ) : (
+                              <select
+                                value={order.status}
+                                disabled={isExpired}
+                                onChange={(e) =>
+                                  handleOrderStatusChange(order.id, e.target.value as OrderStatus)
+                                }
+                                className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-1.5 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] disabled:opacity-50"
+                              >
+                                <option value="pending">{isAr ? 'بانتظار القبول' : 'Awaiting Approval'}</option>
+                                <option value="accepted">{isAr ? 'تم القبول' : 'Accepted'}</option>
+                                <option value="preparing">{isAr ? 'قيد التحضير' : 'Preparing'}</option>
+                                <option value="ready">{isAr ? 'جاهز' : 'Ready'}</option>
+                                <option value="out_for_delivery">{isAr ? 'جاري التوصيل' : 'Out for Delivery'}</option>
+                                <option value="completed">{isAr ? 'مكتمل' : 'Completed'}</option>
+                                {canCancelOrders && (
+                                  <option value="cancelled">{isAr ? 'ملغى' : 'Cancelled'}</option>
+                                )}
+                              </select>
+                            )}
 
                             <button
                               type="button"
@@ -5210,7 +5569,7 @@ export function RestaurantDashboard({
                             ))}
                           </div>
 
-                          <div className="md:border-s md:border-[#2D261E] md:ps-4 flex flex-col justify-between font-mono-tabular">
+                          <div className="md:border-s md:border-[#2D261E] md:ps-4 flex flex-col justify-between font-mono-tabular space-y-1">
                             <div className="flex justify-between text-[#A89D8D]">
                               <span>{isAr ? 'الخصم:' : 'Discount:'}</span>
                               <span>
@@ -5218,6 +5577,18 @@ export function RestaurantDashboard({
                                 {order.totalDiscount.toFixed(2)}
                               </span>
                             </div>
+                            {order.fulfillmentType === 'delivery' && (
+                              <div className="flex justify-between text-[#E6DCCB]">
+                                <span>{isAr ? 'رسوم التوصيل:' : 'Delivery Fee:'}</span>
+                                <span className={order.deliveryFee === 0 ? 'text-emerald-400 font-bold' : ''}>
+                                  {order.deliveryFee > 0
+                                    ? `${order.currency}${order.deliveryFee.toFixed(2)}`
+                                    : isAr
+                                    ? 'توصيل مجاني'
+                                    : 'Free Delivery'}
+                                </span>
+                              </div>
+                            )}
                             <div className="flex justify-between text-base font-extrabold text-[#D4AF6A] pt-1">
                               <span>{isAr ? 'الإجمالي:' : 'Total:'}</span>
                               <span>
@@ -7129,6 +7500,120 @@ export function RestaurantDashboard({
                           className="accent-[#D4AF6A] w-4 h-4"
                         />
                       </label>
+                    </div>
+                  </div>
+
+                  {/* Delivery Fee, Currency & Free Delivery Toggle */}
+                  <div className="pt-4 border-t border-[#2D261E] space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-[#F5EFE6] flex items-center gap-2">
+                          <Truck className="w-4 h-4 text-[#D4AF6A]" />
+                          <span>
+                            {isAr
+                              ? 'رسوم التوصيل والعملة (توصيل مدفوع أو مجاني)'
+                              : 'Delivery Fee & Currency Settings'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#A89D8D] mt-0.5">
+                          {isAr
+                            ? 'تُضاف رسوم التوصيل تلقائياً لفاتورة كل طلب توصيل، أو يمكنك إلغاؤها لينزل على فاتورة العميل «توصيل مجاني».'
+                            : 'Added automatically to delivery orders & customer invoices, or toggle Free Delivery to print Free Delivery on invoices.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setBrandFreeDelivery(false)}
+                        className={`p-3.5 rounded-xl border text-start space-y-1 transition-colors ${
+                          !brandFreeDelivery
+                            ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#F5EFE6]'
+                            : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                        }`}
+                      >
+                        <div className="font-bold text-[#D4AF6A]">
+                          {isAr ? 'تحديد رسوم توصيل' : 'Charge Fixed Delivery Fee'}
+                        </div>
+                        <div className="text-[11px] leading-relaxed">
+                          {isAr
+                            ? 'يُضاف مبلغ التوصيل الذي تحدده تلقائياً على إجمالي وفاتورة طلب التوصيل.'
+                            : 'Adds your configured fee to every delivery order and customer invoice.'}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBrandFreeDelivery(true)}
+                        className={`p-3.5 rounded-xl border text-start space-y-1 transition-colors ${
+                          brandFreeDelivery
+                            ? 'bg-emerald-950/50 border-emerald-500/60 text-emerald-100'
+                            : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                        }`}
+                      >
+                        <div className="font-bold text-emerald-400">
+                          {isAr ? 'توصيل مجاني (إلغاء الرسوم)' : 'Free Delivery (Waive Fee)'}
+                        </div>
+                        <div className="text-[11px] leading-relaxed">
+                          {isAr
+                            ? 'يُلغي رسوم التوصيل مؤقتاً أو دائماً وينزل على فاتورة العميل «رسوم التوصيل: توصيل مجاني».'
+                            : 'Waives the delivery fee and prints "Free Delivery" on customer invoices.'}
+                        </div>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
+                          {isAr ? 'قيمة رسوم التوصيل' : 'Delivery Fee Amount'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="10000"
+                          step="0.01"
+                          dir="ltr"
+                          disabled={brandFreeDelivery}
+                          value={brandDeliveryFee}
+                          onChange={(e) => setBrandDeliveryFee(e.target.value)}
+                          placeholder="0.00"
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-sm font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A] disabled:opacity-50"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
+                          {isAr ? 'عملة المطعم والفاتورة' : 'Restaurant & Invoice Currency'}
+                        </label>
+                        <select
+                          value={brandCurrency}
+                          onChange={(e) => setBrandCurrency(e.target.value)}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        >
+                          {SUPPORTED_CURRENCIES.map((c) => (
+                            <option key={c.code} value={c.symbol}>
+                              {c.symbol} — {isAr ? c.nameAr : c.nameEn} ({c.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-[#090807] border border-[#2D261E] flex items-center justify-between text-xs">
+                      <span className="text-[#A89D8D]">
+                        {isAr ? 'كيف سيظهر في فاتورة العميل:' : 'Customer Invoice Line Preview:'}
+                      </span>
+                      {!brandFreeDelivery && (Number.parseFloat(brandDeliveryFee) || 0) > 0 ? (
+                        <span className="font-mono-tabular font-bold text-[#D4AF6A]">
+                          {isAr ? 'رسوم التوصيل:' : 'Delivery Fee:'} {brandCurrency}
+                          {(Number.parseFloat(brandDeliveryFee) || 0).toFixed(2)}
+                        </span>
+                      ) : (
+                        <span className="font-bold text-emerald-400">
+                          {isAr ? 'رسوم التوصيل: توصيل مجاني' : 'Delivery Fee: Free Delivery'}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -10246,6 +10731,72 @@ export function RestaurantDashboard({
                 })}
               </div>
 
+              {/* Monthly Statement Download Strip inside Billing Tab */}
+              <div className="p-5 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/40 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-extrabold text-[#F5EFE6]">
+                    {isAr
+                      ? 'تنزيل الكشف الشهري للعميل (المبيعات + الملغى + مدفوعات الاشتراك)'
+                      : 'Download Monthly Statement (Sales + Cancelled + Payments)'}
+                  </h3>
+                  <p className="text-xs text-[#A89D8D]">
+                    {isAr
+                      ? `شهر ${selectedReportMonth}: صافي المبيعات ${restaurant.currency}${monthlyStatementStats.netSales.toFixed(
+                          2
+                        )} · الملغى ${monthlyStatementStats.cancelledOrders.length} · المدفوع للمنصة $${monthlyStatementStats.totalSubscriptionPaidUsd.toFixed(
+                          2
+                        )}`
+                      : `Month ${selectedReportMonth}: Net ${restaurant.currency}${monthlyStatementStats.netSales.toFixed(
+                          2
+                        )} · Cancelled ${monthlyStatementStats.cancelledOrders.length} · Paid $${monthlyStatementStats.totalSubscriptionPaidUsd.toFixed(
+                          2
+                        )}`}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="month"
+                    value={selectedReportMonth}
+                    onChange={(e) => {
+                      if (e.target.value) setSelectedReportMonth(e.target.value);
+                    }}
+                    className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadMonthlyStatementPdf({
+                        restaurant,
+                        monthKey: selectedReportMonth,
+                        orders,
+                        payments,
+                        lang,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'تحميل الكشف (PDF)' : 'Statement PDF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadMonthlyStatementCsv({
+                        restaurant,
+                        monthKey: selectedReportMonth,
+                        orders,
+                        payments,
+                        lang,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#191612] border border-emerald-500/45 text-emerald-300 hover:bg-emerald-950/50 text-xs font-bold"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'ملف Excel (CSV)' : 'Excel (CSV)'}</span>
+                  </button>
+                </div>
+              </div>
+
               {payments.length > 0 && (
                 <div className="border border-[#2D261E] rounded-2xl bg-[#12100E] p-5 space-y-3">
                   <h3 className="text-sm font-bold text-[#F5EFE6]">
@@ -11545,7 +12096,7 @@ export function RestaurantDashboard({
         </div>
       )}
 
-      {/* Order Cancellation PIN Modal */}
+      {/* Order Cancellation PIN + Owner/Supervisor Authorizer Modal */}
       {cancelModalOrder && (
         <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto no-print">
           <form
@@ -11556,7 +12107,7 @@ export function RestaurantDashboard({
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-300 text-[11px] font-bold">
                   <Lock className="w-3 h-3" />
-                  <span>{isAr ? 'تحقق قبل الإلغاء' : 'Cancellation Verification'}</span>
+                  <span>{isAr ? 'تحقق وتوثيق قبل الإلغاء' : 'Cancellation Authorization'}</span>
                 </div>
                 <h3 className="text-base font-extrabold text-[#F5EFE6]">
                   {isAr
@@ -11573,22 +12124,47 @@ export function RestaurantDashboard({
               </button>
             </div>
 
-            <p className="text-xs text-[#A89D8D]">
+            <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/35 text-[11px] text-rose-200 leading-relaxed">
               {isAr
-                ? 'أدخل كود إلغاء الطلبات الخاص بهذا المطعم (المحدد من المالك) لإتمام الإلغاء:'
-                : 'Enter the owner-configured restaurant cancellation code to cancel this order:'}
-            </p>
+                ? 'تنبيه هام: بمجرد إلغاء الطلب يُقفل نهائياً كطلب «ملغى» ولا يمكن لأي شخص تحويله إلى مكتمل أو تعديله لاحقاً.'
+                : 'Notice: Cancelled orders are permanently locked and cannot be marked completed or edited later.'}
+            </div>
 
-            <input
-              type="password"
-              dir="ltr"
-              required
-              autoFocus
-              value={cancelPinInput}
-              onChange={(e) => setCancelPinInput(e.target.value)}
-              placeholder="••••"
-              className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2.5 text-center text-sm font-mono-tabular tracking-widest text-[#F5EFE6] focus:outline-none focus:border-rose-400"
-            />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-[#F5EFE6]">
+                {isAr
+                  ? 'تم الإلغاء بمعرفة / علم (المالك أو المشرف) *'
+                  : 'Authorized by (Owner or Supervisor) *'}
+              </label>
+              <select
+                required
+                value={cancelAuthorizerIdx}
+                onChange={(e) => setCancelAuthorizerIdx(e.target.value)}
+                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[#F5EFE6] focus:outline-none focus:border-rose-400"
+              >
+                {cancellationAuthorizers.map((authItem, idx) => (
+                  <option key={`${authItem.role}-${authItem.name}`} value={String(idx)}>
+                    {authItem.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-[#F5EFE6]">
+                {isAr ? 'كود إلغاء الطلبات للمطعم *' : 'Restaurant Cancellation Code *'}
+              </label>
+              <input
+                type="password"
+                dir="ltr"
+                required
+                autoFocus
+                value={cancelPinInput}
+                onChange={(e) => setCancelPinInput(e.target.value)}
+                placeholder="••••"
+                className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3.5 py-2.5 text-center text-sm font-mono-tabular tracking-widest text-[#F5EFE6] focus:outline-none focus:border-rose-400"
+              />
+            </div>
 
             {cancelPinError && (
               <div className="text-xs text-rose-300 font-semibold">{cancelPinError}</div>
@@ -11600,7 +12176,7 @@ export function RestaurantDashboard({
                 disabled={cancelPinBusy}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold disabled:opacity-50"
               >
-                {cancelPinBusy ? '...' : isAr ? 'تأكيد الإلغاء' : 'Confirm Cancel'}
+                {cancelPinBusy ? '...' : isAr ? 'تأكيد الإلغاء النهائي' : 'Confirm Permanent Cancel'}
               </button>
               <button
                 type="button"

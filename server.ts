@@ -143,13 +143,30 @@ function buildServerReceiptData(
     ...(showPrices
       ? [
           `SUBTOTAL: ${restaurant.currency}${order.subtotal.toFixed(2)}`,
-          ...(order.deliveryFee > 0 ? [`DELIVERY: ${restaurant.currency}${order.deliveryFee.toFixed(2)}`] : []),
+          ...(order.fulfillmentType === 'delivery'
+            ? [
+                order.deliveryFee > 0
+                  ? `DELIVERY FEE: ${restaurant.currency}${order.deliveryFee.toFixed(2)}`
+                  : 'DELIVERY FEE: FREE DELIVERY',
+              ]
+            : []),
           `TOTAL: ${restaurant.currency}${order.grandTotal.toFixed(2)}`,
         ]
       : []),
     ...(order.deliveryNotes ? [`NOTE: ${order.deliveryNotes}`] : []),
     ...(showFooter && printer.footerNote ? [line, printer.footerNote] : []),
-    ...(isCancelled ? ['*** ORDER CANCELLED / طلب ملغى ***'] : []),
+    ...(isCancelled
+      ? [
+          `*** ORDER CANCELLED / طلب ملغى ***`,
+          ...(order.cancelledByName
+            ? [
+                `BY: ${order.cancelledByName} (${
+                  order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'
+                })`,
+              ]
+            : []),
+        ]
+      : []),
     '',
   ];
   const receiptText = lines.join('\n');
@@ -671,6 +688,8 @@ function createStarterRestaurantData(
     aboutText: '',
     address: '',
     allowDelivery: true,
+    deliveryFee: 0,
+    freeDelivery: true,
     allowPickup: true,
     allowDineIn: true,
     orderAcceptanceMode: 'manual',
@@ -1438,7 +1457,16 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const deliveryFee = 0;
+    const configuredDeliveryFee =
+      typeof restaurant.deliveryFee === 'number' &&
+      Number.isFinite(restaurant.deliveryFee) &&
+      restaurant.deliveryFee > 0
+        ? Number(restaurant.deliveryFee.toFixed(2))
+        : 0;
+    const deliveryFee =
+      fulfillmentType === 'delivery' && !restaurant.freeDelivery && configuredDeliveryFee > 0
+        ? configuredDeliveryFee
+        : 0;
     const grandTotal = Number((subtotal - totalDiscount + deliveryFee).toFixed(2));
     const now = new Date().toISOString();
     const isAutoAccept = restaurant.orderAcceptanceMode === 'auto';
@@ -1703,6 +1731,10 @@ async function startServer(): Promise<void> {
     );
     if (!existing) {
       res.status(404).json({ error: 'الطلب غير موجود.' });
+      return;
+    }
+    if (existing.status === 'cancelled') {
+      res.status(400).json({ error: 'هذا الطلب ملغى نهائياً ولا يمكن تعديله أو تحويله إلى مكتمل.' });
       return;
     }
 
@@ -2399,7 +2431,7 @@ async function startServer(): Promise<void> {
       if (!user) return null;
       user.businessType = businessType;
       user.phone = phone;
-      const owned = draft.restaurants.find((r) => r.ownerId === user.id);
+      let owned = draft.restaurants.find((r) => r.ownerId === user.id);
       if (owned) {
         owned.businessType = businessType;
         owned.phone = phone;
@@ -2410,6 +2442,24 @@ async function startServer(): Promise<void> {
         ) {
           owned.name = restaurantName;
           owned.nameEn = restaurantName;
+        }
+      } else {
+        const isSupervisor = draft.supervisors.some(
+          (s) => s.email.toLowerCase() === user.email.toLowerCase()
+        );
+        if (!isSupervisor) {
+          const starter = createStarterRestaurantData(
+            user.id,
+            restaurantName,
+            restaurantName,
+            phone,
+            businessType
+          );
+          draft.restaurants.push(starter.restaurant);
+          draft.categories.push(...starter.categories);
+          draft.menuItems.push(...starter.items);
+          draft.tables.push(...starter.tables);
+          owned = starter.restaurant;
         }
       }
       return { user: toPublicUser(user), restaurant: owned || null };
@@ -2446,6 +2496,7 @@ async function startServer(): Promise<void> {
     );
     const restaurants = accessibleRestaurants.map((r) => ({
       ...r,
+      ownerName: freshDb.users.find((u) => u.id === r.ownerId)?.name || '',
       orderCancellationCode: r.ownerId === user.id ? r.orderCancellationCode || '0000' : undefined,
       subscriptionStatus: getRestaurantAccessState(r).effectiveStatus,
     }));
@@ -2714,6 +2765,20 @@ async function startServer(): Promise<void> {
       typeof req.body?.allowDelivery === 'boolean'
         ? req.body.allowDelivery
         : target.allowDelivery !== false;
+    const rawDeliveryFee =
+      req.body?.deliveryFee !== undefined ? Number(req.body.deliveryFee) : target.deliveryFee;
+    const deliveryFee =
+      typeof rawDeliveryFee === 'number' && Number.isFinite(rawDeliveryFee)
+        ? Number(Math.min(10000, Math.max(0, rawDeliveryFee)).toFixed(2))
+        : typeof target.deliveryFee === 'number' && Number.isFinite(target.deliveryFee)
+        ? Number(Math.max(0, target.deliveryFee).toFixed(2))
+        : 0;
+    const freeDelivery =
+      typeof req.body?.freeDelivery === 'boolean'
+        ? req.body.freeDelivery
+        : typeof target.freeDelivery === 'boolean'
+        ? target.freeDelivery
+        : deliveryFee <= 0;
     const allowPickup =
       typeof req.body?.allowPickup === 'boolean'
         ? req.body.allowPickup
@@ -3011,6 +3076,8 @@ async function startServer(): Promise<void> {
       r.defaultDriverName = defaultDriverName;
       r.defaultDriverPhone = defaultDriverPhone;
       r.allowDelivery = allowDelivery;
+      r.deliveryFee = deliveryFee;
+      r.freeDelivery = freeDelivery;
       r.allowPickup = allowPickup;
       r.allowDineIn = allowDineIn;
       r.allowCustomerReviews = allowCustomerReviews;
@@ -4147,6 +4214,16 @@ async function startServer(): Promise<void> {
       res.status(402).json({ error: 'انتهت الفترة التجريبية (7 أيام). يرجى الاشتراك لاستئناف إدارة الطلبات.' });
       return;
     }
+    if (existing.status === 'cancelled') {
+      res.status(400).json({
+        error: 'هذا الطلب ملغى نهائياً ولا يمكن تعديله أو تحويله إلى مكتمل أو أي حالة أخرى.',
+        orderLockedCancelled: true,
+      });
+      return;
+    }
+
+    let resolvedCancelledByName: string | undefined;
+    let resolvedCancelledByRole: 'owner' | 'supervisor' | undefined;
 
     if (validStatus === 'cancelled') {
       if (!hasRestaurantPermission(db, rest, req.auth!.sub, 'cancelOrders')) {
@@ -4166,11 +4243,45 @@ async function startServer(): Promise<void> {
         });
         return;
       }
+
+      const rawAuthorizer = sanitizeString(req.body?.cancelledByName, 80);
+      if (rawAuthorizer.length < 2) {
+        res.status(400).json({
+          error: 'يرجى اختيار اسم المالك أو أحد المشرفين لتوثيق علمه بإلغاء الطلب.',
+        });
+        return;
+      }
+      const ownerUser = db.users.find((u) => u.id === rest.ownerId);
+      const restSupervisors = db.supervisors.filter((s) => s.restaurantId === rest.id);
+      const matchedSup = restSupervisors.find(
+        (s) => s.name.trim().toLowerCase() === rawAuthorizer.toLowerCase()
+      );
+      const matchesOwner =
+        Boolean(ownerUser?.name) && ownerUser!.name.trim().toLowerCase() === rawAuthorizer.toLowerCase();
+
+      if (matchesOwner) {
+        resolvedCancelledByName = ownerUser!.name;
+        resolvedCancelledByRole = 'owner';
+      } else if (matchedSup) {
+        resolvedCancelledByName = matchedSup.name;
+        resolvedCancelledByRole = 'supervisor';
+      } else if (ownerUser || restSupervisors.length > 0) {
+        res.status(400).json({
+          error: 'يرجى اختيار اسم المالك أو أحد المشرفين المسجلين لهذا المطعم.',
+        });
+        return;
+      } else {
+        resolvedCancelledByName = rawAuthorizer;
+        resolvedCancelledByRole = req.body?.cancelledByRole === 'supervisor' ? 'supervisor' : 'owner';
+      }
     }
 
     const now = new Date().toISOString();
     const updated = await mutateDb((draft) => {
       const target = draft.orders.find((o) => o.id === id)!;
+      if (target.status === 'cancelled') {
+        return target;
+      }
       if (validStatus) {
         target.status = validStatus;
         if (
@@ -4191,6 +4302,23 @@ async function startServer(): Promise<void> {
         }
         if (validStatus === 'completed' && !target.completedAt) {
           target.completedAt = now;
+        }
+        if (validStatus === 'cancelled') {
+          target.cancelledAt = now;
+          target.cancelledByName = resolvedCancelledByName;
+          target.cancelledByRole = resolvedCancelledByRole;
+          draft.notifications.push({
+            id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
+            restaurantId: rest.id,
+            type: 'order',
+            title: `تم إلغاء الطلب #${target.orderNumber}`,
+            message: `بمعرفة ${
+              resolvedCancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'
+            }: ${resolvedCancelledByName} — ${rest.currency}${target.grandTotal.toFixed(2)}`,
+            read: false,
+            refId: target.id,
+            createdAt: now,
+          });
         }
       }
       if (req.body?.driverName !== undefined) {

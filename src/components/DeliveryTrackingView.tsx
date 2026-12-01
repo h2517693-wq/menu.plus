@@ -749,12 +749,25 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
                   <span>
                     {item.quantity} × {item.name}
                   </span>
-                  <span className="font-mono-tabular text-[#A89A86]">
+                  <span className="font-mono-tabular text-[#A89D8D]">
                     {order.currency}
                     {item.lineTotal.toFixed(2)}
                   </span>
                 </div>
               ))}
+              {order.fulfillmentType === 'delivery' && (
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/10">
+                  <span className="text-[#A89A86]">رسوم التوصيل:</span>
+                  {order.deliveryFee > 0 ? (
+                    <span className="font-mono-tabular font-bold text-[#F5EFE6]">
+                      {order.currency}
+                      {order.deliveryFee.toFixed(2)}
+                    </span>
+                  ) : (
+                    <span className="font-bold text-emerald-400">توصيل مجاني</span>
+                  )}
+                </div>
+              )}
             </div>
 
             {order.status !== 'completed' && order.status !== 'cancelled' && (

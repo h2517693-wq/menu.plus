@@ -513,6 +513,17 @@ export function PublicMenuView({
     return { count, total, payloadItems };
   }, [cart, items]);
 
+  const configuredDeliveryFee =
+    typeof restaurant?.deliveryFee === 'number' &&
+    Number.isFinite(restaurant.deliveryFee) &&
+    restaurant.deliveryFee > 0
+      ? Number(restaurant.deliveryFee.toFixed(2))
+      : 0;
+  const isDeliveryFeeActive =
+    fulfillmentType === 'delivery' && !restaurant?.freeDelivery && configuredDeliveryFee > 0;
+  const activeDeliveryFee = isDeliveryFeeActive ? configuredDeliveryFee : 0;
+  const checkoutTotal = Number((cartSummary.total + activeDeliveryFee).toFixed(2));
+
   const adjustCart = (id: string, delta: number) => {
     setCart((prev) => {
       const next = Math.max(0, (prev[id] || 0) + delta);
@@ -1797,12 +1808,38 @@ export function PublicMenuView({
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[#090807] border border-[#29231B] flex items-center justify-between text-sm font-mono-tabular">
-                <span className="text-[#A89D8D]">{isAr ? 'الإجمالي:' : 'Total:'}</span>
-                <span className={`text-lg font-bold ${theme.text}`}>
-                  {restaurant.currency}
-                  {cartSummary.total.toFixed(2)}
-                </span>
+              <div className="p-3.5 rounded-xl bg-[#090807] border border-[#29231B] space-y-2 text-sm font-mono-tabular">
+                <div className="flex items-center justify-between text-xs text-[#A89D8D]">
+                  <span>{isAr ? 'مجموع الأصناف:' : 'Items Subtotal:'}</span>
+                  <span>
+                    {restaurant.currency}
+                    {cartSummary.total.toFixed(2)}
+                  </span>
+                </div>
+                {fulfillmentType === 'delivery' && (
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#A89D8D]">{isAr ? 'رسوم التوصيل:' : 'Delivery Fee:'}</span>
+                    {activeDeliveryFee > 0 ? (
+                      <span className="font-bold text-[#F5EFE6]">
+                        {restaurant.currency}
+                        {activeDeliveryFee.toFixed(2)}
+                      </span>
+                    ) : (
+                      <span className="font-bold text-emerald-400">
+                        {isAr ? 'توصيل مجاني' : 'Free Delivery'}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="pt-2 border-t border-[#29231B] flex items-center justify-between">
+                  <span className="text-[#E6DCCB] font-bold">
+                    {isAr ? 'الإجمالي المستحق:' : 'Total:'}
+                  </span>
+                  <span className={`text-lg font-bold ${theme.text}`}>
+                    {restaurant.currency}
+                    {checkoutTotal.toFixed(2)}
+                  </span>
+                </div>
               </div>
 
               {orderError && (

@@ -86,6 +86,34 @@ export function CheckoutModal({
     config.paypalClientId && config.paypalSecretConfigured && !config.paypalDetached
   );
 
+  const savePendingPayPalOrder = useCallback(
+    (orderId: string) => {
+      try {
+        window.localStorage.setItem(
+          'menuplus_pending_paypal',
+          JSON.stringify({
+            orderId,
+            restaurantId: restaurant.id,
+            planId,
+            billingCycle,
+            createdAt: Date.now(),
+          })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [restaurant.id, planId, billingCycle]
+  );
+
+  const clearPendingPayPalOrder = useCallback(() => {
+    try {
+      window.localStorage.removeItem('menuplus_pending_paypal');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const prepareHostedCheckout = useCallback(async () => {
     if (!isPayPalReady) return;
     setPreparingHosted(true);
@@ -98,9 +126,12 @@ export function CheckoutModal({
         restaurantId: restaurant.id,
         planId,
         billingCycle,
-        returnUrl: originUrl,
-        cancelUrl: originUrl,
+        returnUrl: originUrl ? `${originUrl}/?paypal_return=1` : undefined,
+        cancelUrl: originUrl ? `${originUrl}/?paypal_cancel=1` : undefined,
       });
+      if (res.orderId) {
+        savePendingPayPalOrder(res.orderId);
+      }
       if (res.orderId && res.approvalUrl) {
         setHostedOrder({ orderId: res.orderId, approvalUrl: res.approvalUrl });
       }
@@ -109,13 +140,7 @@ export function CheckoutModal({
     } finally {
       setPreparingHosted(false);
     }
-  }, [
-    token,
-    restaurant.id,
-    planId,
-    billingCycle,
-    isPayPalReady,
-  ]);
+  }, [token, restaurant.id, planId, billingCycle, isPayPalReady, savePendingPayPalOrder]);
 
   useEffect(() => {
     if (!open) {
@@ -150,6 +175,7 @@ export function CheckoutModal({
           billingCycle,
         });
         if (!active) return;
+        clearPendingPayPalOrder();
         setDone(true);
         setAutoPollingHosted(false);
         setError('');
@@ -227,9 +253,12 @@ export function CheckoutModal({
               restaurantId: restaurant.id,
               planId,
               billingCycle,
-              returnUrl: originUrl,
-              cancelUrl: originUrl,
+              returnUrl: originUrl ? `${originUrl}/?paypal_return=1` : undefined,
+              cancelUrl: originUrl ? `${originUrl}/?paypal_cancel=1` : undefined,
             });
+            if (res.orderId) {
+              savePendingPayPalOrder(res.orderId);
+            }
             if (res.orderId && res.approvalUrl) {
               setHostedOrder({ orderId: res.orderId, approvalUrl: res.approvalUrl });
             }
@@ -245,6 +274,7 @@ export function CheckoutModal({
                 planId,
                 billingCycle,
               });
+              clearPendingPayPalOrder();
               setDone(true);
               onSuccessRef.current(captured.restaurant);
             } catch (err) {
@@ -338,6 +368,7 @@ export function CheckoutModal({
         planId,
         billingCycle,
       });
+      clearPendingPayPalOrder();
       setDone(true);
       onSuccessRef.current(captured.restaurant);
     } catch (err) {

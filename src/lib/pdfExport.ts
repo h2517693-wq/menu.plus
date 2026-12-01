@@ -3,6 +3,7 @@ import type {
   CustomerOrder,
   Language,
   MenuCategory,
+  PaymentRecord,
   Restaurant,
   TableReservation,
 } from '../types';
@@ -164,7 +165,7 @@ function renderOrderReceiptCanvas(
     order.items.length * 64 +
     deptBuckets.size * 44 +
     (order.fulfillmentType === 'delivery' ? 115 : 20) +
-    (isCancelled ? 70 : 0);
+    (isCancelled ? 120 : 0);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -185,12 +186,24 @@ function renderOrderReceiptCanvas(
   let y = 56;
   if (isCancelled) {
     ctx.fillStyle = '#B91C1C';
-    ctx.fillRect(pad, y - 28, width - pad * 2, 40);
+    ctx.fillRect(pad, y - 28, width - pad * 2, order.cancelledByName ? 60 : 40);
     ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'center';
     ctx.font = 'bold 20px Cairo, sans-serif';
     ctx.fillText(isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***', width / 2, y - 2);
-    y += 42;
+    if (order.cancelledByName) {
+      ctx.font = 'bold 14px Cairo, sans-serif';
+      ctx.fillText(
+        isAr
+          ? `ألغي بمعرفة ${order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${order.cancelledByName}`
+          : `Cancelled by ${order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${order.cancelledByName}`,
+        width / 2,
+        y + 22
+      );
+      y += 62;
+    } else {
+      y += 42;
+    }
   }
 
   ctx.fillStyle = '#111827';
@@ -378,6 +391,16 @@ function renderOrderReceiptCanvas(
     if (order.totalDiscount > 0) {
       drawPair(isAr ? 'إجمالي الخصم:' : 'Discount:', `-${order.currency}${order.totalDiscount.toFixed(2)}`);
     }
+    if (order.fulfillmentType === 'delivery') {
+      drawPair(
+        isAr ? 'رسوم التوصيل:' : 'Delivery Fee:',
+        order.deliveryFee > 0
+          ? `${order.currency}${order.deliveryFee.toFixed(2)}`
+          : isAr
+          ? 'توصيل مجاني'
+          : 'Free Delivery'
+      );
+    }
     y += 4;
     ctx.fillStyle = isCancelled ? '#B91C1C' : '#0B4F3C';
     ctx.font = 'bold 22px Cairo, sans-serif';
@@ -393,6 +416,25 @@ function renderOrderReceiptCanvas(
     ctx.fillStyle = '#4B5563';
     ctx.font = '14px Cairo, sans-serif';
     ctx.fillText(footerText, width / 2, y);
+    y += 26;
+  }
+
+  if (isCancelled) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#B91C1C';
+    ctx.font = 'bold 16px Cairo, sans-serif';
+    ctx.fillText(isAr ? '*** هذا الطلب ملغى نهائياً ***' : '*** ORDER PERMANENTLY CANCELLED ***', width / 2, y);
+    if (order.cancelledByName) {
+      y += 22;
+      ctx.font = 'bold 14px Cairo, sans-serif';
+      ctx.fillText(
+        isAr
+          ? `بمعرفة ${order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${order.cancelledByName}`
+          : `Authorized by ${order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${order.cancelledByName}`,
+        width / 2,
+        y
+      );
+    }
   }
 
   return canvas;
@@ -584,15 +626,18 @@ export function downloadOrdersReportPdf(
   y += 34;
 
   for (const ord of rows) {
-    ctx.fillStyle = '#111827';
-    ctx.font = '15px Cairo, sans-serif';
+    const isCanc = ord.status === 'cancelled';
+    ctx.fillStyle = isCanc ? '#991B1B' : '#111827';
+    ctx.font = isCanc ? 'bold 15px Cairo, sans-serif' : '15px Cairo, sans-serif';
     ctx.textAlign = isAr ? 'right' : 'left';
-    ctx.fillText(`#${ord.orderNumber} · ${ord.customerName} (${ord.customerPhone})`, startX - 10, y);
+    const byTxt = isCanc && ord.cancelledByName ? ` · ${isAr ? 'ملغى بمعرفة:' : 'By:'} ${ord.cancelledByName}` : '';
+    ctx.fillText(`#${ord.orderNumber} · ${ord.customerName} (${ord.customerPhone})${byTxt}`, startX - 10, y);
 
     ctx.textAlign = isAr ? 'left' : 'right';
     const dStr = new Date(ord.createdAt).toLocaleDateString();
+    const statusDisp = isCanc ? (isAr ? 'ملغى نهائياً' : 'CANCELLED') : ord.status;
     ctx.fillText(
-      `${ord.fulfillmentType} · ${ord.status} · ${ord.currency}${ord.grandTotal.toFixed(2)} · ${dStr}`,
+      `${ord.fulfillmentType} · ${statusDisp} · ${ord.currency}${ord.grandTotal.toFixed(2)} · ${dStr}`,
       isAr ? pad + 10 : width - pad - 10,
       y
     );
@@ -687,4 +732,534 @@ export function downloadAdminReportPdf(overview: AdminOverviewResponse, lang: La
 
   const pdf = buildPdfFromJpegDataUrl(canvas.toDataURL('image/jpeg', 0.94), width, height);
   triggerBlobDownload(pdf, `menuplus-admin-report.pdf`);
+}
+
+export function toLocalYearMonthKey(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export interface MonthlyStatementInput {
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'currency'> &
+    Partial<Pick<Restaurant, 'ownerName' | 'taxNumber'>>;
+  monthKey: string; // YYYY-MM
+  orders: CustomerOrder[];
+  payments: PaymentRecord[];
+  lang: Language;
+}
+
+export interface ComputedMonthlyStatement {
+  monthKey: string;
+  monthOrders: CustomerOrder[];
+  validOrders: CustomerOrder[];
+  cancelledOrders: CustomerOrder[];
+  grossSales: number;
+  totalDiscounts: number;
+  totalDeliveryFees: number;
+  netSales: number;
+  cashSales: number;
+  cardSales: number;
+  cancelledTotal: number;
+  monthPayments: PaymentRecord[];
+  totalSubscriptionPaidUsd: number;
+}
+
+export function computeMonthlyStatementData(
+  monthKey: string,
+  orders: CustomerOrder[],
+  payments: PaymentRecord[]
+): ComputedMonthlyStatement {
+  const monthOrders = orders
+    .filter((o) => toLocalYearMonthKey(o.createdAt) === monthKey)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const validOrders = monthOrders.filter((o) => o.status !== 'cancelled');
+  const cancelledOrders = monthOrders.filter((o) => o.status === 'cancelled');
+
+  const grossSales = validOrders.reduce((s, o) => s + (Number(o.subtotal) || 0), 0);
+  const totalDiscounts = validOrders.reduce((s, o) => s + (Number(o.totalDiscount) || 0), 0);
+  const totalDeliveryFees = validOrders.reduce((s, o) => s + (Number(o.deliveryFee) || 0), 0);
+  const netSales = validOrders.reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
+  const cashSales = validOrders
+    .filter((o) => o.paymentMethod !== 'card_pos')
+    .reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
+  const cardSales = validOrders
+    .filter((o) => o.paymentMethod === 'card_pos')
+    .reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
+  const cancelledTotal = cancelledOrders.reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
+
+  const monthPayments = payments
+    .filter((p) => toLocalYearMonthKey(p.createdAt) === monthKey)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const totalSubscriptionPaidUsd = monthPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+  return {
+    monthKey,
+    monthOrders,
+    validOrders,
+    cancelledOrders,
+    grossSales,
+    totalDiscounts,
+    totalDeliveryFees,
+    netSales,
+    cashSales,
+    cardSales,
+    cancelledTotal,
+    monthPayments,
+    totalSubscriptionPaidUsd,
+  };
+}
+
+function orderStatusLabel(status: CustomerOrder['status'], isAr: boolean): string {
+  switch (status) {
+    case 'completed':
+      return isAr ? 'مكتمل' : 'Completed';
+    case 'cancelled':
+      return isAr ? 'ملغى نهائياً' : 'Cancelled';
+    case 'out_for_delivery':
+      return isAr ? 'جاري التوصيل' : 'Out for Delivery';
+    case 'ready':
+      return isAr ? 'جاهز' : 'Ready';
+    case 'preparing':
+      return isAr ? 'قيد التحضير' : 'Preparing';
+    case 'accepted':
+      return isAr ? 'تم القبول' : 'Accepted';
+    default:
+      return isAr ? 'بانتظار القبول' : 'Pending';
+  }
+}
+
+export function downloadMonthlyStatementPdf(input: MonthlyStatementInput): void {
+  const { restaurant, monthKey, orders, payments, lang } = input;
+  const isAr = lang === 'ar';
+  const cur = restaurant.currency || 'AED';
+  const data = computeMonthlyStatementData(monthKey, orders, payments);
+
+  const validRows = data.validOrders.slice(0, 65);
+  const cancelledRows = data.cancelledOrders.slice(0, 45);
+  const payRows = data.monthPayments.slice(0, 25);
+
+  const width = 1080;
+  const pad = 42;
+  const estimatedHeight =
+    480 +
+    Math.max(1, validRows.length) * 40 +
+    120 +
+    Math.max(1, cancelledRows.length) * 44 +
+    120 +
+    Math.max(1, payRows.length) * 38 +
+    100;
+  const height = Math.min(14000, Math.max(760, estimatedHeight));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#0B4F3C';
+  ctx.fillRect(0, 0, width, 18);
+
+  ctx.direction = isAr ? 'rtl' : 'ltr';
+  const startX = isAr ? width - pad : pad;
+  const endX = isAr ? pad : width - pad;
+
+  let y = 62;
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 28px Cairo, sans-serif';
+  ctx.fillText(
+    isAr
+      ? `الكشف الشهري الشامل للمطعم — ${restaurant.name}`
+      : `Monthly Restaurant Statement — ${restaurant.nameEn}`,
+    startX,
+    y
+  );
+
+  ctx.textAlign = isAr ? 'left' : 'right';
+  ctx.fillStyle = '#0B4F3C';
+  ctx.font = 'bold 22px monospace';
+  ctx.fillText(monthKey, endX, y);
+  y += 30;
+
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillStyle = '#4B5563';
+  ctx.font = '14px Cairo, sans-serif';
+  const metaParts = [
+    `${isAr ? 'تاريخ الاستخراج:' : 'Generated:'} ${new Date().toLocaleDateString()}`,
+    restaurant.ownerName ? `${isAr ? 'المالك:' : 'Owner:'} ${restaurant.ownerName}` : '',
+    restaurant.taxNumber ? `${isAr ? 'الرقم الضريبي TRN:' : 'TRN:'} ${restaurant.taxNumber}` : '',
+  ].filter(Boolean);
+  ctx.fillText(metaParts.join('   |   '), startX, y);
+  y += 32;
+
+  // 4 Summary KPI Boxes
+  const boxGap = 14;
+  const boxW = (width - pad * 2 - boxGap * 3) / 4;
+  const boxH = 104;
+  const cards = [
+    {
+      bg: '#ECFDF5',
+      border: '#A7F3D0',
+      labelColor: '#065F46',
+      valColor: '#047857',
+      title: isAr ? 'صافي المبيعات (الفعالة)' : 'Net Sales (Valid)',
+      val: `${cur}${data.netSales.toFixed(2)}`,
+      sub: isAr
+        ? `${data.validOrders.length} طلب فعّال · توصيل ${cur}${data.totalDeliveryFees.toFixed(0)}`
+        : `${data.validOrders.length} valid · deliv ${cur}${data.totalDeliveryFees.toFixed(0)}`,
+    },
+    {
+      bg: '#F0F9FF',
+      border: '#BAE6FD',
+      labelColor: '#075985',
+      valColor: '#0369A1',
+      title: isAr ? 'كاش vs بطاقة POS' : 'Cash vs POS Card',
+      val: `${cur}${data.cashSales.toFixed(0)} / ${cur}${data.cardSales.toFixed(0)}`,
+      sub: isAr
+        ? `خصومات ممنوحة: -${cur}${data.totalDiscounts.toFixed(2)}`
+        : `Discounts: -${cur}${data.totalDiscounts.toFixed(2)}`,
+    },
+    {
+      bg: '#FEF2F2',
+      border: '#FECACA',
+      labelColor: '#991B1B',
+      valColor: '#B91C1C',
+      title: isAr ? 'الطلبات الملغاة' : 'Cancelled Orders',
+      val: `${data.cancelledOrders.length} (${cur}${data.cancelledTotal.toFixed(2)})`,
+      sub: isAr ? 'ملغاة نهائياً وغير محتسبة' : 'Permanently cancelled',
+    },
+    {
+      bg: '#FFFBEB',
+      border: '#FDE68A',
+      labelColor: '#92400E',
+      valColor: '#B45309',
+      title: isAr ? 'مدفوعات الاشتراك بالمنصة' : 'Platform Subscription Paid',
+      val: `$${data.totalSubscriptionPaidUsd.toFixed(2)}`,
+      sub: isAr ? `${data.monthPayments.length} عملية دفع هذا الشهر` : `${data.monthPayments.length} payment(s)`,
+    },
+  ];
+
+  cards.forEach((c, idx) => {
+    const bx = pad + idx * (boxW + boxGap);
+    ctx.fillStyle = c.bg;
+    ctx.fillRect(bx, y, boxW, boxH);
+    ctx.strokeStyle = c.border;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, y, boxW, boxH);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = c.labelColor;
+    ctx.font = 'bold 13px Cairo, sans-serif';
+    ctx.fillText(c.title, bx + boxW / 2, y + 26);
+
+    ctx.fillStyle = c.valColor;
+    ctx.font = 'bold 19px Cairo, sans-serif';
+    ctx.fillText(c.val, bx + boxW / 2, y + 58);
+
+    ctx.fillStyle = '#4B5563';
+    ctx.font = '12px Cairo, sans-serif';
+    ctx.fillText(c.sub, bx + boxW / 2, y + 84);
+  });
+  y += boxH + 34;
+
+  // Section 1: Valid Orders (Sales)
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillStyle = '#065F46';
+  ctx.font = 'bold 18px Cairo, sans-serif';
+  ctx.fillText(
+    isAr
+      ? `1) المبيعات والطلبات الفعّالة (${data.validOrders.length})`
+      : `1) Valid Orders & Sales (${data.validOrders.length})`,
+    startX,
+    y
+  );
+  y += 24;
+
+  ctx.fillStyle = '#ECFDF5';
+  ctx.fillRect(pad, y - 20, width - pad * 2, 32);
+  ctx.fillStyle = '#065F46';
+  ctx.font = 'bold 13px Cairo, sans-serif';
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillText(isAr ? 'الطلب · العميل · النوع' : 'Order · Customer · Type', startX - 10, y);
+  ctx.textAlign = isAr ? 'left' : 'right';
+  ctx.fillText(isAr ? 'الدفع · الحالة · التوصيل · الإجمالي · التاريخ' : 'Pay · Status · Deliv · Total · Date', isAr ? pad + 10 : width - pad - 10, y);
+  y += 30;
+
+  if (validRows.length === 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#6B7280';
+    ctx.font = '14px Cairo, sans-serif';
+    ctx.fillText(isAr ? 'لا توجد طلبات فعّالة في هذا الشهر.' : 'No valid orders in this month.', width / 2, y);
+    y += 34;
+  } else {
+    for (const ord of validRows) {
+      ctx.fillStyle = '#111827';
+      ctx.font = '14px Cairo, sans-serif';
+      ctx.textAlign = isAr ? 'right' : 'left';
+      const fLabel =
+        ord.fulfillmentType === 'delivery'
+          ? isAr ? 'توصيل' : 'Delivery'
+          : ord.fulfillmentType === 'pickup'
+          ? isAr ? 'استلام' : 'Pickup'
+          : isAr ? `طاولة ${ord.tableNumber || ''}` : `Table ${ord.tableNumber || ''}`;
+      ctx.fillText(`#${ord.orderNumber} · ${ord.customerName} (${fLabel})`, startX - 10, y);
+
+      ctx.textAlign = isAr ? 'left' : 'right';
+      const pLabel = ord.paymentMethod === 'card_pos' ? (isAr ? 'بطاقة POS' : 'POS Card') : isAr ? 'كاش' : 'Cash';
+      const dStr = new Date(ord.createdAt).toLocaleDateString();
+      ctx.fillText(
+        `${pLabel} · ${orderStatusLabel(ord.status, isAr)} · ${ord.currency}${ord.deliveryFee.toFixed(0)} · ${ord.currency}${ord.grandTotal.toFixed(2)} · ${dStr}`,
+        isAr ? pad + 10 : width - pad - 10,
+        y
+      );
+      y += 12;
+      ctx.strokeStyle = '#E5E7EB';
+      ctx.beginPath();
+      ctx.moveTo(pad, y);
+      ctx.lineTo(width - pad, y);
+      ctx.stroke();
+      y += 26;
+    }
+    if (data.validOrders.length > validRows.length) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#6B7280';
+      ctx.font = 'italic 12px Cairo, sans-serif';
+      ctx.fillText(
+        isAr
+          ? `+ ${data.validOrders.length - validRows.length} طلب إضافي (يرجى تحميل ملف Excel CSV لعرض كافة الصفوف)`
+          : `+ ${data.validOrders.length - validRows.length} more orders (use Excel CSV export for full ledger)`,
+        width / 2,
+        y
+      );
+      y += 24;
+    }
+  }
+
+  y += 18;
+  // Section 2: Cancelled Orders
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillStyle = '#991B1B';
+  ctx.font = 'bold 18px Cairo, sans-serif';
+  ctx.fillText(
+    isAr
+      ? `2) الطلبات الملغاة نهائياً (${data.cancelledOrders.length} — ${cur}${data.cancelledTotal.toFixed(2)})`
+      : `2) Permanently Cancelled Orders (${data.cancelledOrders.length} — ${cur}${data.cancelledTotal.toFixed(2)})`,
+    startX,
+    y
+  );
+  y += 24;
+
+  ctx.fillStyle = '#FEF2F2';
+  ctx.fillRect(pad, y - 20, width - pad * 2, 32);
+  ctx.fillStyle = '#991B1B';
+  ctx.font = 'bold 13px Cairo, sans-serif';
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillText(isAr ? 'الطلب · العميل · الأصناف' : 'Order · Customer · Items', startX - 10, y);
+  ctx.textAlign = isAr ? 'left' : 'right';
+  ctx.fillText(isAr ? 'ألغي بمعرفة (المالك/المشرف) · القيمة · التاريخ' : 'Cancelled By · Value · Date', isAr ? pad + 10 : width - pad - 10, y);
+  y += 30;
+
+  if (cancelledRows.length === 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#6B7280';
+    ctx.font = '14px Cairo, sans-serif';
+    ctx.fillText(isAr ? 'لا توجد طلبات ملغاة في هذا الشهر.' : 'No cancelled orders in this month.', width / 2, y);
+    y += 34;
+  } else {
+    for (const ord of cancelledRows) {
+      ctx.fillStyle = '#991B1B';
+      ctx.font = 'bold 14px Cairo, sans-serif';
+      ctx.textAlign = isAr ? 'right' : 'left';
+      const itemsSummary = ord.items
+        .slice(0, 2)
+        .map((it) => `${it.quantity}×${isAr ? it.name : it.nameEn}`)
+        .join(', ');
+      ctx.fillText(`#${ord.orderNumber} · ${ord.customerName} (${itemsSummary})`, startX - 10, y);
+
+      ctx.textAlign = isAr ? 'left' : 'right';
+      const roleLabel = ord.cancelledByRole === 'supervisor' ? (isAr ? 'المشرف' : 'Supervisor') : isAr ? 'المالك' : 'Owner';
+      const byName = ord.cancelledByName ? `${roleLabel}: ${ord.cancelledByName}` : isAr ? 'غير محدد' : 'N/A';
+      const dStr = new Date(ord.cancelledAt || ord.createdAt).toLocaleDateString();
+      ctx.fillText(
+        `${byName} · ${ord.currency}${ord.grandTotal.toFixed(2)} · ${dStr}`,
+        isAr ? pad + 10 : width - pad - 10,
+        y
+      );
+      y += 12;
+      ctx.strokeStyle = '#FECACA';
+      ctx.beginPath();
+      ctx.moveTo(pad, y);
+      ctx.lineTo(width - pad, y);
+      ctx.stroke();
+      y += 28;
+    }
+  }
+
+  y += 18;
+  // Section 3: Platform Subscription Payments
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillStyle = '#92400E';
+  ctx.font = 'bold 18px Cairo, sans-serif';
+  ctx.fillText(
+    isAr
+      ? `3) مدفوعات باقة الاشتراك بالمنصة (${data.monthPayments.length} — $${data.totalSubscriptionPaidUsd.toFixed(2)})`
+      : `3) Platform Subscription Payments (${data.monthPayments.length} — $${data.totalSubscriptionPaidUsd.toFixed(2)})`,
+    startX,
+    y
+  );
+  y += 24;
+
+  ctx.fillStyle = '#FFFBEB';
+  ctx.fillRect(pad, y - 20, width - pad * 2, 32);
+  ctx.fillStyle = '#92400E';
+  ctx.font = 'bold 13px Cairo, sans-serif';
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillText(isAr ? 'رقم العملية / المرجع · الباقة' : 'Transaction Ref · Plan', startX - 10, y);
+  ctx.textAlign = isAr ? 'left' : 'right';
+  ctx.fillText(isAr ? 'الدورة · المبلغ المدفوع (USD) · التاريخ' : 'Cycle · Paid (USD) · Date', isAr ? pad + 10 : width - pad - 10, y);
+  y += 30;
+
+  if (payRows.length === 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#6B7280';
+    ctx.font = '14px Cairo, sans-serif';
+    ctx.fillText(isAr ? 'لم يتم تسجيل مدفوعات اشتراك في هذا الشهر.' : 'No subscription payments recorded in this month.', width / 2, y);
+  } else {
+    for (const p of payRows) {
+      ctx.fillStyle = '#111827';
+      ctx.font = '14px Cairo, sans-serif';
+      ctx.textAlign = isAr ? 'right' : 'left';
+      ctx.fillText(`${p.paypalOrderId} · ${p.planId.toUpperCase()}`, startX - 10, y);
+
+      ctx.textAlign = isAr ? 'left' : 'right';
+      ctx.fillText(
+        `${p.billingCycle} · $${p.amount.toFixed(2)} · ${new Date(p.createdAt).toLocaleDateString()}`,
+        isAr ? pad + 10 : width - pad - 10,
+        y
+      );
+      y += 12;
+      ctx.strokeStyle = '#FDE68A';
+      ctx.beginPath();
+      ctx.moveTo(pad, y);
+      ctx.lineTo(width - pad, y);
+      ctx.stroke();
+      y += 26;
+    }
+  }
+
+  const pdf = buildPdfFromJpegDataUrl(canvas.toDataURL('image/jpeg', 0.93), width, height);
+  triggerBlobDownload(pdf, `monthly-statement-${monthKey}.pdf`);
+}
+
+function csvCell(val: string | number | undefined | null): string {
+  const s = val === undefined || val === null ? '' : String(val);
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+export function downloadMonthlyStatementCsv(input: MonthlyStatementInput): void {
+  const { restaurant, monthKey, orders, payments, lang } = input;
+  const isAr = lang === 'ar';
+  const cur = restaurant.currency || 'AED';
+  const data = computeMonthlyStatementData(monthKey, orders, payments);
+
+  const lines: string[] = [];
+  lines.push([csvCell(isAr ? 'الكشف الشهري الشامل' : 'Monthly Statement'), csvCell(isAr ? restaurant.name : restaurant.nameEn), csvCell(monthKey)].join(','));
+  if (restaurant.ownerName) {
+    lines.push([csvCell(isAr ? 'المالك' : 'Owner'), csvCell(restaurant.ownerName)].join(','));
+  }
+  lines.push('');
+  lines.push([csvCell(isAr ? 'ملخص الشهر' : 'Monthly Summary'), csvCell(isAr ? 'القيمة' : 'Value')].join(','));
+  lines.push([csvCell(isAr ? 'الطلبات الفعالة (المباعة)' : 'Valid Orders'), csvCell(data.validOrders.length)].join(','));
+  lines.push([csvCell(isAr ? 'المبيعات قبل الخصم' : 'Gross Sales'), csvCell(`${cur}${data.grossSales.toFixed(2)}`)].join(','));
+  lines.push([csvCell(isAr ? 'الخصومات' : 'Discounts'), csvCell(`-${cur}${data.totalDiscounts.toFixed(2)}`)].join(','));
+  lines.push([csvCell(isAr ? 'رسوم التوصيل' : 'Delivery Fees'), csvCell(`${cur}${data.totalDeliveryFees.toFixed(2)}`)].join(','));
+  lines.push([csvCell(isAr ? 'صافي المبيعات' : 'Net Sales'), csvCell(`${cur}${data.netSales.toFixed(2)}`)].join(','));
+  lines.push([csvCell(isAr ? 'مبيعات الكاش' : 'Cash Sales'), csvCell(`${cur}${data.cashSales.toFixed(2)}`)].join(','));
+  lines.push([csvCell(isAr ? 'مبيعات بطاقة POS' : 'POS Card Sales'), csvCell(`${cur}${data.cardSales.toFixed(2)}`)].join(','));
+  lines.push([csvCell(isAr ? 'الطلبات الملغاة' : 'Cancelled Orders'), csvCell(data.cancelledOrders.length)].join(','));
+  lines.push([csvCell(isAr ? 'إجمالي قيمة الملغى' : 'Cancelled Value'), csvCell(`${cur}${data.cancelledTotal.toFixed(2)}`)].join(','));
+  lines.push([csvCell(isAr ? 'مدفوعات الاشتراك بالمنصة (USD)' : 'Platform Subscription Paid (USD)'), csvCell(`$${data.totalSubscriptionPaidUsd.toFixed(2)}`)].join(','));
+
+  lines.push('');
+  lines.push(
+    [
+      csvCell(isAr ? 'رقم الطلب' : 'Order #'),
+      csvCell(isAr ? 'التاريخ' : 'Date'),
+      csvCell(isAr ? 'العميل' : 'Customer'),
+      csvCell(isAr ? 'الهاتف' : 'Phone'),
+      csvCell(isAr ? 'النوع' : 'Type'),
+      csvCell(isAr ? 'طريقة الدفع' : 'Payment'),
+      csvCell(isAr ? 'الحالة' : 'Status'),
+      csvCell(isAr ? 'المجموع الفرعي' : 'Subtotal'),
+      csvCell(isAr ? 'الخصم' : 'Discount'),
+      csvCell(isAr ? 'رسوم التوصيل' : 'Delivery Fee'),
+      csvCell(isAr ? 'الإجمالي' : 'Grand Total'),
+      csvCell(isAr ? 'ألغي بمعرفة' : 'Cancelled By'),
+      csvCell(isAr ? 'صفة الملغي' : 'Authorizer Role'),
+      csvCell(isAr ? 'تاريخ الإلغاء' : 'Cancelled At'),
+      csvCell(isAr ? 'الأصناف' : 'Items'),
+    ].join(',')
+  );
+
+  for (const ord of data.monthOrders) {
+    const itemsText = ord.items
+      .map((it) => `${it.quantity}x ${isAr ? it.name : it.nameEn}`)
+      .join(' | ');
+    const roleTxt =
+      ord.status === 'cancelled' && ord.cancelledByRole
+        ? ord.cancelledByRole === 'supervisor'
+          ? isAr ? 'المشرف' : 'Supervisor'
+          : isAr ? 'المالك' : 'Owner'
+        : '';
+    lines.push(
+      [
+        csvCell(`#${ord.orderNumber}`),
+        csvCell(new Date(ord.createdAt).toLocaleString()),
+        csvCell(ord.customerName),
+        csvCell(ord.customerPhone),
+        csvCell(ord.fulfillmentType),
+        csvCell(ord.paymentMethod === 'card_pos' ? (isAr ? 'بطاقة POS' : 'POS Card') : isAr ? 'كاش' : 'Cash'),
+        csvCell(orderStatusLabel(ord.status, isAr)),
+        csvCell(ord.subtotal.toFixed(2)),
+        csvCell(ord.totalDiscount.toFixed(2)),
+        csvCell(ord.deliveryFee.toFixed(2)),
+        csvCell(ord.grandTotal.toFixed(2)),
+        csvCell(ord.cancelledByName || ''),
+        csvCell(roleTxt),
+        csvCell(ord.cancelledAt ? new Date(ord.cancelledAt).toLocaleString() : ''),
+        csvCell(itemsText),
+      ].join(',')
+    );
+  }
+
+  lines.push('');
+  lines.push(csvCell(isAr ? 'مدفوعات الاشتراك بالمنصة لهذا الشهر' : 'Platform Subscription Payments'));
+  lines.push(
+    [
+      csvCell(isAr ? 'رقم العملية' : 'Transaction Ref'),
+      csvCell(isAr ? 'الباقة' : 'Plan'),
+      csvCell(isAr ? 'الدورة' : 'Cycle'),
+      csvCell(isAr ? 'المبلغ (USD)' : 'Amount (USD)'),
+      csvCell(isAr ? 'التاريخ' : 'Date'),
+    ].join(',')
+  );
+  for (const p of data.monthPayments) {
+    lines.push(
+      [
+        csvCell(p.paypalOrderId),
+        csvCell(p.planId),
+        csvCell(p.billingCycle),
+        csvCell(p.amount.toFixed(2)),
+        csvCell(new Date(p.createdAt).toLocaleString()),
+      ].join(',')
+    );
+  }
+
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  triggerBlobDownload(blob, `monthly-statement-${monthKey}.csv`);
 }

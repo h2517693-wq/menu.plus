@@ -396,6 +396,8 @@ export function updateRestaurant(
     defaultDriverName: string;
     defaultDriverPhone: string;
     allowDelivery: boolean;
+    deliveryFee: number;
+    freeDelivery: boolean;
     allowPickup: boolean;
     allowDineIn: boolean;
     allowCustomerReviews: boolean;
@@ -759,6 +761,8 @@ export function updateOrderStatus(
     driverPhone?: string;
     estimatedMinutes?: number;
     cancellationCode?: string;
+    cancelledByName?: string;
+    cancelledByRole?: 'owner' | 'supervisor';
   }
 ): Promise<{ order: CustomerOrder }> {
   return apiRequest(
@@ -780,6 +784,8 @@ export function updateOrderTracking(
     driverPhone?: string;
     estimatedMinutes?: number;
     cancellationCode?: string;
+    cancelledByName?: string;
+    cancelledByRole?: 'owner' | 'supervisor';
   }
 ): Promise<{ order: CustomerOrder }> {
   return apiRequest(

@@ -209,6 +209,13 @@ export function buildPlainReceiptText(
   if (isCancelled) {
     lines.push('================================');
     lines.push(isAr ? '*** طلب ملغى / ORDER CANCELLED ***' : '*** ORDER CANCELLED ***');
+    if (order.cancelledByName) {
+      lines.push(
+        isAr
+          ? `بمعرفة ${order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${order.cancelledByName}`
+          : `By ${order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${order.cancelledByName}`
+      );
+    }
     lines.push('================================');
   }
   lines.push(isAr ? restaurant.name : restaurant.nameEn);
@@ -268,6 +275,13 @@ export function buildPlainReceiptText(
   }
   lines.push('--------------------------------');
   if (showPrices) {
+    if (order.fulfillmentType === 'delivery') {
+      lines.push(
+        order.deliveryFee > 0
+          ? `${isAr ? 'رسوم التوصيل:' : 'DELIVERY FEE:'} ${order.currency}${order.deliveryFee.toFixed(2)}`
+          : `${isAr ? 'رسوم التوصيل:' : 'DELIVERY FEE:'} ${isAr ? 'توصيل مجاني' : 'Free Delivery'}`
+      );
+    }
     lines.push(`${isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'} ${order.currency}${order.grandTotal.toFixed(2)}`);
   }
   if (showFooter && footerText) {
@@ -275,6 +289,13 @@ export function buildPlainReceiptText(
   }
   if (isCancelled) {
     lines.push(isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***');
+    if (order.cancelledByName) {
+      lines.push(
+        isAr
+          ? `بمعرفة ${order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${order.cancelledByName}`
+          : `By ${order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${order.cancelledByName}`
+      );
+    }
   }
   return lines.join('\n');
 }
@@ -339,7 +360,7 @@ export function buildEscPosReceiptBytes(
       (order.fulfillmentType === 'delivery' ? 110 : 15) +
       (showHeader ? 36 : 0) +
       (showFooter ? 40 : 0) +
-      (isCancelled ? 115 : 0)) *
+      (isCancelled ? 160 : 0)) *
       scale
   );
 
@@ -556,6 +577,16 @@ export function buildEscPosReceiptBytes(
     if (order.totalDiscount > 0) {
       pair(isAr ? 'الخصم:' : 'Discount:', `-${order.currency}${order.totalDiscount.toFixed(2)}`);
     }
+    if (order.fulfillmentType === 'delivery') {
+      pair(
+        isAr ? 'رسوم التوصيل:' : 'Delivery Fee:',
+        order.deliveryFee > 0
+          ? `${order.currency}${order.deliveryFee.toFixed(2)}`
+          : isAr
+          ? 'توصيل مجاني'
+          : 'Free Delivery'
+      );
+    }
     pair(isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:', `${order.currency}${order.grandTotal.toFixed(2)}`, true);
   }
 
@@ -582,7 +613,18 @@ export function buildEscPosReceiptBytes(
     ctx.textAlign = 'center';
     ctx.font = fb(17);
     ctx.fillText(isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***', pxWidth / 2, y);
-    y += Math.round(24 * scale);
+    y += Math.round(22 * scale);
+    if (order.cancelledByName) {
+      ctx.font = f(15);
+      ctx.fillText(
+        isAr
+          ? `بمعرفة ${order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${order.cancelledByName}`
+          : `By ${order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${order.cancelledByName}`,
+        pxWidth / 2,
+        y
+      );
+      y += Math.round(22 * scale);
+    }
   }
 
   const actualHeight = Math.min(canvas.height, y + 12);
@@ -897,7 +939,15 @@ export function printViaSystemThermalFrame(
     <div class="sheet">
       ${
         isCancelled
-          ? `<div class="cancel-banner">${escapeHtml(isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***')}</div>`
+          ? `<div class="cancel-banner">${escapeHtml(isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***')}${
+              order.cancelledByName
+                ? `<div style="font-size:10px;font-weight:700;margin-top:2px;">${escapeHtml(
+                    isAr
+                      ? `بمعرفة ${order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${order.cancelledByName}`
+                      : `By ${order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${order.cancelledByName}`
+                  )}</div>`
+                : ''
+            }</div>`
           : ''
       }
       <div class="center pb">
@@ -988,6 +1038,17 @@ export function printViaSystemThermalFrame(
             ? `<div class="row"><span>${isAr ? 'الخصم:' : 'Discount:'}</span><span>-${escapeHtml(order.currency)}${order.totalDiscount.toFixed(2)}</span></div>`
             : ''
         }
+        ${
+          order.fulfillmentType === 'delivery'
+            ? `<div class="row"><span>${isAr ? 'رسوم التوصيل:' : 'Delivery Fee:'}</span><span>${
+                order.deliveryFee > 0
+                  ? `${escapeHtml(order.currency)}${order.deliveryFee.toFixed(2)}`
+                  : isAr
+                  ? 'توصيل مجاني'
+                  : 'Free Delivery'
+              }</span></div>`
+            : ''
+        }
         <div class="row grand"><span>${isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'}</span><span>${escapeHtml(order.currency)}${order.grandTotal.toFixed(2)}</span></div>
       </div>`
           : ''
@@ -996,7 +1057,19 @@ export function printViaSystemThermalFrame(
       <div class="center foot">
         ${showBarcode ? `<div class="bars">|||| || ||| |||| ||| ||||</div><div>${escapeHtml(order.orderNumber)}</div>` : ''}
         ${showFooter && footerText ? `<div class="thanks">${escapeHtml(footerText)}</div>` : ''}
-        ${isCancelled ? `<div class="cancel-banner">${escapeHtml(isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***')}</div>` : ''}
+        ${
+          isCancelled
+            ? `<div class="cancel-banner">${escapeHtml(isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***')}${
+                order.cancelledByName
+                  ? `<div style="font-size:10px;font-weight:700;margin-top:2px;">${escapeHtml(
+                      isAr
+                        ? `بمعرفة ${order.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${order.cancelledByName}`
+                        : `By ${order.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${order.cancelledByName}`
+                    )}</div>`
+                  : ''
+              }</div>`
+            : ''
+        }
       </div>
     </div>
   `;

@@ -224,6 +224,7 @@ export type OrderAcceptanceMode = 'manual' | 'auto';
 export interface Restaurant {
   id: string;
   ownerId: string;
+  ownerName?: string;
   slug: string;
   name: string;
   nameEn: string;
@@ -250,6 +251,8 @@ export interface Restaurant {
   defaultDriverName?: string;
   defaultDriverPhone?: string;
   allowDelivery?: boolean;
+  deliveryFee?: number;
+  freeDelivery?: boolean;
   allowPickup?: boolean;
   allowDineIn?: boolean;
   allowCustomerReviews?: boolean;
@@ -411,6 +414,9 @@ export interface CustomerOrder {
   acceptedAt?: string;
   outForDeliveryAt?: string;
   completedAt?: string;
+  cancelledAt?: string;
+  cancelledByName?: string;
+  cancelledByRole?: 'owner' | 'supervisor';
   remindedAt?: string;
   reminderCount?: number;
   driverName?: string;

@@ -40,8 +40,11 @@ interface AuthModalProps {
   inviteCode?: string;
   prefillEmail?: string;
   onClose: () => void;
+  onRequestOpen?: () => void;
   onSuccess: (token: string, user: PublicUser) => void;
 }
+
+const GOOGLE_REDIRECT_DRAFT_KEY = 'menuplus_pending_google_draft';
 
 declare global {
   interface Window {
@@ -146,6 +149,7 @@ export function AuthModal({
   inviteCode,
   prefillEmail,
   onClose,
+  onRequestOpen,
   onSuccess,
 }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'register' | 'supervisor'>(initialMode);
@@ -169,6 +173,7 @@ export function AuthModal({
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
   const redirectCheckedRef = useRef(false);
   const registerDraftRef = useRef({
+    mode: initialMode as 'login' | 'register' | 'supervisor',
     businessType: 'restaurant' as BusinessActivityType,
     restaurantName: '',
     countryDial: '+971',
@@ -177,12 +182,13 @@ export function AuthModal({
 
   useEffect(() => {
     registerDraftRef.current = {
+      mode,
       businessType,
       restaurantName,
       countryDial,
       phoneLocal,
     };
-  }, [businessType, restaurantName, countryDial, phoneLocal]);
+  }, [mode, businessType, restaurantName, countryDial, phoneLocal]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -253,27 +259,56 @@ export function AuthModal({
         const auth = await getFirebaseClientAuth(resolvedFirebaseConfig);
         const cred = await getRedirectResult(auth);
         if (!cred || cancelled) return;
+        let storedDraft: {
+          mode?: string;
+          businessType?: BusinessActivityType;
+          restaurantName?: string;
+          countryDial?: string;
+          phoneLocal?: string;
+        } | null = null;
+        try {
+          const raw = window.sessionStorage.getItem(GOOGLE_REDIRECT_DRAFT_KEY);
+          if (raw) {
+            storedDraft = JSON.parse(raw);
+            window.sessionStorage.removeItem(GOOGLE_REDIRECT_DRAFT_KEY);
+          }
+        } catch {
+          // Ignore storage errors
+        }
         setLoading(true);
         const idToken = await cred.user.getIdToken();
-        const draft = registerDraftRef.current;
-        const fullPhone = buildFullPhone(draft.countryDial, draft.phoneLocal);
+        const activeDraft = storedDraft || registerDraftRef.current;
+        const isRegisterFlow = activeDraft.mode === 'register';
+        const dial = activeDraft.countryDial || '+971';
+        const localNum = activeDraft.phoneLocal || '';
+        const fullPhone =
+          isRegisterFlow && isPlausiblePhoneLocal(localNum) ? buildFullPhone(dial, localNum) : '';
+        const restNameVal = (activeDraft.restaurantName || '').trim();
         const res = await authFirebase({
           idToken,
           name: cred.user.displayName || undefined,
-          restaurantName: draft.restaurantName.trim() || undefined,
-          businessType: fullPhone ? draft.businessType : undefined,
+          restaurantName:
+            isRegisterFlow && isPlausibleName(restNameVal) ? restNameVal : undefined,
+          businessType:
+            isRegisterFlow && fullPhone && activeDraft.businessType
+              ? activeDraft.businessType
+              : undefined,
           phone: fullPhone || undefined,
         });
         if (cancelled) return;
         if (res.needsOnboarding) {
-          setRestaurantName((prev) => prev || (lang === 'ar' ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`));
+          setRestaurantName(
+            (prev) => prev || (lang === 'ar' ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`)
+          );
           setOnboardingSession({ token: res.token, user: res.user });
+          onRequestOpen?.();
         } else {
           onSuccess(res.token, res.user);
         }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'تعذر إتمام تسجيل الدخول عبر Google.');
+          onRequestOpen?.();
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -282,7 +317,7 @@ export function AuthModal({
     return () => {
       cancelled = true;
     };
-  }, [hasFirebase, resolvedFirebaseConfig, lang, onSuccess]);
+  }, [hasFirebase, resolvedFirebaseConfig, lang, onSuccess, onRequestOpen]);
 
   useEffect(() => {
     if (!open || onboardingSession || verificationPending || hasFirebase || !googleClientId || !googleBtnRef.current) {
@@ -299,10 +334,17 @@ export function AuthModal({
           setError('');
           try {
             const draft = registerDraftRef.current;
-            const fullPhone = buildFullPhone(draft.countryDial, draft.phoneLocal);
+            const isRegisterFlow = draft.mode === 'register';
+            const fullPhone =
+              isRegisterFlow && isPlausiblePhoneLocal(draft.phoneLocal)
+                ? buildFullPhone(draft.countryDial, draft.phoneLocal)
+                : '';
             const data = await authGoogle(response.credential, {
-              businessType: draft.businessType,
-              restaurantName: draft.restaurantName.trim() || undefined,
+              businessType: isRegisterFlow && fullPhone ? draft.businessType : undefined,
+              restaurantName:
+                isRegisterFlow && isPlausibleName(draft.restaurantName)
+                  ? draft.restaurantName.trim()
+                  : undefined,
               phone: fullPhone || undefined,
             });
             if (data.needsOnboarding) {
@@ -434,6 +476,14 @@ export function AuthModal({
           msg.includes('auth/popup-blocked') ||
           msg.includes('auth/operation-not-supported-in-this-environment')
         ) {
+          try {
+            window.sessionStorage.setItem(
+              GOOGLE_REDIRECT_DRAFT_KEY,
+              JSON.stringify(registerDraftRef.current)
+            );
+          } catch {
+            // Ignore storage errors
+          }
           await signInWithRedirect(auth, provider);
           return;
         }
@@ -441,9 +491,10 @@ export function AuthModal({
       }
 
       const idToken = await cred.user.getIdToken();
-      const fullPhone = isPlausiblePhoneLocal(phoneLocal)
-        ? buildFullPhone(countryDial, phoneLocal)
-        : '';
+      const fullPhone =
+        mode === 'register' && isPlausiblePhoneLocal(phoneLocal)
+          ? buildFullPhone(countryDial, phoneLocal)
+          : '';
       const res = await authFirebase({
         idToken,
         name: cred.user.displayName || undefined,

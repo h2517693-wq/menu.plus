@@ -325,6 +325,8 @@ function buildInitialSeed(): DatabaseSchema {
     defaultDriverName: 'فهد الدوسري',
     defaultDriverPhone: '+966550123456',
     allowDelivery: true,
+    deliveryFee: 0,
+    freeDelivery: true,
     allowPickup: true,
     allowDineIn: true,
     allowCustomerReviews: true,
@@ -480,6 +482,14 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
       defaultDriverName: r.defaultDriverName || '',
       defaultDriverPhone: r.defaultDriverPhone || '',
       allowDelivery: r.allowDelivery !== false,
+      deliveryFee:
+        typeof r.deliveryFee === 'number' && Number.isFinite(r.deliveryFee) && r.deliveryFee >= 0
+          ? Number(r.deliveryFee.toFixed(2))
+          : 0,
+      freeDelivery:
+        typeof r.freeDelivery === 'boolean'
+          ? r.freeDelivery
+          : !(typeof r.deliveryFee === 'number' && r.deliveryFee > 0),
       allowPickup: r.allowPickup !== false,
       allowDineIn: r.allowDineIn !== false,
       allowCustomerReviews: r.allowCustomerReviews !== false,

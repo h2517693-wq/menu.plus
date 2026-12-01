@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   acceptSupervisorInvite,
+  capturePayPalOrder,
   fetchMyWorkspace,
   fetchPublicConfig,
 } from './lib/api';
@@ -169,6 +170,7 @@ export default function App() {
   const [legalTab, setLegalTab] = useState<'terms' | 'privacy' | 'payment'>('terms');
   const [pendingPlan, setPendingPlan] = useState<{ planId: PlanId; cycle: BillingCycle } | null>(null);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [paypalActivationNotice, setPaypalActivationNotice] = useState<string>('');
 
   // Listen for Google Maps Demo Key quota errors (Tier 1 & Tier 2)
   useEffect(() => {
@@ -337,6 +339,80 @@ export default function App() {
     };
   }, [token, user, selectedRestaurantId, loadWorkspace]);
 
+  // Automatically finalize PayPal capture if mobile/external browser returned to the app
+  useEffect(() => {
+    if (!token || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const isCancel = params.get('paypal_cancel') === '1';
+    const isReturn = params.get('paypal_return') === '1' || Boolean(params.get('PayerID'));
+    const urlOrderToken = params.get('token') || '';
+
+    if (isCancel) {
+      try {
+        window.localStorage.removeItem('menuplus_pending_paypal');
+      } catch {
+        // Ignore storage errors
+      }
+      window.history.replaceState({}, '', '/');
+      return;
+    }
+
+    if (!isReturn && !urlOrderToken) return;
+
+    let pending: {
+      orderId?: string;
+      restaurantId?: string;
+      planId?: PlanId;
+      billingCycle?: BillingCycle;
+      createdAt?: number;
+    } | null = null;
+    try {
+      const raw = window.localStorage.getItem('menuplus_pending_paypal');
+      if (raw) pending = JSON.parse(raw);
+    } catch {
+      pending = null;
+    }
+
+    const orderId = urlOrderToken || pending?.orderId || '';
+    const targetRestId = pending?.restaurantId || selectedRestaurantId || restaurant?.id || '';
+    const planId = pending?.planId;
+    const billingCycle = pending?.billingCycle;
+
+    if (!orderId || !targetRestId || !planId || !billingCycle) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const captured = await capturePayPalOrder(token, {
+          orderId,
+          restaurantId: targetRestId,
+          planId,
+          billingCycle,
+        });
+        if (cancelled) return;
+        try {
+          window.localStorage.removeItem('menuplus_pending_paypal');
+        } catch {
+          // Ignore storage errors
+        }
+        window.history.replaceState({}, '', '/');
+        await loadWorkspace(token, captured.restaurant.id);
+        setView('dashboard');
+        setPaypalActivationNotice(
+          lang === 'ar'
+            ? `تم تأكيد الدفع وتفعيل باقة مطعم «${captured.restaurant.name}» تلقائياً بنجاح!`
+            : `Payment verified and subscription activated automatically for ${captured.restaurant.nameEn}!`
+        );
+      } catch {
+        // Keep pending item so manual verify or polling can still recover if needed
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token, selectedRestaurantId, restaurant?.id, lang, loadWorkspace]);
+
   const handleAuthSuccess = async (newToken: string, authedUser: PublicUser) => {
     try {
       window.localStorage.setItem(AUTH_TOKEN_KEY, newToken);
@@ -366,8 +442,20 @@ export default function App() {
     try {
       window.localStorage.removeItem(AUTH_TOKEN_KEY);
       window.localStorage.removeItem(SELECTED_REST_KEY);
+      window.localStorage.removeItem('menuplus_pending_paypal');
     } catch {
       // Ignore storage errors
+    }
+    if (config.firebaseConfigured && config.firebaseConfigPreview?.apiKey) {
+      void Promise.all([import('firebase/app'), import('firebase/auth')])
+        .then(([{ getApps }, { getAuth, signOut }]) => {
+          const existing = getApps().find((a) => a.name === 'menuplus-runtime');
+          if (existing) {
+            return signOut(getAuth(existing));
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
     }
     setToken(null);
     setUser(null);
@@ -456,6 +544,19 @@ export default function App() {
             </a>{' '}
             for instructions to update your account.
           </span>
+        </div>
+      )}
+
+      {paypalActivationNotice && (
+        <div className="bg-emerald-950 border-b border-emerald-500/40 text-emerald-100 px-4 py-3 text-xs sm:text-sm font-bold flex items-center justify-between gap-3 sticky top-0 z-50 shadow-lg">
+          <span>{paypalActivationNotice}</span>
+          <button
+            type="button"
+            onClick={() => setPaypalActivationNotice('')}
+            className="px-2.5 py-1 rounded-lg bg-emerald-800/70 hover:bg-emerald-700 text-xs"
+          >
+            {lang === 'ar' ? 'إغلاق' : 'Dismiss'}
+          </button>
         </div>
       )}
 
@@ -573,6 +674,7 @@ export default function App() {
         inviteCode={inviteCode}
         prefillEmail={inviteEmail}
         onClose={() => setAuthModalOpen(false)}
+        onRequestOpen={() => setAuthModalOpen(true)}
         onSuccess={handleAuthSuccess}
       />
 

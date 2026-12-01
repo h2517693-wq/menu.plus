@@ -549,8 +549,15 @@ export function ThermalReceiptModal({
         >
           {/* Header with Logo */}
           {isCancelled && (
-            <div className="mb-3 py-2 px-3 rounded-md bg-neutral-950 text-white text-center font-sans font-black text-xs tracking-wide border-2 border-neutral-950">
-              {isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***'}
+            <div className="mb-3 py-2 px-3 rounded-md bg-neutral-950 text-white text-center font-sans font-black text-xs tracking-wide border-2 border-neutral-950 space-y-0.5">
+              <div>{isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***'}</div>
+              {currentOrder.cancelledByName && (
+                <div className="text-[10px] font-bold text-neutral-200">
+                  {isAr
+                    ? `بمعرفة ${currentOrder.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${currentOrder.cancelledByName}`
+                    : `By ${currentOrder.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${currentOrder.cancelledByName}`}
+                </div>
+              )}
             </div>
           )}
           <div className="text-center pb-3 border-b border-dashed border-neutral-400 space-y-1">
@@ -754,6 +761,18 @@ export function ThermalReceiptModal({
                   </span>
                 </div>
               )}
+              {currentOrder.fulfillmentType === 'delivery' && (
+                <div className="flex justify-between font-semibold text-neutral-800">
+                  <span>{isAr ? 'رسوم التوصيل:' : 'Delivery Fee:'}</span>
+                  <span className={currentOrder.deliveryFee === 0 ? 'text-emerald-700 font-bold' : ''}>
+                    {currentOrder.deliveryFee > 0
+                      ? `${currentOrder.currency}${currentOrder.deliveryFee.toFixed(2)}`
+                      : isAr
+                      ? 'توصيل مجاني'
+                      : 'Free Delivery'}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between text-sm font-bold pt-1.5 border-t border-neutral-300">
                 <span>{isAr ? 'الإجمالي المستحق:' : 'GRAND TOTAL:'}</span>
                 <span>
@@ -778,8 +797,15 @@ export function ThermalReceiptModal({
               <div className="pt-1 font-sans font-semibold text-neutral-800">{footerText}</div>
             )}
             {isCancelled && (
-              <div className="pt-1 font-sans font-black text-xs text-neutral-950">
-                {isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***'}
+              <div className="pt-1 font-sans font-black text-xs text-neutral-950 space-y-0.5">
+                <div>{isAr ? '*** هذا الطلب ملغى ***' : '*** ORDER CANCELLED ***'}</div>
+                {currentOrder.cancelledByName && (
+                  <div className="text-[10px] font-bold text-neutral-800">
+                    {isAr
+                      ? `بمعرفة ${currentOrder.cancelledByRole === 'supervisor' ? 'المشرف' : 'المالك'}: ${currentOrder.cancelledByName}`
+                      : `By ${currentOrder.cancelledByRole === 'supervisor' ? 'Supervisor' : 'Owner'}: ${currentOrder.cancelledByName}`}
+                  </div>
+                )}
               </div>
             )}
           </div>
