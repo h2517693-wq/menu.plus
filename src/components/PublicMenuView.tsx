@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Banknote,
   BellRing,
   Calendar,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  CreditCard,
   ExternalLink,
   FileDown,
   Flame,
@@ -51,11 +53,13 @@ import type {
   Language,
   MenuCategory,
   MenuItem,
+  PaymentMethod,
   Restaurant,
   RestaurantTable,
   TableReservation,
   TableType,
 } from '../types';
+import { CountryCodePicker } from './CountryCodePicker';
 import { DeliveryMapPicker } from './DeliveryMapPicker';
 import { DeliveryTrackingView, formatElapsedArabic } from './DeliveryTrackingView';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
@@ -328,10 +332,14 @@ export function PublicMenuView({
     tableParam ? 'dine_in' : 'pickup'
   );
   const [orderName, setOrderName] = useState('');
+  const [orderDial, setOrderDial] = useState('+971');
   const [orderPhone, setOrderPhone] = useState('');
   const [orderTableNum, setOrderTableNum] = useState(tableParam || '01');
   const [deliveryLocation, setDeliveryLocation] = useState('');
   const [buildingName, setBuildingName] = useState('');
+  const [floorNumber, setFloorNumber] = useState('');
+  const [apartmentNumber, setApartmentNumber] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [deliveryLat, setDeliveryLat] = useState<number | null>(null);
   const [deliveryLng, setDeliveryLng] = useState<number | null>(null);
   const [gpsError, setGpsError] = useState('');
@@ -360,6 +368,7 @@ export function PublicMenuView({
   // Table Reservation Form State
   const [selectedTableId, setSelectedTableId] = useState<string>('');
   const [resName, setResName] = useState('');
+  const [resDial, setResDial] = useState('+971');
   const [resPhone, setResPhone] = useState('');
   const [resDate, setResDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [resTime, setResTime] = useState('20:00');
@@ -369,6 +378,12 @@ export function PublicMenuView({
   const [resSubmitting, setResSubmitting] = useState(false);
   const [resError, setResError] = useState('');
   const [confirmedReservation, setConfirmedReservation] = useState<TableReservation | null>(null);
+
+  const combineDialAndPhone = (dial: string, num: string) => {
+    const clean = num.trim();
+    if (!clean) return '';
+    return clean.startsWith('+') ? clean : `${dial} ${clean.replace(/^0+/, '')}`;
+  };
 
   const upsertSavedOrder = (nextOrder: CustomerOrder) => {
     setSavedOrders((prev) => {
@@ -519,16 +534,23 @@ export function PublicMenuView({
       const res = await submitCustomerOrder(restaurant.slug, {
         fulfillmentType,
         customerName: orderName.trim(),
-        customerPhone: orderPhone.trim(),
+        customerPhone: combineDialAndPhone(orderDial, orderPhone),
         tableNumber: fulfillmentType === 'dine_in' ? orderTableNum.trim() : undefined,
         deliveryLocation: fulfillmentType === 'delivery' ? deliveryLocation.trim() : undefined,
         buildingName: fulfillmentType === 'delivery' ? buildingName.trim() : undefined,
+        floorNumber: fulfillmentType === 'delivery' ? floorNumber.trim() || undefined : undefined,
+        apartmentNumber:
+          fulfillmentType === 'delivery' ? apartmentNumber.trim() || undefined : undefined,
+        paymentMethod,
         deliveryLat: fulfillmentType === 'delivery' && deliveryLat !== null ? deliveryLat : undefined,
         deliveryLng: fulfillmentType === 'delivery' && deliveryLng !== null ? deliveryLng : undefined,
         deliveryNotes: deliveryNotes.trim() || undefined,
         items: cartSummary.payloadItems,
       });
       setCart({});
+      setFloorNumber('');
+      setApartmentNumber('');
+      setPaymentMethod('cash');
       setCheckoutOpen(false);
       upsertSavedOrder(res.order);
       setCompletedOrder(res.order);
@@ -582,7 +604,7 @@ export function PublicMenuView({
       const res = await submitTableReservation(restaurant.slug, {
         tableId: selectedTableId,
         customerName: resName.trim(),
-        customerPhone: resPhone.trim(),
+        customerPhone: combineDialAndPhone(resDial, resPhone),
         date: resDate,
         time: resTime,
         endTime: resEndTime,
@@ -1361,15 +1383,23 @@ export function PublicMenuView({
                     <label className="block text-xs font-medium mb-1">
                       {isAr ? 'رقم الهاتف' : 'Phone Number'}
                     </label>
-                    <input
-                      type="tel"
-                      required
-                      dir="ltr"
-                      value={resPhone}
-                      onChange={(e) => setResPhone(e.target.value)}
-                      placeholder="+966 5X XXX XXXX"
-                      className={`w-full border rounded-lg px-3 py-2 text-sm font-mono-tabular focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
-                    />
+                    <div className="flex items-stretch gap-2" dir="ltr">
+                      <CountryCodePicker
+                        value={resDial}
+                        onChange={setResDial}
+                        lang={lang}
+                        buttonClassName={inputSurface}
+                      />
+                      <input
+                        type="tel"
+                        required
+                        dir="ltr"
+                        value={resPhone}
+                        onChange={(e) => setResPhone(e.target.value)}
+                        placeholder="50 123 4567"
+                        className={`flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm font-mono-tabular focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
+                      />
+                    </div>
                   </div>
 
                   <div>
@@ -1596,15 +1626,23 @@ export function PublicMenuView({
                   <label className="block text-xs text-[#E6DCCB] mb-1">
                     {isAr ? 'رقم الهاتف' : 'Phone Number'}
                   </label>
-                  <input
-                    type="tel"
-                    required
-                    dir="ltr"
-                    value={orderPhone}
-                    onChange={(e) => setOrderPhone(e.target.value)}
-                    placeholder="+966 5X XXX XXXX"
-                    className="w-full bg-[#090807] border border-[#2D261E] rounded-lg px-3 py-2 text-sm font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                  />
+                  <div className="flex items-stretch gap-2" dir="ltr">
+                    <CountryCodePicker
+                      value={orderDial}
+                      onChange={setOrderDial}
+                      lang={lang}
+                      buttonClassName="bg-[#090807] border-[#2D261E] text-[#F5EFE6]"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      dir="ltr"
+                      value={orderPhone}
+                      onChange={(e) => setOrderPhone(e.target.value)}
+                      placeholder="50 123 4567"
+                      className="flex-1 min-w-0 bg-[#090807] border border-[#2D261E] rounded-lg px-3 py-2 text-sm font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1663,7 +1701,7 @@ export function PublicMenuView({
                       onChange={(e) => setDeliveryLocation(e.target.value)}
                       placeholder={
                         isAr
-                          ? 'حي الياسمين، شارع الملك فهد (يتعبأ تلقائياً من الخريطة)'
+                          ? 'حي الخليج، شارع السلام (يتعبأ تلقائياً من الخريطة)'
                           : 'District, Street (auto-filled from map)'
                       }
                       className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
@@ -1671,16 +1709,44 @@ export function PublicMenuView({
                   </div>
                   <div>
                     <label className="block text-xs text-[#E6DCCB] mb-1">
-                      {isAr ? 'اسم أو رقم البناء والطابق' : 'Building Name / No. & Floor'}
+                      {isAr ? 'اسم أو رقم البناء' : 'Building Name / No.'}
                     </label>
                     <input
                       type="text"
                       required
                       value={buildingName}
                       onChange={(e) => setBuildingName(e.target.value)}
-                      placeholder={isAr ? 'بناية النور، الطابق 3، شقة 12' : 'Al Noor Bldg, Floor 3'}
+                      placeholder={isAr ? 'بناية النور' : 'Al Noor Bldg'}
                       className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
                     />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-[#E6DCCB] mb-1">
+                        {isAr ? 'رقم الطابق' : 'Floor No.'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={floorNumber}
+                        onChange={(e) => setFloorNumber(e.target.value)}
+                        placeholder={isAr ? 'الطابق 3' : 'Floor 3'}
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#E6DCCB] mb-1">
+                        {isAr ? 'رقم الشقة' : 'Apartment No.'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={apartmentNumber}
+                        onChange={(e) => setApartmentNumber(e.target.value)}
+                        placeholder={isAr ? 'شقة 12' : 'Apt 12'}
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
@@ -1696,6 +1762,39 @@ export function PublicMenuView({
                   placeholder={isAr ? 'بدون بصل، الاتصال عند الوصول...' : 'Extra sauce, call on arrival...'}
                   className="w-full bg-[#090807] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
                 />
+              </div>
+
+              {/* Payment Method Selector (Cash vs Card POS) */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#E6DCCB]">
+                  {isAr ? 'طريقة الدفع عند الاستلام' : 'Payment Method'}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('cash')}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition-colors ${
+                      paymentMethod === 'cash'
+                        ? theme.primary + ' border-transparent'
+                        : 'bg-[#090807] border-[#2D261E] text-[#A89D8D] hover:text-[#F5EFE6]'
+                    }`}
+                  >
+                    <Banknote className="w-4 h-4 shrink-0" />
+                    <span>{isAr ? 'نقداً (كاش)' : 'Cash'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('card_pos')}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition-colors ${
+                      paymentMethod === 'card_pos'
+                        ? theme.primary + ' border-transparent'
+                        : 'bg-[#090807] border-[#2D261E] text-[#A89D8D] hover:text-[#F5EFE6]'
+                    }`}
+                  >
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    <span>{isAr ? 'بطاقة بنكية (جهاز POS)' : 'Bank Card (POS)'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="p-3.5 rounded-xl bg-[#090807] border border-[#29231B] flex items-center justify-between text-sm font-mono-tabular">
@@ -2504,6 +2603,7 @@ export function PublicMenuView({
       <ThermalReceiptModal
         order={completedOrder}
         restaurant={restaurant}
+        categories={categories}
         restaurantSlug={restaurant.slug}
         lang={lang}
         isCustomerConfirmation

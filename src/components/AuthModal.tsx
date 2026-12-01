@@ -102,6 +102,40 @@ interface PendingVerificationState {
   phone?: string;
 }
 
+const PENDING_REG_PREFIX = 'menuplus_pending_reg_';
+
+function savePendingRegDraft(draft: PendingVerificationState) {
+  if (typeof window === 'undefined' || !draft.email) return;
+  try {
+    window.localStorage.setItem(
+      `${PENDING_REG_PREFIX}${draft.email.trim().toLowerCase()}`,
+      JSON.stringify(draft)
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readPendingRegDraft(email: string): PendingVerificationState | null {
+  if (typeof window === 'undefined' || !email) return null;
+  try {
+    const raw = window.localStorage.getItem(`${PENDING_REG_PREFIX}${email.trim().toLowerCase()}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as PendingVerificationState;
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingRegDraft(email?: string) {
+  if (typeof window === 'undefined' || !email) return;
+  try {
+    window.localStorage.removeItem(`${PENDING_REG_PREFIX}${email.trim().toLowerCase()}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function AuthModal({
   open,
   initialMode = 'register',
@@ -462,13 +496,15 @@ export function AuthModal({
       }
 
       const idToken = await currentUser.getIdToken(true);
+      const savedDraft = readPendingRegDraft(verificationPending.email);
       const res = await authFirebase({
         idToken,
-        name: verificationPending.name || currentUser.displayName || undefined,
-        restaurantName: verificationPending.restaurantName || undefined,
-        businessType: verificationPending.businessType,
-        phone: verificationPending.phone || undefined,
+        name: verificationPending.name || savedDraft?.name || currentUser.displayName || undefined,
+        restaurantName: verificationPending.restaurantName || savedDraft?.restaurantName || undefined,
+        businessType: verificationPending.businessType || savedDraft?.businessType,
+        phone: verificationPending.phone || savedDraft?.phone || undefined,
       });
+      clearPendingRegDraft(verificationPending.email);
       if (res.needsOnboarding) {
         setRestaurantName((prev) =>
           prev || (isAr ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`)
@@ -674,13 +710,15 @@ export function AuthModal({
         }
         await sendEmailVerification(cred.user);
         setResendCooldown(45);
-        setVerificationPending({
+        const draftObj: PendingVerificationState = {
           email: email.trim(),
           name: name.trim(),
           restaurantName: restaurantName.trim(),
           businessType,
           phone: fullPhone,
-        });
+        };
+        savePendingRegDraft(draftObj);
+        setVerificationPending(draftObj);
         setInfoMessage(
           isAr
             ? `أرسلنا رابط تفعيل حقيقي إلى ${email.trim()} عبر Firebase.`
@@ -691,9 +729,13 @@ export function AuthModal({
         if (!cred.user.emailVerified) {
           await sendEmailVerification(cred.user).catch(() => undefined);
           setResendCooldown(45);
+          const savedDraft = readPendingRegDraft(cred.user.email || email.trim());
           setVerificationPending({
             email: cred.user.email || email.trim(),
-            name: cred.user.displayName || undefined,
+            name: savedDraft?.name || cred.user.displayName || undefined,
+            restaurantName: savedDraft?.restaurantName,
+            businessType: savedDraft?.businessType,
+            phone: savedDraft?.phone,
           });
           setInfoMessage(
             isAr
@@ -703,7 +745,15 @@ export function AuthModal({
           return;
         }
         const idToken = await cred.user.getIdToken();
-        const res = await authFirebase({ idToken });
+        const savedDraft = readPendingRegDraft(cred.user.email || email.trim());
+        const res = await authFirebase({
+          idToken,
+          name: savedDraft?.name || cred.user.displayName || undefined,
+          restaurantName: savedDraft?.restaurantName || undefined,
+          businessType: savedDraft?.businessType,
+          phone: savedDraft?.phone || undefined,
+        });
+        clearPendingRegDraft(cred.user.email || email.trim());
         if (res.needsOnboarding) {
           setRestaurantName((prev) =>
             prev || (isAr ? `مطعم ${res.user.name}` : `${res.user.name}'s Place`)

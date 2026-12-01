@@ -80,3 +80,52 @@ export function playSubscriptionAlertSound(): void {
     // Ignore autoplay restriction until first user interaction
   }
 }
+
+/**
+ * Distinct descending warning tone when a customer order is cancelled.
+ */
+export function playOrderCancelledSound(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 659.25, start: 0, dur: 0.2, gain: 0.28 },
+      { freq: 493.88, start: 0.17, dur: 0.24, gain: 0.28 },
+      { freq: 349.23, start: 0.36, dur: 0.42, gain: 0.3 },
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gainNode = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      gainNode.gain.setValueAtTime(0.001, now + n.start);
+      gainNode.gain.exponentialRampToValueAtTime(n.gain * 0.55, now + n.start + 0.02);
+      gainNode.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+      osc.connect(gainNode);
+      gainNode.connect(ctx.destination);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+  } catch {
+    // Ignore autoplay restriction until first user interaction
+  }
+}
+
+let unlockListenersInstalled = false;
+
+/**
+ * Unlocks browser AudioContext on first user gesture so live incoming/cancelled order alerts play reliably.
+ */
+export function installAudioAutoUnlock(): void {
+  if (typeof window === 'undefined' || unlockListenersInstalled) return;
+  unlockListenersInstalled = true;
+  const unlock = () => {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => undefined);
+    }
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('keydown', unlock, { passive: true });
+}

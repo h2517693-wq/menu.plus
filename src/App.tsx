@@ -34,8 +34,12 @@ import { AdminIntegrationsModal } from './components/AdminIntegrationsModal';
 import { LegalPoliciesModal } from './components/LegalPoliciesModal';
 import { LegalPageView } from './components/LegalPageView';
 
+const AUTH_TOKEN_KEY = 'menuplus_auth_token';
+const SELECTED_REST_KEY = 'menuplus_rest_id';
+
 const DEFAULT_CONFIG: PublicPlatformConfig = {
   whatsappChannelUrl: 'https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46',
+  supportWhatsAppNumber: '971551608801',
   instagramUrl: 'https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr',
   paypalClientId: '',
   paypalMode: 'sandbox',
@@ -48,16 +52,53 @@ const DEFAULT_CONFIG: PublicPlatformConfig = {
   envPasscodeActive: false,
 };
 
+function extractSinglePathMenuSlug(pathname: string): string | null {
+  const clean = pathname.replace(/\/+$/, '');
+  if (!clean || clean === '/' || clean === '') return null;
+  const lower = clean.toLowerCase();
+  if (lower === '/terms' || lower === '/privacy' || lower === '/api' || lower.startsWith('/api/')) {
+    return null;
+  }
+  const seg = clean.replace(/^\/+/, '');
+  if (!seg || seg.includes('/') || seg.includes('.')) return null;
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>('ar');
   const [config, setConfig] = useState<PublicPlatformConfig>(DEFAULT_CONFIG);
 
-  // In-memory auth token only (never localStorage/sessionStorage)
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage.getItem(AUTH_TOKEN_KEY) || null;
+    } catch {
+      return null;
+    }
+  });
   const [user, setUser] = useState<PublicUser | null>(null);
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
-  const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | undefined>(undefined);
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    try {
+      return window.localStorage.getItem(SELECTED_REST_KEY) || undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [sessionBooting, setSessionBooting] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return Boolean(window.localStorage.getItem(AUTH_TOKEN_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [categories, setCategories] = useState<MenuCategory[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
@@ -88,10 +129,30 @@ export default function App() {
       const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       if (p === '/terms') return 'legal_terms';
       if (p === '/privacy') return 'legal_privacy';
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('printer_bridge')) return 'printer_bridge';
+      if (params.get('driver')) return 'driver_portal';
+      if (params.get('menu') || extractSinglePathMenuSlug(window.location.pathname)) {
+        return 'public_menu';
+      }
+      try {
+        if (window.localStorage.getItem(AUTH_TOKEN_KEY)) return 'dashboard';
+      } catch {
+        // Ignore storage errors
+      }
     }
     return 'landing';
   });
-  const [publicMenuSlug, setPublicMenuSlug] = useState<string>('al-diwan-royal');
+  const [publicMenuSlug, setPublicMenuSlug] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const qMenu = params.get('menu');
+      if (qMenu) return qMenu;
+      const pathSlug = extractSinglePathMenuSlug(window.location.pathname);
+      if (pathSlug) return pathSlug;
+    }
+    return 'al-diwan-royal';
+  });
   const [driverSlug, setDriverSlug] = useState<string>('');
   const [printerBridgeToken, setPrinterBridgeToken] = useState<string>('');
   const [tableParam, setTableParam] = useState<string>('');
@@ -133,6 +194,7 @@ export default function App() {
     const pBridge = params.get('printer_bridge') || '';
 
     const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const pathMenuSlug = extractSinglePathMenuSlug(window.location.pathname);
 
     if (cleanPath === '/terms') {
       setView('legal_terms');
@@ -148,6 +210,10 @@ export default function App() {
       setPublicMenuSlug(menuSlug);
       setTableParam(table);
       setView('public_menu');
+    } else if (pathMenuSlug) {
+      setPublicMenuSlug(pathMenuSlug);
+      setTableParam(table);
+      setView('public_menu');
     } else if (inv) {
       setInviteCode(inv);
       if (invMail) setInviteEmail(invMail);
@@ -159,13 +225,30 @@ export default function App() {
 
     const onPopState = () => {
       const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-      if (p === '/terms') setView('legal_terms');
-      else if (p === '/privacy') setView('legal_privacy');
-      else setView((cur) => (cur === 'legal_terms' || cur === 'legal_privacy' ? 'landing' : cur));
+      const qs = new URLSearchParams(window.location.search);
+      const slugFromPath = extractSinglePathMenuSlug(window.location.pathname);
+      const slugFromQs = qs.get('menu');
+      if (p === '/terms') {
+        setView('legal_terms');
+      } else if (p === '/privacy') {
+        setView('legal_privacy');
+      } else if (slugFromQs || slugFromPath) {
+        setPublicMenuSlug((slugFromQs || slugFromPath)!);
+        setTableParam(qs.get('table') || '');
+        setView('public_menu');
+      } else {
+        setView((cur) =>
+          cur === 'legal_terms' || cur === 'legal_privacy' || cur === 'public_menu'
+            ? user && restaurant
+              ? 'dashboard'
+              : 'landing'
+            : cur
+        );
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [user, restaurant]);
 
   const refreshConfig = useCallback(async () => {
     try {
@@ -187,6 +270,11 @@ export default function App() {
     setRestaurant(data.activeRestaurant);
     if (data.activeRestaurant) {
       setSelectedRestaurantId(data.activeRestaurant.id);
+      try {
+        window.localStorage.setItem(SELECTED_REST_KEY, data.activeRestaurant.id);
+      } catch {
+        // Ignore storage errors
+      }
     }
     setCategories(data.categories);
     setItems(data.items);
@@ -205,7 +293,56 @@ export default function App() {
     setIsSubscriptionExpired(Boolean(data.isSubscriptionExpired));
   }, []);
 
+  // Restore saved session on browser reload
+  useEffect(() => {
+    if (!token || user) {
+      setSessionBooting(false);
+      return;
+    }
+    let active = true;
+    loadWorkspace(token, selectedRestaurantId)
+      .then(() => {
+        if (!active) return;
+        const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+        const qs = new URLSearchParams(window.location.search);
+        const hasPublicRoute =
+          p === '/terms' ||
+          p === '/privacy' ||
+          Boolean(qs.get('menu')) ||
+          Boolean(qs.get('driver')) ||
+          Boolean(qs.get('printer_bridge')) ||
+          Boolean(extractSinglePathMenuSlug(window.location.pathname));
+        if (!hasPublicRoute) {
+          setView('dashboard');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setToken(null);
+        setUser(null);
+        setRestaurant(null);
+        try {
+          window.localStorage.removeItem(AUTH_TOKEN_KEY);
+          window.localStorage.removeItem(SELECTED_REST_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        setView((cur) => (cur === 'dashboard' ? 'landing' : cur));
+      })
+      .finally(() => {
+        if (active) setSessionBooting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, user, selectedRestaurantId, loadWorkspace]);
+
   const handleAuthSuccess = async (newToken: string, authedUser: PublicUser) => {
+    try {
+      window.localStorage.setItem(AUTH_TOKEN_KEY, newToken);
+    } catch {
+      // Ignore storage errors
+    }
     setToken(newToken);
     setUser(authedUser);
     if (inviteCode) {
@@ -226,6 +363,12 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    try {
+      window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      window.localStorage.removeItem(SELECTED_REST_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setToken(null);
     setUser(null);
     setRestaurants([]);
@@ -253,6 +396,7 @@ export default function App() {
   const openPublicMenu = (slug: string) => {
     setPublicMenuSlug(slug);
     setTableParam('');
+    window.history.pushState({}, '', `/${encodeURIComponent(slug)}`);
     setView('public_menu');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -356,12 +500,22 @@ export default function App() {
           googleMapsApiKey={config.googleMapsApiKey}
           onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
           onBackHome={() => {
-            if (window.location.search.includes('menu=')) {
+            if (
+              window.location.search.includes('menu=') ||
+              extractSinglePathMenuSlug(window.location.pathname)
+            ) {
               window.history.replaceState({}, '', '/');
             }
             setView(user && restaurant ? 'dashboard' : 'landing');
           }}
         />
+      ) : view === 'dashboard' && sessionBooting ? (
+        <div className="min-h-screen bg-[#090807] text-[#F5EFE6] flex flex-col items-center justify-center gap-4 p-6">
+          <div className="w-10 h-10 rounded-full border-2 border-[#D4AF6A] border-t-transparent animate-spin" />
+          <p className="text-sm text-[#D4AF6A] font-medium">
+            {lang === 'ar' ? 'جاري استعادة لوحة التحكم...' : 'Restoring your dashboard...'}
+          </p>
+        </div>
       ) : view === 'dashboard' && token && user && restaurant ? (
         <RestaurantDashboard
           lang={lang}

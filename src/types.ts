@@ -38,12 +38,12 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     monthlyPrice: 9.99,
     annualPrice: 99.99,
     maxItems: 30,
-    maxCategories: 5,
+    maxCategories: 7,
     maxBranches: 1,
     maxTables: 0,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
-      'حتى 30 صنفاً في المنيو الرقمي و5 تصنيفات منظمة (إمكانيات محدودة)',
+      'حتى 30 صنفاً في المنيو الرقمي و7 تصنيفات منظمة (إمكانيات محدودة)',
       'ربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة التلقائي',
       'باركود QR فوري قابل للطباعة وإدارة الأسعار والخصومات',
       'طلبات التوصيل والاستلام المباشر عبر لوحة التحكم (فرع واحد، بدون طاولات)',
@@ -51,7 +51,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
-      'Up to 30 digital menu dishes & 5 categories (limited starter features)',
+      'Up to 30 digital menu dishes & 7 categories (limited starter features)',
       '1 cashier thermal printer (80mm/58mm) + Print Bridge auto-printing',
       'Instant printable QR code, dynamic pricing & discounts',
       'Delivery & pickup orders directly in your dashboard (1 branch, no tables)',
@@ -67,13 +67,13 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     monthlyPrice: 14.99,
     annualPrice: 149.99,
     maxItems: 75,
-    maxCategories: -1,
+    maxCategories: 9,
     maxBranches: 3,
     maxTables: 20,
     featured: true,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
-      'حتى 75 صنفاً مع صور متعددة وتصنيفات غير محدودة',
+      'حتى 75 صنفاً مع صور متعددة وحتى 9 تصنيفات منظمة',
       'إدارة حتى 20 طاولة مع شبكة الحجز التفاعلي بالصور والمؤقت',
       'ربط عدة طابعات حرارية 80mm / 58mm وتوجيه الأقسام + محطة أندرويد QR',
       'خصومات ذكية، تنبيهات أطباق الشيف، وحتى 3 فروع',
@@ -81,7 +81,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
-      'Up to 75 dishes with multi-photo galleries & unlimited categories',
+      'Up to 75 dishes with multi-photo galleries & up to 9 categories',
       'Manage up to 20 interactive tables & timed reservations',
       'Multi-printer POS (80mm/58mm), category routing & Android QR station',
       'Chef’s Special badges, smart discounts & up to 3 branches',
@@ -167,6 +167,7 @@ export interface RestaurantSocialLinks {
 export type PrinterConnectionType = 'system' | 'network' | 'bridge' | 'usb' | 'serial';
 export type PrinterPaperWidth = '80mm' | '58mm';
 export type PrinterTriggerMode = 'on_create' | 'on_accept' | 'manual';
+export type PrinterTicketMode = 'customer' | 'kitchen';
 
 export interface PrinterConfig {
   id?: string;
@@ -190,6 +191,7 @@ export interface PrinterConfig {
   showCustomerPhone?: boolean;
   showOrderBarcode?: boolean;
   showItemPrices?: boolean;
+  ticketMode?: PrinterTicketMode;
   ipAddress?: string;
   port?: number;
   useLocalBridge?: boolean;
@@ -256,6 +258,7 @@ export interface Restaurant {
   printerConfig?: PrinterConfig;
   printers?: PrinterConfig[];
   printerPairingToken?: string;
+  taxNumber?: string;
   orderCancellationCode?: string;
   nextOrderSeq?: number;
   planId: PlanId;
@@ -313,12 +316,14 @@ export interface PaymentRecord {
 
 export interface PublicPlatformConfig {
   whatsappChannelUrl: string;
+  supportWhatsAppNumber?: string;
   instagramUrl: string;
   paypalClientId: string;
   paypalMode: 'sandbox' | 'live';
   paypalSecretConfigured: boolean;
   paypalDetached?: boolean;
   mapsDetached?: boolean;
+  geminiConfigured?: boolean;
   googleClientId: string;
   googleMapsApiKey?: string;
   firebaseConfigured: boolean;
@@ -376,6 +381,8 @@ export interface OrderItemSnapshot {
   lineTotal: number;
 }
 
+export type PaymentMethod = 'cash' | 'card_pos';
+
 export interface CustomerOrder {
   id: string;
   orderNumber: string;
@@ -387,6 +394,9 @@ export interface CustomerOrder {
   tableNumber?: string;
   deliveryLocation?: string;
   buildingName?: string;
+  floorNumber?: string;
+  apartmentNumber?: string;
+  paymentMethod?: PaymentMethod;
   deliveryLat?: number;
   deliveryLng?: number;
   deliveryMapUrl?: string;

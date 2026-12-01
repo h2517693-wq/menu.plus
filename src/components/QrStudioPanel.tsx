@@ -16,8 +16,8 @@ export function QrStudioPanel({ restaurant, lang, onOpenPublicMenu }: QrStudioPa
   const [copied, setCopied] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const menuUrl = `${window.location.origin}/?menu=${encodeURIComponent(restaurant.slug)}${
-    tableNumber.trim() ? `&table=${encodeURIComponent(tableNumber.trim())}` : ''
+  const menuUrl = `${window.location.origin}/${encodeURIComponent(restaurant.slug)}${
+    tableNumber.trim() ? `?table=${encodeURIComponent(tableNumber.trim())}` : ''
   }`;
 
   useEffect(() => {

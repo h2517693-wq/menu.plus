@@ -45,6 +45,7 @@ export function createDefaultPrinterConfig(): PrinterConfig {
     useLocalBridge: true,
     bridgeUrl: 'http://127.0.0.1:9191',
     serialBaudRate: 9600,
+    ticketMode: 'customer',
   };
 }
 
@@ -54,6 +55,7 @@ export interface StoredUser {
   name: string;
   phone?: string;
   businessType?: BusinessActivityType;
+  firebaseUid?: string;
   passwordHash: string;
   salt: string;
   provider: 'email' | 'google';
@@ -73,6 +75,7 @@ export interface FirebaseWebConfig {
 
 export interface PlatformSettings {
   whatsappChannelUrl: string;
+  supportWhatsAppNumber?: string;
   instagramUrl: string;
   paypalClientId: string;
   paypalMode: 'sandbox' | 'live';
@@ -488,6 +491,7 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
         typeof r.orderCancellationCode === 'string' && r.orderCancellationCode.trim().length > 0
           ? r.orderCancellationCode.trim()
           : '0000',
+      taxNumber: typeof r.taxNumber === 'string' ? r.taxNumber.trim() : '',
       nextOrderSeq,
     };
   });
@@ -523,6 +527,11 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
     platformSettings: {
       ...seed.platformSettings,
       ...(parsed.platformSettings || {}),
+      supportWhatsAppNumber:
+        typeof parsed.platformSettings?.supportWhatsAppNumber === 'string' &&
+        parsed.platformSettings.supportWhatsAppNumber.trim().length > 0
+          ? parsed.platformSettings.supportWhatsAppNumber.trim()
+          : '971551608801',
       orderCancellationCode:
         typeof parsed.platformSettings?.orderCancellationCode === 'string' &&
         parsed.platformSettings.orderCancellationCode.trim().length > 0
@@ -614,8 +623,8 @@ export function slugifyRestaurant(name: string): string {
     .replace(/^-|-$/g, '');
   const ascii = cleaned.replace(/[^\x00-\x7F]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
   const base = ascii.length >= 3 ? ascii.slice(0, 32) : 'menu';
-  const suffix = crypto.randomBytes(2).toString('hex');
-  return `${base}-${suffix}`;
+  const digits = String(crypto.randomInt(100, 9999));
+  return `${base}-${digits}`;
 }
 
 export function isValidPlanAndCycle(

@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   ArrowUpRight,
+  Banknote,
   BarChart3,
   Bell,
   BellRing,
@@ -105,7 +106,11 @@ import {
 } from '../lib/api';
 import { SUPPORTED_CURRENCIES } from '../lib/currencies';
 import { downloadOrdersReportPdf } from '../lib/pdfExport';
-import { playOrderAlertSound } from '../lib/soundAlerts';
+import {
+  installAudioAutoUnlock,
+  playOrderAlertSound,
+  playOrderCancelledSound,
+} from '../lib/soundAlerts';
 import {
   buildEscPosReceiptBytes,
   buildPlainReceiptText,
@@ -143,6 +148,7 @@ import {
   type PrinterConfig,
   type PrinterConnectionType,
   type PrinterPaperWidth,
+  type PrinterTicketMode,
   type PrinterTriggerMode,
   type PublicPlatformConfig,
   type PublicUser,
@@ -410,9 +416,30 @@ export function RestaurantDashboard({
     }
   };
 
-  const [tab, setTab] = useState<DashTab>(initialPlanSelection && isOwner ? 'billing' : 'overview');
+  const [tab, setTab] = useState<DashTab>(() => {
+    if (initialPlanSelection && isOwner) return 'billing';
+    try {
+      const saved = window.sessionStorage.getItem('menuplus_dash_tab') as DashTab | null;
+      const validTabs: DashTab[] = [
+        'overview',
+        'orders',
+        'tables',
+        'menu',
+        'qr',
+        'settings',
+        'team',
+        'billing',
+        'help',
+      ];
+      if (saved && validTabs.includes(saved)) return saved;
+    } catch {
+      // ignore storage access issues
+    }
+    return 'overview';
+  });
   const [soundEnabled, setSoundEnabled] = useState(true);
   const prevCountsRef = useRef<{ restId: string; orders: number; reservations: number } | null>(null);
+  const prevOrderStatusMapRef = useRef<{ restId: string; map: Map<string, OrderStatus> } | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('hub');
   const [settingsSearch, setSettingsSearch] = useState('');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -430,6 +457,7 @@ export function RestaurantDashboard({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [restDropdownOpen, setRestDropdownOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [helpQuery, setHelpQuery] = useState('');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -509,6 +537,7 @@ export function RestaurantDashboard({
   const [brandPhone, setBrandPhone] = useState(restaurant.phone);
   const [brandWhatsapp, setBrandWhatsapp] = useState(restaurant.whatsappNumber || restaurant.phone || '');
   const [brandEmail, setBrandEmail] = useState(restaurant.email || '');
+  const [brandTaxNumber, setBrandTaxNumber] = useState(restaurant.taxNumber || '');
   const [brandCurrency, setBrandCurrency] = useState(restaurant.currency);
   const [brandTheme, setBrandTheme] = useState<AccentTheme>(restaurant.accentTheme);
   const [brandBgColor, setBrandBgColor] = useState(restaurant.menuBgColor || '#090807');
@@ -692,6 +721,7 @@ export function RestaurantDashboard({
   const [modalShowCustPhone, setModalShowCustPhone] = useState(true);
   const [modalShowOrderBarcode, setModalShowOrderBarcode] = useState(true);
   const [modalShowItemPrices, setModalShowItemPrices] = useState(true);
+  const [modalTicketMode, setModalTicketMode] = useState<PrinterTicketMode>('customer');
   const [modalVendorId, setModalVendorId] = useState<number | undefined>(undefined);
   const [modalProductId, setModalProductId] = useState<number | undefined>(undefined);
   const [modalBaudRate, setModalBaudRate] = useState<number>(9600);
@@ -757,6 +787,18 @@ export function RestaurantDashboard({
   }, [restaurant.id]);
 
   useEffect(() => {
+    installAudioAutoUnlock();
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem('menuplus_dash_tab', tab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [tab]);
+
+  useEffect(() => {
     if (!canAccessTab(tab)) {
       const orderPriority: DashTab[] = ['orders', 'menu', 'tables', 'overview', 'settings', 'qr', 'team', 'help'];
       const fallback = orderPriority.find((t) => canAccessTab(t)) || 'help';
@@ -804,6 +846,7 @@ export function RestaurantDashboard({
     setBrandPhone(restaurant.phone);
     setBrandWhatsapp(restaurant.whatsappNumber || restaurant.phone || '');
     setBrandEmail(restaurant.email || '');
+    setBrandTaxNumber(restaurant.taxNumber || '');
     setBrandCurrency(restaurant.currency);
     setBrandTheme(restaurant.accentTheme);
     setBrandBgColor(restaurant.menuBgColor || '#090807');
@@ -919,7 +962,8 @@ export function RestaurantDashboard({
           lang,
           items,
           true,
-          token
+          token,
+          categories
         ).catch((err) => {
           setStatusError(
             err instanceof Error
@@ -930,6 +974,23 @@ export function RestaurantDashboard({
           );
         });
       }
+    }
+
+    const prevStatusObj = prevOrderStatusMapRef.current;
+    const nextStatusMap = new Map<string, OrderStatus>(orders.map((o) => [o.id, o.status]));
+    let cancelledDetected = false;
+    if (prevStatusObj && prevStatusObj.restId === restaurant.id) {
+      for (const ord of orders) {
+        const oldStatus = prevStatusObj.map.get(ord.id);
+        if (oldStatus && oldStatus !== 'cancelled' && ord.status === 'cancelled') {
+          cancelledDetected = true;
+          break;
+        }
+      }
+    }
+    prevOrderStatusMapRef.current = { restId: restaurant.id, map: nextStatusMap };
+    if (cancelledDetected && soundEnabled) {
+      playOrderCancelledSound();
     }
 
     if (!prev || prev.restId !== restaurant.id) {
@@ -959,7 +1020,7 @@ export function RestaurantDashboard({
       orders: orders.length,
       reservations: reservations.length,
     };
-  }, [orders, reservations.length, restaurant, soundEnabled, isAr, lang]);
+  }, [orders, reservations.length, restaurant, soundEnabled, isAr, lang, items, token, categories]);
 
   const currentPlan =
     SUBSCRIPTION_PLANS.find((p) => p.id === restaurant.planId) || SUBSCRIPTION_PLANS[0];
@@ -1174,15 +1235,17 @@ export function RestaurantDashboard({
   }, [items, catFilter, searchQuery, globalSearch]);
 
   const filteredOrders = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
+    const q = (orderSearchQuery || globalSearch).trim().toLowerCase();
     if (!q) return orders;
+    const normalizedNum = q.replace(/^#/, '').trim();
     return orders.filter(
       (o) =>
         o.orderNumber.toLowerCase().includes(q) ||
+        (normalizedNum && o.orderNumber.toLowerCase().includes(normalizedNum)) ||
         o.customerName.toLowerCase().includes(q) ||
         o.customerPhone.toLowerCase().includes(q)
     );
-  }, [orders, globalSearch]);
+  }, [orders, orderSearchQuery, globalSearch]);
 
   const activityEntries = useMemo(() => {
     const entries: { id: string; textAr: string; textEn: string; tag: string; date: string }[] = [];
@@ -1345,12 +1408,25 @@ export function RestaurantDashboard({
     e.preventDefault();
     if (guardExpired() || !newCatName.trim()) return;
     if (categoriesLimitReached) {
+      const nextPlan: PlanId = isTrial
+        ? 'starter'
+        : effectivePlanId === 'starter'
+        ? 'pro'
+        : 'enterprise';
       requestUpgrade(
-        'pro',
+        nextPlan,
         `وصلت للحد الأقصى للأقسام (${effectivePlanLimits.maxCategories} أقسام)`,
         `Category Limit Reached (${effectivePlanLimits.maxCategories})`,
-        `باقة ${currentPlan.nameAr} تسمح بـ ${effectivePlanLimits.maxCategories} أقسام كحد أقصى. قم بالترقية إلى الباقة الاحترافية للحصول على أقسام غير محدودة.`,
-        `${currentPlan.nameEn} allows up to ${effectivePlanLimits.maxCategories} categories. Upgrade to Pro for unlimited categories.`
+        isTrial
+          ? `الخطة المجانية تسمح بـ 5 أقسام كحد أقصى. قم بالترقية للحصول على 7 أقسام (الأساسية) أو 9 أقسام (الاحترافية) أو أقسام لا محدودة (باقة الأعمال).`
+          : effectivePlanId === 'starter'
+          ? `الباقة الأساسية تسمح بـ 7 أقسام كحد أقصى. قم بالترقية للباقة الاحترافية (9 أقسام) أو باقة الأعمال (أقسام لا محدودة).`
+          : `الباقة الاحترافية تسمح بـ 9 أقسام كحد أقصى. قم بالترقية إلى باقة الأعمال ($19.99) للحصول على أقسام لا محدودة.`,
+        isTrial
+          ? `Free Trial supports up to 5 categories. Upgrade for 7 (Starter), 9 (Pro), or unlimited (Enterprise).`
+          : effectivePlanId === 'starter'
+          ? `Starter supports up to 7 categories. Upgrade to Pro (9) or Enterprise (unlimited).`
+          : `Pro supports up to 9 categories. Upgrade to Enterprise ($19.99) for unlimited categories.`
       );
       return;
     }
@@ -1633,7 +1709,9 @@ export function RestaurantDashboard({
           { ...restaurant, printers: printersList },
           lang,
           items,
-          true
+          true,
+          token,
+          categories
         ).catch((err) => {
           setStatusError(
             err instanceof Error
@@ -1680,6 +1758,9 @@ export function RestaurantDashboard({
       await updateOrderStatus(token, cancelModalOrder.id, 'cancelled', {
         cancellationCode: code,
       });
+      if (soundEnabled) {
+        playOrderCancelledSound();
+      }
       await onRefresh(restaurant.id);
       setCancelModalOrder(null);
       setCancelPinInput('');
@@ -1962,6 +2043,7 @@ export function RestaurantDashboard({
         phone: brandPhone.trim() || brandWhatsapp.trim(),
         whatsappNumber: brandWhatsapp.trim(),
         email: brandEmail.trim(),
+        taxNumber: brandTaxNumber.trim(),
         currency: brandCurrency.trim(),
         accentTheme: brandTheme,
         menuBgColor: brandBgColor,
@@ -2365,6 +2447,7 @@ export function RestaurantDashboard({
     setModalShowCustPhone(paperShowCustPhone);
     setModalShowOrderBarcode(paperShowOrderBarcode);
     setModalShowItemPrices(paperShowItemPrices);
+    setModalTicketMode(paperShowItemPrices === false ? 'kitchen' : 'customer');
     setModalVendorId(undefined);
     setModalProductId(undefined);
     setModalBaudRate(9600);
@@ -2402,6 +2485,9 @@ export function RestaurantDashboard({
     setModalShowCustPhone(p.showCustomerPhone !== false);
     setModalShowOrderBarcode(p.showOrderBarcode !== false);
     setModalShowItemPrices(p.showItemPrices !== false);
+    setModalTicketMode(
+      p.ticketMode === 'kitchen' || p.showItemPrices === false ? 'kitchen' : 'customer'
+    );
     setModalVendorId(p.usbVendorId);
     setModalProductId(p.usbProductId);
     setModalBaudRate(p.serialBaudRate || 9600);
@@ -2482,7 +2568,8 @@ export function RestaurantDashboard({
       showRestaurantAddress: modalShowRestAddr,
       showCustomerPhone: modalShowCustPhone,
       showOrderBarcode: modalShowOrderBarcode,
-      showItemPrices: modalShowItemPrices,
+      showItemPrices: modalTicketMode === 'kitchen' ? false : modalShowItemPrices,
+      ticketMode: modalTicketMode,
       ipAddress: useIp ? modalIpAddress.trim() : '',
       port: parsedPort,
       useLocalBridge: modalConnectionType === 'bridge' || modalConnectionType === 'network',
@@ -2662,7 +2749,8 @@ export function RestaurantDashboard({
         lang,
         items,
         false,
-        token
+        token,
+        categories
       );
       if (res.printedCount > 0) {
         const nowStr = new Date().toLocaleTimeString();
@@ -2707,7 +2795,8 @@ export function RestaurantDashboard({
         restaurant,
         lang,
         testCfg,
-        token
+        token,
+        categories
       );
       setPrintLogs((prev) => [
         {
@@ -2728,7 +2817,7 @@ export function RestaurantDashboard({
     } catch (err) {
       try {
         const fallbackOrder = createSampleTestOrder(restaurant, lang);
-        const bytes = buildEscPosReceiptBytes(fallbackOrder, restaurant, lang, cfg);
+        const bytes = buildEscPosReceiptBytes(fallbackOrder, restaurant, lang, cfg, categories);
         await queueCloudPrintJob(token, {
           restaurantId: restaurant.id,
           printerId: cfg.id || 'prt_1',
@@ -2739,7 +2828,7 @@ export function RestaurantDashboard({
           copies: cfg.copies || 1,
           orderId: 'test_print_sample',
           orderNumber: 'TEST-001',
-          receiptText: buildPlainReceiptText(fallbackOrder, restaurant, lang, cfg),
+          receiptText: buildPlainReceiptText(fallbackOrder, restaurant, lang, cfg, categories),
           escposBase64: uint8ArrayToBase64(bytes),
         });
         showNotice(
@@ -2810,7 +2899,7 @@ export function RestaurantDashboard({
     });
   };
 
-  const directMenuUrl = `${window.location.origin}/?menu=${encodeURIComponent(restaurant.slug)}`;
+  const directMenuUrl = `${window.location.origin}/${encodeURIComponent(restaurant.slug)}`;
   const subscriptionDaysLeft = useMemo(() => {
     if (isExpired) return 0;
     const ms = new Date(restaurant.subscriptionExpiresAt).getTime() - Date.now();
@@ -4715,6 +4804,39 @@ export function RestaurantDashboard({
                 </div>
               </div>
 
+              {/* Search Orders by Order Number (#1, #2...), Customer Name or Phone */}
+              <div className="p-3.5 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center gap-3">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="w-4 h-4 text-[#D4AF6A] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={orderSearchQuery}
+                    onChange={(e) => setOrderSearchQuery(e.target.value)}
+                    placeholder={
+                      isAr
+                        ? 'ابحث عن طلب برقم الطلب (مثال: #1 أو 15) أو اسم العميل أو رقمه...'
+                        : 'Search by order # (e.g. #1, 15), customer name or phone...'
+                    }
+                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl ps-9 pe-9 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  {orderSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setOrderSearchQuery('')}
+                      aria-label={isAr ? 'مسح البحث' : 'Clear search'}
+                      className="absolute end-2.5 top-1/2 -translate-y-1/2 text-[#A89D8D] hover:text-[#F5EFE6]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="text-xs font-mono-tabular text-[#A89D8D]">
+                  {isAr
+                    ? `عرض ${filteredOrders.length} من ${orders.length} طلب`
+                    : `Showing ${filteredOrders.length} of ${orders.length}`}
+                </div>
+              </div>
+
               {filteredOrders.length === 0 ? (
                 <div className="p-12 text-center border border-[#2D261E] rounded-2xl bg-[#12100E] space-y-3">
                   <Receipt className="w-8 h-8 text-[#7A7064] mx-auto" />
@@ -4765,6 +4887,28 @@ export function RestaurantDashboard({
                               <span className={`px-2 py-0.5 rounded-md font-semibold ${statusMeta.cls}`}>
                                 {isAr ? statusMeta.ar : statusMeta.en}
                               </span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
+                                  order.paymentMethod === 'card_pos'
+                                    ? 'bg-sky-950/60 border-sky-500/40 text-sky-200'
+                                    : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                                }`}
+                              >
+                                {order.paymentMethod === 'card_pos' ? (
+                                  <CreditCard className="w-3 h-3" />
+                                ) : (
+                                  <Banknote className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {order.paymentMethod === 'card_pos'
+                                    ? isAr
+                                      ? 'بطاقة بنكية (POS)'
+                                      : 'Card POS'
+                                    : isAr
+                                    ? 'نقداً (كاش)'
+                                    : 'Cash'}
+                                </span>
+                              </span>
                               {(order.reminderCount || 0) > 0 && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-950/75 border border-rose-500/45 text-rose-200 font-bold">
                                   <BellRing className="w-3 h-3" />
@@ -4813,6 +4957,12 @@ export function RestaurantDashboard({
                                   <span>
                                     {order.deliveryLocation} — {isAr ? 'البناء:' : 'Bldg:'}{' '}
                                     {order.buildingName}
+                                    {order.floorNumber
+                                      ? ` — ${isAr ? 'الطابق:' : 'Floor:'} ${order.floorNumber}`
+                                      : ''}
+                                    {order.apartmentNumber
+                                      ? ` — ${isAr ? 'شقة:' : 'Apt:'} ${order.apartmentNumber}`
+                                      : ''}
                                   </span>
                                 </div>
                                 {order.deliveryMapUrl && (
@@ -5521,7 +5671,13 @@ export function RestaurantDashboard({
                   <button
                     type="button"
                     onClick={() => {
-                      setCheckoutPlan(effectivePlanId === 'starter' ? 'pro' : 'enterprise');
+                      setCheckoutPlan(
+                        isTrial
+                          ? 'starter'
+                          : effectivePlanId === 'starter'
+                          ? 'pro'
+                          : 'enterprise'
+                      );
                       switchTab('billing');
                     }}
                     className="px-3.5 py-1.5 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-xs font-bold transition-colors"
@@ -6238,6 +6394,27 @@ export function RestaurantDashboard({
                           </option>
                         ))}
                       </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
+                        {isAr
+                          ? 'الرقم الضريبي للمطعم TRN (اختياري — يُطبع في فاتورة العميل فقط)'
+                          : 'Tax Registration Number TRN (Optional — Customer Receipt Only)'}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        maxLength={60}
+                        value={brandTaxNumber}
+                        onChange={(e) => setBrandTaxNumber(e.target.value)}
+                        placeholder={isAr ? 'مثال: 100234567800003' : 'e.g. 100234567800003'}
+                        className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-sm font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                      <p className="text-[11px] text-[#A89D8D] mt-1">
+                        {isAr
+                          ? 'يُضاف تلقائياً في فاتورة العميل مع الأسعار، ولا يظهر في تذاكر الأقسام/المطبخ.'
+                          : 'Printed automatically on customer invoices; omitted from plain kitchen/department tickets.'}
+                      </p>
                     </div>
                   </div>
 
@@ -7271,6 +7448,21 @@ export function RestaurantDashboard({
                                       <span className="px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] text-[10px] font-mono-tabular text-[#E6DCCB]">
                                         {prt.paperWidth || '80mm'}
                                       </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                                          prt.ticketMode === 'kitchen' || prt.showItemPrices === false
+                                            ? 'bg-sky-950/70 border-sky-500/40 text-sky-200'
+                                            : 'bg-[#D4AF6A]/10 border-[#D4AF6A]/35 text-[#D4AF6A]'
+                                        }`}
+                                      >
+                                        {prt.ticketMode === 'kitchen' || prt.showItemPrices === false
+                                          ? isAr
+                                            ? 'فاتورة أقسام (بدون أسعار)'
+                                            : 'Department Ticket (Plain)'
+                                          : isAr
+                                          ? 'فاتورة عميل (كاملة)'
+                                          : 'Customer Receipt'}
+                                      </span>
                                     </div>
 
                                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#A89D8D]">
@@ -7748,6 +7940,11 @@ export function RestaurantDashboard({
                             )}
                             <div className="text-center border-b border-dashed border-neutral-400 pb-2 space-y-0.5">
                               <div className="text-sm font-black">{restaurant.name}</div>
+                              {paperShowItemPrices && brandTaxNumber.trim() && (
+                                <div className="font-mono-tabular text-[10px] text-neutral-700 font-bold" dir="ltr">
+                                  TRN: {brandTaxNumber.trim()}
+                                </div>
+                              )}
                               {paperShowHeaderNote && printerHeaderNote.trim() && (
                                 <div className="text-[10px] text-neutral-700 font-semibold">
                                   {printerHeaderNote.trim()}
@@ -8634,6 +8831,57 @@ export function RestaurantDashboard({
                                   className="accent-[#D4AF6A] w-4 h-4"
                                 />
                               </label>
+                            </div>
+
+                            {/* Ticket Mode: Customer Receipt vs Plain Kitchen/Department Ticket */}
+                            <div className="p-3 rounded-xl bg-[#191612] border border-[#2D261E] space-y-2">
+                              <div className="font-bold text-[#E6DCCB]">
+                                {isAr ? 'نوع الفاتورة المطبوعة على هذه الطابعة' : 'Printed Ticket Format'}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModalTicketMode('customer');
+                                    setModalShowItemPrices(true);
+                                  }}
+                                  className={`p-2.5 rounded-xl border text-start transition-colors ${
+                                    modalTicketMode === 'customer'
+                                      ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#F5EFE6]'
+                                      : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                  }`}
+                                >
+                                  <div className="font-bold text-xs">
+                                    {isAr ? 'فاتورة عميل كاملة' : 'Customer Invoice'}
+                                  </div>
+                                  <div className="text-[10px] opacity-80 mt-0.5">
+                                    {isAr
+                                      ? 'بالأسعار والإجمالي وطريقة الدفع والرقم الضريبي TRN'
+                                      : 'Includes item prices, totals, payment & TRN'}
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModalTicketMode('kitchen');
+                                    setModalShowItemPrices(false);
+                                  }}
+                                  className={`p-2.5 rounded-xl border text-start transition-colors ${
+                                    modalTicketMode === 'kitchen'
+                                      ? 'bg-sky-950/60 border-sky-400 text-[#F5EFE6]'
+                                      : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                  }`}
+                                >
+                                  <div className="font-bold text-xs">
+                                    {isAr ? 'فاتورة الأقسام / المطبخ (سادة)' : 'Plain Department / Kitchen Ticket'}
+                                  </div>
+                                  <div className="text-[10px] opacity-80 mt-0.5">
+                                    {isAr
+                                      ? 'اسم الصنف واسم القسم تلقائياً بدون أي أسعار أو رقم ضريبي'
+                                      : 'Dish & category headers only — no prices or TRN'}
+                                  </div>
+                                </button>
+                              </div>
                             </div>
 
                             {categories.length > 0 && (
@@ -11184,6 +11432,7 @@ export function RestaurantDashboard({
       <ThermalReceiptModal
         order={receiptOrder}
         restaurant={restaurant}
+        categories={categories}
         lang={lang}
         onClose={() => setReceiptOrder(null)}
       />

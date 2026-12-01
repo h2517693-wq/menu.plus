@@ -1,6 +1,7 @@
 import type {
   CustomerOrder,
   Language,
+  MenuCategory,
   MenuItem,
   PrinterConfig,
   PrinterPaperWidth,
@@ -130,20 +131,74 @@ export function createSampleTestOrder(
   };
 }
 
+function groupOrderItemsByDepartment(
+  order: CustomerOrder,
+  categories: MenuCategory[] | undefined,
+  lang: Language
+): Array<{ departmentName: string; items: CustomerOrder['items'] }> {
+  const isAr = lang === 'ar';
+  const catMap = new Map<string, MenuCategory>();
+  for (const c of categories || []) {
+    catMap.set(c.id, c);
+  }
+  const buckets = new Map<string, { departmentName: string; items: CustomerOrder['items'] }>();
+  for (const line of order.items) {
+    const cat = line.categoryId ? catMap.get(line.categoryId) : undefined;
+    const key = cat?.id || '_other';
+    const label = cat
+      ? isAr
+        ? cat.name
+        : cat.nameEn || cat.name
+      : isAr
+      ? 'أصناف عامة'
+      : 'General Kitchen';
+    if (!buckets.has(key)) {
+      buckets.set(key, { departmentName: label, items: [] });
+    }
+    buckets.get(key)!.items.push(line);
+  }
+  return Array.from(buckets.values());
+}
+
+function formatPaymentLabel(order: CustomerOrder, lang: Language): string {
+  const isAr = lang === 'ar';
+  return order.paymentMethod === 'card_pos'
+    ? isAr
+      ? 'بطاقة بنكية (جهاز POS)'
+      : 'Bank Card (POS)'
+    : isAr
+    ? 'دفع كاش عند الاستلام'
+    : 'Cash';
+}
+
+function formatFullDeliveryAddress(order: CustomerOrder, lang: Language): string {
+  const isAr = lang === 'ar';
+  const parts: string[] = [];
+  if (order.deliveryLocation) parts.push(order.deliveryLocation);
+  if (order.buildingName) parts.push(order.buildingName);
+  if (order.floorNumber) parts.push(`${isAr ? 'طابق' : 'Floor'} ${order.floorNumber}`);
+  if (order.apartmentNumber) parts.push(`${isAr ? 'شقة' : 'Apt'} ${order.apartmentNumber}`);
+  return parts.join(' — ');
+}
+
 export function buildPlainReceiptText(
   order: CustomerOrder,
-  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address'>,
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address'> &
+    Partial<Pick<Restaurant, 'taxNumber'>>,
   lang: Language,
-  cfg?: Partial<PrinterConfig>
+  cfg?: Partial<PrinterConfig>,
+  categories?: MenuCategory[]
 ): string {
   const isAr = lang === 'ar';
   const isCancelled = order.status === 'cancelled';
-  const showRestPhone = cfg?.showRestaurantPhone !== false;
-  const showRestAddr = cfg?.showRestaurantAddress !== false;
-  const showCustPhone = cfg?.showCustomerPhone !== false;
-  const showPrices = cfg?.showItemPrices !== false;
+  const isKitchenTicket = cfg?.ticketMode === 'kitchen' || cfg?.showItemPrices === false;
+  const showRestPhone = !isKitchenTicket && cfg?.showRestaurantPhone !== false;
+  const showRestAddr = !isKitchenTicket && cfg?.showRestaurantAddress !== false;
+  const showCustPhone = !isKitchenTicket && cfg?.showCustomerPhone !== false;
+  const showPrices = !isKitchenTicket && cfg?.showItemPrices !== false;
   const showHeader = cfg?.showHeaderNote !== false && Boolean(cfg?.headerNote?.trim());
-  const showFooter = cfg?.showFooterNote !== false;
+  const showFooter = !isKitchenTicket && cfg?.showFooterNote !== false;
+  const taxNum = !isKitchenTicket ? (restaurant.taxNumber || '').trim() : '';
   const footerText = cfg?.footerNote?.trim()
     ? cfg.footerNote.trim()
     : isAr
@@ -157,6 +212,18 @@ export function buildPlainReceiptText(
     lines.push('================================');
   }
   lines.push(isAr ? restaurant.name : restaurant.nameEn);
+  if (isKitchenTicket) {
+    lines.push(
+      cfg?.printerName
+        ? `${isAr ? 'تذكرة قسم:' : 'DEPT TICKET:'} ${cfg.printerName}`
+        : isAr
+        ? 'تذكرة تحضير قسم (سادة)'
+        : 'DEPARTMENT / KITCHEN TICKET'
+    );
+  }
+  if (taxNum) {
+    lines.push(`${isAr ? 'الرقم الضريبي TRN:' : 'TRN:'} ${taxNum}`);
+  }
   if (showHeader && cfg?.headerNote) lines.push(cfg.headerNote.trim());
   if (showRestPhone && (restaurant.whatsappNumber || restaurant.phone)) {
     lines.push(restaurant.whatsappNumber || restaurant.phone);
@@ -170,8 +237,12 @@ export function buildPlainReceiptText(
       ? `${isAr ? 'العميل:' : 'Customer:'} ${order.customerName} (${order.customerPhone})`
       : `${isAr ? 'العميل:' : 'Customer:'} ${order.customerName}`
   );
-  if (order.fulfillmentType === 'delivery' && order.deliveryLocation) {
-    lines.push(`${isAr ? 'العنوان:' : 'Address:'} ${order.deliveryLocation}`);
+  if (!isKitchenTicket) {
+    lines.push(`${isAr ? 'الدفع:' : 'Payment:'} ${formatPaymentLabel(order, lang)}`);
+  }
+  if (order.fulfillmentType === 'delivery') {
+    const addr = formatFullDeliveryAddress(order, lang);
+    if (addr) lines.push(`${isAr ? 'العنوان:' : 'Address:'} ${addr}`);
   } else if (order.fulfillmentType === 'dine_in') {
     lines.push(`${isAr ? 'طاولة:' : 'Table:'} ${order.tableNumber || '01'}`);
   } else {
@@ -181,12 +252,19 @@ export function buildPlainReceiptText(
     lines.push(`${isAr ? 'ملاحظات:' : 'Notes:'} ${order.deliveryNotes}`);
   }
   lines.push('--------------------------------');
-  for (const it of order.items) {
-    lines.push(
-      showPrices
-        ? `${it.quantity} x ${isAr ? it.name : it.nameEn} = ${order.currency}${it.lineTotal.toFixed(2)}`
-        : `${it.quantity} x ${isAr ? it.name : it.nameEn}`
-    );
+  if (isKitchenTicket) {
+    const groups = groupOrderItemsByDepartment(order, categories, lang);
+    for (const grp of groups) {
+      lines.push(`[ ${isAr ? 'قسم:' : 'DEPT:'} ${grp.departmentName} ]`);
+      for (const it of grp.items) {
+        lines.push(`${it.quantity} x ${isAr ? it.name : it.nameEn}`);
+      }
+      lines.push('');
+    }
+  } else {
+    for (const it of order.items) {
+      lines.push(`${it.quantity} x ${isAr ? it.name : it.nameEn} = ${order.currency}${it.lineTotal.toFixed(2)}`);
+    }
   }
   lines.push('--------------------------------');
   if (showPrices) {
@@ -225,19 +303,23 @@ function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
  */
 export function buildEscPosReceiptBytes(
   order: CustomerOrder,
-  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'printerConfig'>,
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'printerConfig'> &
+    Partial<Pick<Restaurant, 'taxNumber'>>,
   lang: Language,
-  cfg: PrinterConfig
+  cfg: PrinterConfig,
+  categories?: MenuCategory[]
 ): Uint8Array {
   const isAr = lang === 'ar';
   const isCancelled = order.status === 'cancelled';
-  const showRestPhone = cfg.showRestaurantPhone !== false;
-  const showRestAddr = cfg.showRestaurantAddress !== false;
-  const showCustPhone = cfg.showCustomerPhone !== false;
-  const showBarcode = cfg.showOrderBarcode !== false;
-  const showPrices = cfg.showItemPrices !== false;
+  const isKitchenTicket = cfg.ticketMode === 'kitchen' || cfg.showItemPrices === false;
+  const showRestPhone = !isKitchenTicket && cfg.showRestaurantPhone !== false;
+  const showRestAddr = !isKitchenTicket && cfg.showRestaurantAddress !== false;
+  const showCustPhone = !isKitchenTicket && cfg.showCustomerPhone !== false;
+  const showBarcode = !isKitchenTicket && cfg.showOrderBarcode !== false;
+  const showPrices = !isKitchenTicket && cfg.showItemPrices !== false;
   const showHeader = cfg.showHeaderNote !== false && Boolean(cfg.headerNote?.trim());
-  const showFooter = cfg.showFooterNote !== false;
+  const showFooter = !isKitchenTicket && cfg.showFooterNote !== false;
+  const taxNum = !isKitchenTicket ? (restaurant.taxNumber || '').trim() : '';
   const footerText = cfg.footerNote?.trim()
     ? cfg.footerNote.trim()
     : isAr
@@ -248,10 +330,13 @@ export function buildEscPosReceiptBytes(
   const pxWidth = paper58 ? 384 : 576; // 203 DPI standard thermal width (must be multiple of 8)
   const pad = paper58 ? 10 : 16;
   const scale = paper58 ? 0.72 : 1;
+  const deptGroups = isKitchenTicket ? groupOrderItemsByDepartment(order, categories, lang) : [];
   const estHeight = Math.round(
-    (500 +
-      order.items.length * 56 +
-      (order.fulfillmentType === 'delivery' ? 85 : 15) +
+    (560 +
+      order.items.length * 60 +
+      deptGroups.length * 42 +
+      (taxNum ? 34 : 0) +
+      (order.fulfillmentType === 'delivery' ? 110 : 15) +
       (showHeader ? 36 : 0) +
       (showFooter ? 40 : 0) +
       (isCancelled ? 115 : 0)) *
@@ -292,6 +377,26 @@ export function buildEscPosReceiptBytes(
   ctx.fillText(isAr ? restaurant.name : restaurant.nameEn, pxWidth / 2, y);
   y += Math.round(26 * scale);
 
+  if (isKitchenTicket) {
+    ctx.font = fb(17);
+    ctx.fillText(
+      cfg.printerName
+        ? `${isAr ? 'تذكرة قسم:' : 'DEPT:'} ${cfg.printerName}`
+        : isAr
+        ? 'تذكرة تحضير الأقسام (سادة)'
+        : 'DEPARTMENT KITCHEN TICKET',
+      pxWidth / 2,
+      y
+    );
+    y += Math.round(22 * scale);
+  }
+
+  if (taxNum) {
+    ctx.font = fm(15);
+    ctx.fillText(`${isAr ? 'الرقم الضريبي TRN:' : 'TRN:'} ${taxNum}`, pxWidth / 2, y);
+    y += Math.round(22 * scale);
+  }
+
   if (showHeader && cfg.headerNote) {
     ctx.font = f(17);
     for (const ln of wrapTextLines(ctx, cfg.headerNote.trim(), pxWidth - pad * 2)) {
@@ -316,7 +421,7 @@ export function buildEscPosReceiptBytes(
   ctx.font = fb(21);
   ctx.fillText(
     isAr
-      ? `فاتورة طلب #${order.orderNumber}${isCancelled ? ' (ملغى)' : ''}`
+      ? `${isKitchenTicket ? 'تحضير طلب' : 'فاتورة طلب'} #${order.orderNumber}${isCancelled ? ' (ملغى)' : ''}`
       : `ORDER #${order.orderNumber}${isCancelled ? ' (CANCELLED)' : ''}`,
     pxWidth / 2,
     y
@@ -363,16 +468,20 @@ export function buildEscPosReceiptBytes(
   if (showCustPhone) {
     pair(isAr ? 'الهاتف:' : 'PHONE:', order.customerPhone);
   }
+  if (!isKitchenTicket) {
+    pair(isAr ? 'الدفع:' : 'PAYMENT:', formatPaymentLabel(order, lang));
+  }
 
   if (order.fulfillmentType === 'delivery') {
     ctx.textAlign = isAr ? 'right' : 'left';
     ctx.font = f(16);
-    const addr = `${isAr ? 'العنوان:' : 'Addr:'} ${order.deliveryLocation || ''} - ${order.buildingName || ''}`;
+    const fullAddr = formatFullDeliveryAddress(order, lang);
+    const addr = `${isAr ? 'العنوان:' : 'Addr:'} ${fullAddr}`;
     for (const ln of wrapTextLines(ctx, addr, pxWidth - pad * 2)) {
       ctx.fillText(ln, startX, y);
       y += Math.round(22 * scale);
     }
-    if (order.deliveryLat !== undefined && order.deliveryLng !== undefined) {
+    if (!isKitchenTicket && order.deliveryLat !== undefined && order.deliveryLng !== undefined) {
       ctx.font = fm(13);
       ctx.fillText(`GPS: ${order.deliveryLat.toFixed(5)}, ${order.deliveryLng.toFixed(5)}`, startX, y);
       y += Math.round(20 * scale);
@@ -398,24 +507,45 @@ export function buildEscPosReceiptBytes(
   }
   y += Math.round(24 * scale);
 
-  for (const line of order.items) {
-    ctx.font = fb(18);
-    ctx.textAlign = isAr ? 'right' : 'left';
-    ctx.fillText(`${line.quantity} × ${isAr ? line.name : line.nameEn}`, startX, y);
-    if (showPrices) {
-      ctx.textAlign = isAr ? 'left' : 'right';
-      ctx.fillText(`${order.currency}${line.lineTotal.toFixed(2)}`, endX, y);
-    }
-    y += Math.round(24 * scale);
+  if (isKitchenTicket) {
+    for (const grp of deptGroups) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(pad, y - Math.round(18 * scale), pxWidth - pad * 2, Math.round(26 * scale));
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = fb(16);
+      ctx.textAlign = 'center';
+      ctx.fillText(`${isAr ? 'القسم:' : 'DEPT:'} ${grp.departmentName}`, pxWidth / 2, y);
+      ctx.fillStyle = '#000000';
+      y += Math.round(28 * scale);
 
-    if (showPrices) {
-      ctx.font = f(14);
+      for (const line of grp.items) {
+        ctx.font = fb(20);
+        ctx.textAlign = isAr ? 'right' : 'left';
+        ctx.fillText(`${line.quantity} × ${isAr ? line.name : line.nameEn}`, startX, y);
+        y += Math.round(28 * scale);
+      }
+      y += Math.round(6 * scale);
+    }
+  } else {
+    for (const line of order.items) {
+      ctx.font = fb(18);
       ctx.textAlign = isAr ? 'right' : 'left';
-      const unitInfo = `${order.currency}${line.finalUnitPrice.toFixed(2)}${
-        line.discountPercent > 0 ? ` (-${line.discountPercent}%)` : ''
-      }`;
-      ctx.fillText(unitInfo, startX, y);
-      y += Math.round(22 * scale);
+      ctx.fillText(`${line.quantity} × ${isAr ? line.name : line.nameEn}`, startX, y);
+      if (showPrices) {
+        ctx.textAlign = isAr ? 'left' : 'right';
+        ctx.fillText(`${order.currency}${line.lineTotal.toFixed(2)}`, endX, y);
+      }
+      y += Math.round(24 * scale);
+
+      if (showPrices) {
+        ctx.font = f(14);
+        ctx.textAlign = isAr ? 'right' : 'left';
+        const unitInfo = `${order.currency}${line.finalUnitPrice.toFixed(2)}${
+          line.discountPercent > 0 ? ` (-${line.discountPercent}%)` : ''
+        }`;
+        ctx.fillText(unitInfo, startX, y);
+        y += Math.round(22 * scale);
+      }
     }
   }
 
@@ -727,22 +857,26 @@ export function printReceiptTextViaSystemFrame(
  */
 export function printViaSystemThermalFrame(
   order: CustomerOrder,
-  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig'>,
+  restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig'> &
+    Partial<Pick<Restaurant, 'taxNumber'>>,
   lang: Language,
-  cfg?: PrinterConfig
+  cfg?: PrinterConfig,
+  categories?: MenuCategory[]
 ): Promise<void> {
   const isAr = lang === 'ar';
   const isCancelled = order.status === 'cancelled';
+  const isKitchenTicket = cfg?.ticketMode === 'kitchen' || cfg?.showItemPrices === false;
   const paper = cfg?.paperWidth === '58mm' ? '58mm' : '80mm';
   const copies = Math.max(1, Math.min(5, cfg?.copies || 1));
   const created = new Date(order.createdAt);
-  const showRestPhone = cfg?.showRestaurantPhone !== false;
-  const showRestAddr = cfg?.showRestaurantAddress !== false;
-  const showCustPhone = cfg?.showCustomerPhone !== false;
-  const showBarcode = cfg?.showOrderBarcode !== false;
-  const showPrices = cfg?.showItemPrices !== false;
+  const showRestPhone = !isKitchenTicket && cfg?.showRestaurantPhone !== false;
+  const showRestAddr = !isKitchenTicket && cfg?.showRestaurantAddress !== false;
+  const showCustPhone = !isKitchenTicket && cfg?.showCustomerPhone !== false;
+  const showBarcode = !isKitchenTicket && cfg?.showOrderBarcode !== false;
+  const showPrices = !isKitchenTicket && cfg?.showItemPrices !== false;
   const showHeader = cfg?.showHeaderNote !== false && Boolean(cfg?.headerNote?.trim());
-  const showFooter = cfg?.showFooterNote !== false;
+  const showFooter = !isKitchenTicket && cfg?.showFooterNote !== false;
+  const taxNum = !isKitchenTicket ? (restaurant.taxNumber || '').trim() : '';
   const footerText = cfg?.footerNote?.trim()
     ? cfg.footerNote.trim()
     : isAr
@@ -756,6 +890,9 @@ export function printViaSystemThermalFrame(
       ? isAr ? 'استلام من المطعم' : 'PICKUP'
       : isAr ? `طاولة (${order.tableNumber || '01'})` : `TABLE ${order.tableNumber || '01'}`;
 
+  const deptGroups = isKitchenTicket ? groupOrderItemsByDepartment(order, categories, lang) : [];
+  const fullAddr = formatFullDeliveryAddress(order, lang);
+
   const singleSheetHtml = `
     <div class="sheet">
       ${
@@ -765,6 +902,18 @@ export function printViaSystemThermalFrame(
       }
       <div class="center pb">
         <div class="title">${escapeHtml(isAr ? restaurant.name : restaurant.nameEn)}</div>
+        ${
+          isKitchenTicket
+            ? `<div class="dept-title">${escapeHtml(
+                cfg?.printerName
+                  ? `${isAr ? 'تذكرة قسم:' : 'DEPT:'} ${cfg.printerName}`
+                  : isAr
+                  ? 'تذكرة تحضير الأقسام (سادة)'
+                  : 'DEPARTMENT KITCHEN TICKET'
+              )}</div>`
+            : ''
+        }
+        ${taxNum ? `<div class="mono">${escapeHtml(isAr ? 'الرقم الضريبي TRN:' : 'TRN:')} ${escapeHtml(taxNum)}</div>` : ''}
         ${showHeader && cfg?.headerNote ? `<div class="sub">${escapeHtml(cfg.headerNote.trim())}</div>` : ''}
         ${showRestPhone && (restaurant.whatsappNumber || restaurant.phone) ? `<div class="mono">${escapeHtml(restaurant.whatsappNumber || restaurant.phone)}</div>` : ''}
         ${showRestAddr && restaurant.address ? `<div class="sub">${escapeHtml(restaurant.address)}</div>` : ''}
@@ -776,10 +925,11 @@ export function printViaSystemThermalFrame(
         <div class="row bold"><span>${isAr ? 'نوع الطلب:' : 'TYPE:'}</span><span>${escapeHtml(typeLabel)}</span></div>
         <div class="row"><span>${isAr ? 'العميل:' : 'CUSTOMER:'}</span><span>${escapeHtml(order.customerName)}</span></div>
         ${showCustPhone ? `<div class="row"><span>${isAr ? 'الهاتف:' : 'PHONE:'}</span><span dir="ltr">${escapeHtml(order.customerPhone)}</span></div>` : ''}
+        ${!isKitchenTicket ? `<div class="row"><span>${isAr ? 'طريقة الدفع:' : 'PAYMENT:'}</span><span>${escapeHtml(formatPaymentLabel(order, lang))}</span></div>` : ''}
         ${
           order.fulfillmentType === 'delivery'
-            ? `<div class="note"><strong>${isAr ? 'التوصيل:' : 'Delivery:'}</strong> ${escapeHtml(order.deliveryLocation || '')} — ${escapeHtml(order.buildingName || '')}${
-                order.deliveryLat !== undefined && order.deliveryLng !== undefined
+            ? `<div class="note"><strong>${isAr ? 'التوصيل:' : 'Delivery:'}</strong> ${escapeHtml(fullAddr)}${
+                !isKitchenTicket && order.deliveryLat !== undefined && order.deliveryLng !== undefined
                   ? `<br/><span class="mono">GPS: ${order.deliveryLat.toFixed(5)}, ${order.deliveryLng.toFixed(5)}</span>`
                   : ''
               }</div>`
@@ -790,9 +940,27 @@ export function printViaSystemThermalFrame(
 
       <div class="section">
         <div class="row head"><span>${isAr ? 'الصنف × الكمية' : 'ITEM x QTY'}</span>${showPrices ? `<span>${isAr ? 'المجموع' : 'TOTAL'}</span>` : ''}</div>
-        ${order.items
-          .map(
-            (it) => `
+        ${
+          isKitchenTicket
+            ? deptGroups
+                .map(
+                  (grp) => `
+          <div class="dept-band">${escapeHtml(isAr ? 'القسم:' : 'DEPT:')} ${escapeHtml(grp.departmentName)}</div>
+          ${grp.items
+            .map(
+              (it) => `
+          <div class="item">
+            <div class="row bold" style="font-size:13px;">
+              <span>${it.quantity} × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
+            </div>
+          </div>`
+            )
+            .join('')}`
+                )
+                .join('')
+            : order.items
+                .map(
+                  (it) => `
           <div class="item">
             <div class="row bold">
               <span>${it.quantity} × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
@@ -806,8 +974,9 @@ export function printViaSystemThermalFrame(
                 : ''
             }
           </div>`
-          )
-          .join('')}
+                )
+                .join('')
+        }
       </div>
 
       ${
@@ -846,6 +1015,8 @@ export function printViaSystemThermalFrame(
   .center { text-align: center; }
   .pb { padding-bottom: 8px; border-bottom: 1px dashed #222; }
   .cancel-banner { background: #000; color: #fff; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '13px'}; text-align: center; padding: 5px 4px; margin: 4px 0 6px; border: 2px solid #000; letter-spacing: 0.5px; }
+  .dept-title { font-size: 11px; font-weight: 800; background: #eee; padding: 2px 6px; margin: 4px auto; display: inline-block; }
+  .dept-band { background: #000; color: #fff; font-weight: 800; font-size: 11px; text-align: center; padding: 3px 4px; margin: 6px 0 5px; }
   .title { font-size: ${paper === '58mm' ? '13px' : '16px'}; font-weight: 800; }
   .sub { font-size: 10px; color: #222; }
   .mono { font-family: monospace; font-size: 11px; }
@@ -1389,10 +1560,12 @@ export async function printOrderToRegisteredPrinter(
   restaurant: Pick<
     Restaurant,
     'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig'
-  > & { id?: string },
+  > &
+    Partial<Pick<Restaurant, 'taxNumber'>> & { id?: string },
   lang: Language,
   explicitCfg?: PrinterConfig,
-  authToken?: string
+  authToken?: string,
+  categories?: MenuCategory[]
 ): Promise<{ method: 'network' | 'bridge' | 'usb' | 'serial' | 'system'; target?: string }> {
   const cfg: PrinterConfig = explicitCfg ||
     restaurant.printerConfig || {
@@ -1406,7 +1579,7 @@ export async function printOrderToRegisteredPrinter(
     };
 
   if (cfg.registered && (cfg.connectionType === 'network' || cfg.connectionType === 'bridge')) {
-    const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg);
+    const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg, categories);
     const escposBase64 = uint8ArrayToBase64(bytes);
 
     if (cfg.useLocalBridge !== false || cfg.connectionType === 'bridge') {
@@ -1428,7 +1601,7 @@ export async function printOrderToRegisteredPrinter(
             copies: cfg.copies || 1,
             orderId: order.id,
             orderNumber: order.orderNumber,
-            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg),
+            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg, categories),
             escposBase64,
           });
           return {
@@ -1464,7 +1637,7 @@ export async function printOrderToRegisteredPrinter(
             copies: cfg.copies || 1,
             orderId: order.id,
             orderNumber: order.orderNumber,
-            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg),
+            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg, categories),
             escposBase64,
           });
           return {
@@ -1478,18 +1651,18 @@ export async function printOrderToRegisteredPrinter(
   }
 
   if (cfg.registered && cfg.connectionType === 'usb') {
-    const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg);
+    const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg, categories);
     await sendBytesOverWebUsb(bytes, cfg);
     return { method: 'usb', target: cfg.printerName || 'USB POS' };
   }
 
   if (cfg.registered && cfg.connectionType === 'serial') {
-    const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg);
+    const bytes = buildEscPosReceiptBytes(order, restaurant, lang, cfg, categories);
     await sendBytesOverSerial(bytes, cfg);
     return { method: 'serial', target: cfg.printerName || 'Serial POS' };
   }
 
-  await printViaSystemThermalFrame(order, restaurant, lang, cfg);
+  await printViaSystemThermalFrame(order, restaurant, lang, cfg, categories);
   return { method: 'system', target: cfg.printerName || 'System Print' };
 }
 
@@ -1498,11 +1671,13 @@ export async function printOrderAcrossPrinters(
   restaurant: Pick<
     Restaurant,
     'id' | 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig' | 'printers'
-  >,
+  > &
+    Partial<Pick<Restaurant, 'taxNumber'>>,
   lang: Language,
   menuItems?: MenuItem[],
   autoPrintOnly = false,
-  authToken?: string
+  authToken?: string,
+  categories?: MenuCategory[]
 ): Promise<{ printedCount: number; logs: Array<{ printerName: string; method: string; target?: string }> }> {
   const configuredList =
     Array.isArray(restaurant.printers) && restaurant.printers.length > 0
@@ -1535,7 +1710,7 @@ export async function printOrderAcrossPrinters(
   for (const cfg of targets) {
     const scopedOrder = filterOrderForPrinter(order, cfg, menuItems);
     if (!scopedOrder) continue;
-    const res = await printOrderToRegisteredPrinter(scopedOrder, restaurant, lang, cfg, authToken);
+    const res = await printOrderToRegisteredPrinter(scopedOrder, restaurant, lang, cfg, authToken, categories);
     printedCount += 1;
     logs.push({
       printerName: cfg.printerName || (cfg.isPrimary ? 'طابعة الكاشير' : 'طابعة القسم'),

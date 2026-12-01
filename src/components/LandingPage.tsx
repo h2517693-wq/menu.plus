@@ -376,8 +376,8 @@ const PLATFORM_FAQS = [
   {
     qAr: 'ما الفرق بين الباقات الشهرية والسنوية وهل توجد فترة مجانية؟',
     qEn: 'What are the plan limits and trial details?',
-    aAr: 'تبدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً مع طابعة كاشير مفتوحة مجاناً خلال التجربة)، ثم تختار بين الأساسية ($9.99: حتى 30 صنفاً وطابعة واحدة)، الاحترافية ($14.99: حتى 75 صنفاً + 20 طاولة + تعدد الطابعات)، والأعمال ($19.99: أصناف غير محدودة + تعدد طابعات الأقسام + 15 فرعاً). الدفع عبر PayPal وتختفي عبارة المنصة تلقائياً.',
-    aEn: 'Start with a 7-day free trial (15 dishes max + 1 POS printer unlocked free during trial), then choose Starter ($9.99: 30 items + 1 printer), Pro ($14.99: 75 items + 20 tables + multi-printers), or Enterprise ($19.99: unlimited items + department routing + 15 branches).',
+    aAr: 'تبدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً و5 أقسام مع طابعة كاشير مفتوحة مجاناً خلال التجربة)، ثم تختار بين المبدئية ($9.99: حتى 30 صنفاً و7 أقسام وطابعة واحدة)، الاحترافية ($14.99: حتى 75 صنفاً و9 أقسام + 20 طاولة + تعدد الطابعات)، والمؤسسات ($19.99: أصناف وأقسام غير محدودة + تعدد طابعات الأقسام + 15 فرعاً). الدفع عبر PayPal وتختفي عبارة المنصة تلقائياً.',
+    aEn: 'Start with a 7-day free trial (15 dishes, 5 categories, 1 POS printer), then choose Starter ($9.99: 30 items, 7 categories, 1 printer), Pro ($14.99: 75 items, 9 categories, 20 tables, multi-printers), or Enterprise ($19.99: unlimited items & categories, department routing, 15 branches).',
   },
   {
     qAr: 'أين يقع المقر الرئيسي للمنصة وهل تدعم العملات المتعددة والنطاق الخاص؟',
@@ -439,7 +439,7 @@ export function LandingPage({
       })
       .catch(() => undefined);
 
-    const targetUrl = `${window.location.origin}/?menu=al-diwan-royal`;
+    const targetUrl = `${window.location.origin}/al-diwan-royal`;
     QRCode.toDataURL(
       targetUrl,
       {

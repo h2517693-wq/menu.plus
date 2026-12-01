@@ -18,14 +18,16 @@ import { fetchPublicOrderStatus, remindPublicOrder } from '../lib/api';
 import { downloadOrderReceiptPdf, downloadOrderReceiptPng } from '../lib/pdfExport';
 import { printOrderToRegisteredPrinter } from '../lib/thermalPrinter';
 import { formatElapsedArabic } from './DeliveryTrackingView';
-import type { CustomerOrder, Language, OrderStatus, Restaurant } from '../types';
+import type { CustomerOrder, Language, MenuCategory, OrderStatus, Restaurant } from '../types';
 
 interface ThermalReceiptModalProps {
   order: CustomerOrder | null;
   restaurant: Pick<
     Restaurant,
     'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'logoUrl' | 'address' | 'printerConfig'
-  >;
+  > &
+    Partial<Pick<Restaurant, 'taxNumber'>>;
+  categories?: MenuCategory[];
   restaurantSlug?: string;
   lang: Language;
   isCustomerConfirmation?: boolean;
@@ -55,6 +57,7 @@ export function buildOrderWhatsAppUrl(
 export function ThermalReceiptModal({
   order,
   restaurant,
+  categories,
   restaurantSlug,
   lang,
   isCustomerConfirmation = false,
@@ -70,10 +73,25 @@ export function ThermalReceiptModal({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [reminding, setReminding] = useState(false);
   const [remindFeedback, setRemindFeedback] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'customer' | 'kitchen'>(() =>
+    !isCustomerConfirmation &&
+    (restaurant.printerConfig?.ticketMode === 'kitchen' ||
+      restaurant.printerConfig?.showItemPrices === false)
+      ? 'kitchen'
+      : 'customer'
+  );
 
   useEffect(() => {
     setLiveOrder(order);
-  }, [order]);
+    if (!isCustomerConfirmation) {
+      setViewMode(
+        restaurant.printerConfig?.ticketMode === 'kitchen' ||
+          restaurant.printerConfig?.showItemPrices === false
+          ? 'kitchen'
+          : 'customer'
+      );
+    }
+  }, [order, isCustomerConfirmation, restaurant.printerConfig?.ticketMode, restaurant.printerConfig?.showItemPrices]);
 
   useEffect(() => {
     if (!order || !isCustomerConfirmation) return;
@@ -112,19 +130,42 @@ export function ThermalReceiptModal({
   const isAr = lang === 'ar';
   const isCancelled = currentOrder.status === 'cancelled';
   const printerCfg = restaurant.printerConfig;
+  const isKitchenTicket = !isCustomerConfirmation && viewMode === 'kitchen';
+  const effectiveTicketMode: 'customer' | 'kitchen' = isKitchenTicket ? 'kitchen' : 'customer';
   const paperWidth = printerCfg?.paperWidth || '80mm';
-  const showRestPhone = printerCfg?.showRestaurantPhone !== false;
-  const showRestAddr = printerCfg?.showRestaurantAddress !== false;
-  const showCustPhone = printerCfg?.showCustomerPhone !== false;
-  const showBarcode = printerCfg?.showOrderBarcode !== false;
-  const showPrices = printerCfg?.showItemPrices !== false;
+  const showRestPhone = !isKitchenTicket && printerCfg?.showRestaurantPhone !== false;
+  const showRestAddr = !isKitchenTicket && printerCfg?.showRestaurantAddress !== false;
+  const showCustPhone = !isKitchenTicket && printerCfg?.showCustomerPhone !== false;
+  const showBarcode = !isKitchenTicket && printerCfg?.showOrderBarcode !== false;
+  const showPrices = !isKitchenTicket && (isCustomerConfirmation || printerCfg?.showItemPrices !== false || viewMode === 'customer');
   const showHeader = printerCfg?.showHeaderNote !== false && Boolean(printerCfg?.headerNote?.trim());
-  const showFooter = printerCfg?.showFooterNote !== false;
+  const showFooter = !isKitchenTicket && printerCfg?.showFooterNote !== false;
+  const taxNum = !isKitchenTicket ? (restaurant.taxNumber || '').trim() : '';
   const footerText = printerCfg?.footerNote?.trim()
     ? printerCfg.footerNote.trim()
     : isAr
     ? 'شكراً لزيارتكم — Menu Plus'
     : 'Thank you for dining — Menu Plus';
+
+  const catMap = new Map<string, MenuCategory>();
+  for (const c of categories || []) catMap.set(c.id, c);
+  const deptGroups = (() => {
+    const map = new Map<string, { label: string; items: typeof currentOrder.items }>();
+    for (const line of currentOrder.items) {
+      const cat = line.categoryId ? catMap.get(line.categoryId) : undefined;
+      const key = cat?.id || '_other';
+      const label = cat
+        ? isAr
+          ? cat.name
+          : cat.nameEn || cat.name
+        : isAr
+        ? 'أصناف عامة'
+        : 'General Kitchen';
+      if (!map.has(key)) map.set(key, { label, items: [] });
+      map.get(key)!.items.push(line);
+    }
+    return Array.from(map.values());
+  })();
   const fulfillmentLabel =
     currentOrder.fulfillmentType === 'delivery'
       ? isAr
@@ -180,7 +221,26 @@ export function ThermalReceiptModal({
     setPrinting(true);
     setPrintMessage(null);
     try {
-      const res = await printOrderToRegisteredPrinter(currentOrder, restaurant, lang);
+      const effectiveCfg = {
+        registered: Boolean(printerCfg?.registered),
+        printerName: printerCfg?.printerName || '',
+        connectionType: printerCfg?.connectionType || ('system' as const),
+        paperWidth: printerCfg?.paperWidth || ('80mm' as const),
+        autoPrintNewOrders: Boolean(printerCfg?.autoPrintNewOrders),
+        autoCut: printerCfg?.autoCut !== false,
+        copies: printerCfg?.copies || 1,
+        ...printerCfg,
+        ticketMode: effectiveTicketMode,
+        showItemPrices: effectiveTicketMode === 'customer',
+      };
+      const res = await printOrderToRegisteredPrinter(
+        currentOrder,
+        restaurant,
+        lang,
+        effectiveCfg,
+        undefined,
+        categories
+      );
       if (res.method === 'usb' || res.method === 'serial') {
         setPrintMessage({
           type: 'ok',
@@ -375,11 +435,44 @@ export function ThermalReceiptModal({
           </button>
         </div>
 
+        {/* Dashboard Receipt Mode Switcher: Customer Invoice vs Plain Department Ticket */}
+        {!isCustomerConfirmation && (
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#090807] border border-[#29231B] no-print">
+            <button
+              type="button"
+              onClick={() => setViewMode('customer')}
+              className={`py-2 px-2.5 rounded-lg text-[11px] font-bold transition-colors ${
+                viewMode === 'customer'
+                  ? 'bg-[#D4AF6A] text-[#090807]'
+                  : 'text-[#A89D8D] hover:text-[#F5EFE6]'
+              }`}
+            >
+              {isAr ? 'فاتورة العميل (بالأسعار + TRN)' : 'Customer Receipt (Prices + TRN)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('kitchen')}
+              className={`py-2 px-2.5 rounded-lg text-[11px] font-bold transition-colors ${
+                viewMode === 'kitchen'
+                  ? 'bg-[#D4AF6A] text-[#090807]'
+                  : 'text-[#A89D8D] hover:text-[#F5EFE6]'
+              }`}
+            >
+              {isAr ? 'فاتورة الأقسام (سادة بدون أسعار)' : 'Department Ticket (Plain)'}
+            </button>
+          </div>
+        )}
+
         {/* Download & Print Action Cluster */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 no-print">
           <button
             type="button"
-            onClick={() => downloadOrderReceiptPdf(currentOrder, restaurant, lang)}
+            onClick={() =>
+              downloadOrderReceiptPdf(currentOrder, restaurant, lang, {
+                categories,
+                ticketMode: effectiveTicketMode,
+              })
+            }
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]"
           >
             <FileDown className="w-3.5 h-3.5" />
@@ -387,7 +480,12 @@ export function ThermalReceiptModal({
           </button>
           <button
             type="button"
-            onClick={() => downloadOrderReceiptPng(currentOrder, restaurant, lang)}
+            onClick={() =>
+              downloadOrderReceiptPng(currentOrder, restaurant, lang, {
+                categories,
+                ticketMode: effectiveTicketMode,
+              })
+            }
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#191612] border border-[#2D261E] text-[#F5EFE6] text-xs font-semibold hover:border-[#D4AF6A]"
           >
             <Download className="w-3.5 h-3.5 text-[#D4AF6A]" />
@@ -467,6 +565,16 @@ export function ThermalReceiptModal({
             <div className="text-sm font-bold text-neutral-950 font-sans">
               {isAr ? restaurant.name : restaurant.nameEn}
             </div>
+            {isKitchenTicket && (
+              <div className="inline-block px-2 py-0.5 rounded bg-neutral-900 text-white text-[10px] font-sans font-bold">
+                {isAr ? 'تذكرة تحضير الأقسام (سادة)' : 'DEPARTMENT KITCHEN SLIP'}
+              </div>
+            )}
+            {taxNum && (
+              <div className="text-[10px] font-bold text-neutral-800" dir="ltr">
+                {isAr ? 'الرقم الضريبي TRN:' : 'TRN:'} {taxNum}
+              </div>
+            )}
             {showRestPhone && (restaurant.whatsappNumber || restaurant.phone) && (
               <div className="text-[11px] text-neutral-700" dir="ltr">
                 {restaurant.whatsappNumber || restaurant.phone}
@@ -482,7 +590,7 @@ export function ThermalReceiptModal({
             )}
             <div className="text-[11px] font-bold tracking-wider pt-1">
               {isAr
-                ? `طلب رقم: #${currentOrder.orderNumber}${isCancelled ? ' (ملغى)' : ''}`
+                ? `${isKitchenTicket ? 'تحضير طلب رقم:' : 'طلب رقم:'} #${currentOrder.orderNumber}${isCancelled ? ' (ملغى)' : ''}`
                 : `ORDER #${currentOrder.orderNumber}${isCancelled ? ' (CANCELLED)' : ''}`}
             </div>
             <div className="text-[10px] text-neutral-600">
@@ -506,6 +614,20 @@ export function ThermalReceiptModal({
                 <span dir="ltr">{currentOrder.customerPhone}</span>
               </div>
             )}
+            {!isKitchenTicket && (
+              <div className="flex justify-between">
+                <span>{isAr ? 'طريقة الدفع:' : 'PAYMENT:'}</span>
+                <span className="font-sans font-semibold">
+                  {currentOrder.paymentMethod === 'card_pos'
+                    ? isAr
+                      ? 'بطاقة بنكية (جهاز POS)'
+                      : 'Bank Card (POS)'
+                    : isAr
+                    ? 'كاش عند الاستلام'
+                    : 'Cash'}
+                </span>
+              </div>
+            )}
 
             {currentOrder.fulfillmentType === 'delivery' && (
               <div className="pt-1.5 mt-1.5 border-t border-dotted border-neutral-300 space-y-0.5">
@@ -516,7 +638,18 @@ export function ThermalReceiptModal({
                 <div>
                   {isAr ? 'البناء:' : 'Building:'} {currentOrder.buildingName}
                 </div>
-                {currentOrder.deliveryMapUrl && (
+                {(currentOrder.floorNumber || currentOrder.apartmentNumber) && (
+                  <div>
+                    {currentOrder.floorNumber
+                      ? `${isAr ? 'الطابق:' : 'Floor:'} ${currentOrder.floorNumber}`
+                      : ''}
+                    {currentOrder.floorNumber && currentOrder.apartmentNumber ? ' · ' : ''}
+                    {currentOrder.apartmentNumber
+                      ? `${isAr ? 'الشقة:' : 'Apt:'} ${currentOrder.apartmentNumber}`
+                      : ''}
+                  </div>
+                )}
+                {!isKitchenTicket && currentOrder.deliveryMapUrl && (
                   <div className="pt-0.5 no-print">
                     <a
                       href={currentOrder.deliveryMapUrl}
@@ -547,40 +680,59 @@ export function ThermalReceiptModal({
               {showPrices && <span>{isAr ? 'السعر' : 'TOTAL'}</span>}
             </div>
 
-            {currentOrder.items.map((line) => (
-              <div key={line.itemId} className="space-y-0.5">
-                <div className="flex justify-between gap-2 font-semibold">
-                  <span className="font-sans">
-                    {line.quantity} × {isAr ? line.name : line.nameEn}
-                  </span>
-                  {showPrices && (
-                    <span className="shrink-0">
-                      {currentOrder.currency}
-                      {line.lineTotal.toFixed(2)}
+            {isKitchenTicket ? (
+              <div className="space-y-3">
+                {deptGroups.map((grp, gIdx) => (
+                  <div key={gIdx} className="space-y-1.5">
+                    <div className="px-2 py-1 rounded bg-neutral-900 text-white text-[11px] font-sans font-bold text-center">
+                      {isAr ? `القسم: ${grp.label}` : `DEPT: ${grp.label}`}
+                    </div>
+                    {grp.items.map((line) => (
+                      <div key={line.itemId} className="flex justify-between gap-2 font-bold text-sm px-1">
+                        <span className="font-sans">
+                          {line.quantity} × {isAr ? line.name : line.nameEn}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              currentOrder.items.map((line) => (
+                <div key={line.itemId} className="space-y-0.5">
+                  <div className="flex justify-between gap-2 font-semibold">
+                    <span className="font-sans">
+                      {line.quantity} × {isAr ? line.name : line.nameEn}
                     </span>
-                  )}
-                </div>
-                {showPrices && (
-                  <div className="flex justify-between text-[10px] text-neutral-600">
-                    <span>
-                      {isAr ? 'سعر الوحدة:' : 'Unit:'} {currentOrder.currency}
-                      {line.unitPrice.toFixed(2)}
-                      {line.discountPercent > 0
-                        ? isAr
-                          ? ` (خصم ${line.discountPercent}%)`
-                          : ` (-${line.discountPercent}%)`
-                        : ''}
-                    </span>
-                    {line.discountPercent > 0 && (
-                      <span>
+                    {showPrices && (
+                      <span className="shrink-0">
                         {currentOrder.currency}
-                        {line.finalUnitPrice.toFixed(2)}
+                        {line.lineTotal.toFixed(2)}
                       </span>
                     )}
                   </div>
-                )}
-              </div>
-            ))}
+                  {showPrices && (
+                    <div className="flex justify-between text-[10px] text-neutral-600">
+                      <span>
+                        {isAr ? 'سعر الوحدة:' : 'Unit:'} {currentOrder.currency}
+                        {line.unitPrice.toFixed(2)}
+                        {line.discountPercent > 0
+                          ? isAr
+                            ? ` (خصم ${line.discountPercent}%)`
+                            : ` (-${line.discountPercent}%)`
+                          : ''}
+                      </span>
+                      {line.discountPercent > 0 && (
+                        <span>
+                          {currentOrder.currency}
+                          {line.finalUnitPrice.toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
 
           {/* Totals */}

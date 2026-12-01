@@ -95,6 +95,9 @@ export function submitCustomerOrder(
     tableNumber?: string;
     deliveryLocation?: string;
     buildingName?: string;
+    floorNumber?: string;
+    apartmentNumber?: string;
+    paymentMethod?: 'cash' | 'card_pos';
     deliveryLat?: number;
     deliveryLng?: number;
     deliveryNotes?: string;
@@ -375,6 +378,7 @@ export function updateRestaurant(
     phone: string;
     whatsappNumber: string;
     email: string;
+    taxNumber: string;
     currency: string;
     accentTheme: AccentTheme;
     menuBgColor: string;
@@ -974,6 +978,7 @@ export function updateAdminSettings(
   adminToken: string,
   payload: {
     whatsappChannelUrl?: string;
+    supportWhatsAppNumber?: string;
     instagramUrl?: string;
     paypalMode?: 'sandbox' | 'live';
     paypalDetached?: boolean;
@@ -982,6 +987,7 @@ export function updateAdminSettings(
   }
 ): Promise<{
   updatedAt: string;
+  supportWhatsAppNumber?: string;
   orderCancellationCode?: string;
   paypalDetached?: boolean;
   mapsDetached?: boolean;

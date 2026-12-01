@@ -75,7 +75,11 @@ export function AdminIntegrationsModal({
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
 
   const [whatsappChannelUrl, setWhatsappChannelUrl] = useState(config.whatsappChannelUrl);
+  const [supportWhatsAppNumber, setSupportWhatsAppNumber] = useState(
+    config.supportWhatsAppNumber || '971551608801'
+  );
   const [instagramUrl, setInstagramUrl] = useState(config.instagramUrl);
+  const [copiedReminderId, setCopiedReminderId] = useState<string | null>(null);
   const [paypalMode, setPaypalMode] = useState<'sandbox' | 'live'>(config.paypalMode);
   const [paypalDetached, setPaypalDetached] = useState<boolean>(Boolean(config.paypalDetached));
   const [mapsDetached, setMapsDetached] = useState<boolean>(Boolean(config.mapsDetached));
@@ -91,6 +95,7 @@ export function AdminIntegrationsModal({
   useEffect(() => {
     if (!open) return;
     setWhatsappChannelUrl(config.whatsappChannelUrl);
+    setSupportWhatsAppNumber(config.supportWhatsAppNumber || '971551608801');
     setInstagramUrl(config.instagramUrl);
     setPaypalMode(config.paypalMode);
     setPaypalDetached(Boolean(config.paypalDetached));
@@ -246,6 +251,7 @@ export function AdminIntegrationsModal({
     try {
       await updateAdminSettings(adminToken, {
         whatsappChannelUrl,
+        supportWhatsAppNumber,
         instagramUrl,
         paypalMode,
         paypalDetached,
@@ -318,6 +324,15 @@ export function AdminIntegrationsModal({
       labelEn: mapsDetached
         ? 'Google Maps API (Detached — Interactive OSM + GPS active)'
         : 'Google Maps API (Connected)',
+    },
+    {
+      done: Boolean(config.geminiConfigured),
+      labelAr: config.geminiConfigured
+        ? 'المساعد الذكي Gemini AI (مفتاح GEMINI_API_KEY مفعّل)'
+        : 'المساعد الذكي Gemini AI (أضف GEMINI_API_KEY في متغيرات Render لتفعيله)',
+      labelEn: config.geminiConfigured
+        ? 'Gemini Smart Assistant (GEMINI_API_KEY configured)'
+        : 'Gemini Smart Assistant (Add GEMINI_API_KEY in Render Environment Variables)',
     },
     {
       done: Boolean(whatsappChannelUrl.trim() && instagramUrl.trim()),
@@ -691,10 +706,26 @@ export function AdminIntegrationsModal({
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
-                        { id: 'all', ar: 'الكل', en: 'All' },
-                        { id: 'active', ar: 'مشترك مدفوع', en: 'Active Paid' },
-                        { id: 'trial', ar: 'تجربة مجانية', en: 'Free Trial' },
-                        { id: 'expiring_or_expired', ar: 'قريب التجديد / منتهي', en: 'Expiring / Expired' },
+                        {
+                          id: 'all',
+                          ar: `الكل (${overview.subscribers.length})`,
+                          en: `All (${overview.subscribers.length})`,
+                        },
+                        {
+                          id: 'active',
+                          ar: `مشترك مدفوع (${overview.summary.activePaidCount})`,
+                          en: `Active Paid (${overview.summary.activePaidCount})`,
+                        },
+                        {
+                          id: 'trial',
+                          ar: `المشتركون المجانيون (${overview.summary.trialCount})`,
+                          en: `Free Subscribers (${overview.summary.trialCount})`,
+                        },
+                        {
+                          id: 'expiring_or_expired',
+                          ar: `قريب التجديد / منتهي (${overview.summary.expiringSoonCount + overview.summary.expiredCount})`,
+                          en: `Expiring / Expired (${overview.summary.expiringSoonCount + overview.summary.expiredCount})`,
+                        },
                       ] as const
                     ).map((f) => (
                       <button
@@ -762,13 +793,16 @@ export function AdminIntegrationsModal({
                           filteredSubscribers.map((sub) => {
                             const contactPhone = sub.whatsappNumber || sub.phone;
                             const waDigits = cleanWaDigits(contactPhone);
+                            const cleanPlatformWa = cleanWaDigits(supportWhatsAppNumber) || '971551608801';
                             const waMsg = isAr
-                              ? `مرحباً ${sub.ownerName}، معك إدارة منصة Menu Plus. نذكّرك باشتراك مطعم «${sub.restaurantName}» (${
+                              ? `مرحباً ${sub.ownerName}، معك فريق منصة Menu Plus (+${cleanPlatformWa}). نذكّرك باشتراك مطعم «${sub.restaurantName}» (${
                                   sub.effectiveStatus === 'expired'
-                                    ? 'انتهى الاشتراك'
+                                    ? 'انتهت الفترة المجانية'
+                                    : sub.effectiveStatus === 'trial'
+                                    ? `في الباقة المجانية — متبقي ${sub.daysRemaining} أيام`
                                     : `متبقي ${sub.daysRemaining} أيام`
-                                }). يمكنك التجديد مباشرة من لوحة التحكم.`
-                              : `Hello ${sub.ownerName} from Menu Plus! Reminder for "${sub.restaurantName}" subscription (${sub.daysRemaining} days remaining).`;
+                                }). يمكنك ترقية أو تجديد اشتراكك مباشرة من لوحة التحكم للاستمرار بدون توقف.`
+                              : `Hello ${sub.ownerName} from Menu Plus (+${cleanPlatformWa})! Reminder for "${sub.restaurantName}" subscription (${sub.daysRemaining} days remaining).`;
                             const isBusy = actionBusyId === sub.restaurantId;
 
                             return (
@@ -796,7 +830,7 @@ export function AdminIntegrationsModal({
                                       ? `${sub.planId.toUpperCase()} (${sub.billingCycle})`
                                       : sub.effectiveStatus === 'trial'
                                       ? isAr
-                                        ? 'تجربة مجانية'
+                                        ? 'مجاني / تجربة'
                                         : 'Free Trial'
                                       : isAr
                                       ? 'منتهي'
@@ -817,7 +851,7 @@ export function AdminIntegrationsModal({
                                 </td>
                                 <td className="py-3 px-3 text-end">
                                   <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                    {waDigits && (
+                                    {waDigits ? (
                                       <a
                                         href={`https://wa.me/${waDigits}?text=${encodeURIComponent(waMsg)}`}
                                         target="_blank"
@@ -827,6 +861,27 @@ export function AdminIntegrationsModal({
                                         <MessageCircle className="w-3 h-3" />
                                         <span>{isAr ? 'تذكير واتساب' : 'WhatsApp'}</span>
                                       </a>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          navigator.clipboard?.writeText(waMsg).catch(() => undefined);
+                                          setCopiedReminderId(sub.restaurantId);
+                                          setTimeout(() => setCopiedReminderId(null), 2200);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#191612] border border-[#2D261E] text-emerald-300 hover:border-emerald-500 text-[11px] font-bold whitespace-nowrap"
+                                      >
+                                        <MessageCircle className="w-3 h-3" />
+                                        <span>
+                                          {copiedReminderId === sub.restaurantId
+                                            ? isAr
+                                              ? 'تم نسخ الرسالة'
+                                              : 'Copied'
+                                            : isAr
+                                            ? 'نسخ تذكير واتساب'
+                                            : 'Copy Reminder'}
+                                        </span>
+                                      </button>
                                     )}
                                     <button
                                       type="button"
@@ -1043,6 +1098,19 @@ export function AdminIntegrationsModal({
                     <span>{isAr ? 'روابط القنوات الرسمية لمنصة Menu Plus' : 'Official Social Channels'}</span>
                   </div>
                   <div className="grid grid-cols-1 gap-4">
+                    <div>
+                      <label className="block text-xs text-[#E6DCCB] mb-1">
+                        {isAr ? 'رقم واتساب الرسمي للمنصة (التواصل والتذكير)' : 'Official Platform WhatsApp Number'}
+                      </label>
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        value={supportWhatsAppNumber}
+                        onChange={(e) => setSupportWhatsAppNumber(e.target.value)}
+                        placeholder="971551608801"
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
                     <div>
                       <label className="block text-xs text-[#E6DCCB] mb-1">
                         {isAr ? 'رابط قناة واتساب' : 'WhatsApp Channel URL'}
