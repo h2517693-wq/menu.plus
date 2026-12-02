@@ -12,6 +12,7 @@ import {
   createStarterTablesForRestaurant,
   getDefaultTableImage,
   hashPassword,
+  hydrateDbFromCloud,
   isValidAccentTheme,
   isValidHexColor,
   isValidPlanAndCycle,
@@ -24,6 +25,19 @@ import {
   type FirebaseWebConfig,
   type StoredUser,
 } from './src/server/store.ts';
+import {
+  getFirestoreSyncStatus,
+  hasFirestoreServiceAccount,
+  loadFullPlatformFromFirestore,
+  loadPublicMenuFromFirestore,
+  loadUserWorkspaceDetailed,
+  loadUserWorkspaceFromFirestore,
+  mergePublicMenuSnapshotIntoDb,
+  mergeSnapshotIntoDb,
+  saveFullPlatformToFirestore,
+  saveUserWorkspaceToFirestore,
+  type FirestoreWorkspaceSnapshot,
+} from './src/server/firestoreSync.ts';
 import {
   BUSINESS_ACTIVITIES,
   FREE_TRIAL_LIMITS,
@@ -895,188 +909,269 @@ function getEffectiveFirebaseConfig(): FirebaseWebConfig | null {
   };
 }
 
-interface FirestoreWorkspaceSnapshot {
-  version: number;
-  updatedAt: string;
-  user: Omit<StoredUser, 'passwordHash' | 'salt'>;
-  restaurants: Restaurant[];
-  categories: MenuCategory[];
-  menuItems: MenuItem[];
-  payments: PaymentRecord[];
-  tables: RestaurantTable[];
-  orders: CustomerOrder[];
-  reservations: TableReservation[];
-  notifications: RestaurantNotification[];
-  supervisors: RestaurantSupervisor[];
-  waiters: RestaurantWaiter[];
-  reviews: CustomerReview[];
-  foodFaqs: FoodFaqItem[];
+interface ActiveFirebaseSession {
+  firebaseUid: string;
+  idToken: string;
+  email: string;
+  verifiedAtMs: number;
 }
 
-function buildOwnerWorkspaceSnapshot(
-  db: DatabaseSchema,
-  user: StoredUser
-): FirestoreWorkspaceSnapshot {
-  const ownedRests = db.restaurants.filter(
-    (r) =>
-      r.ownerId === user.id ||
-      (user.firebaseUid && r.ownerFirebaseUid === user.firebaseUid)
-  );
-  const restIds = new Set(ownedRests.map((r) => r.id));
-  const { passwordHash: _ph, salt: _s, ...safeUser } = user;
-  return {
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    user: safeUser,
-    restaurants: ownedRests,
-    categories: db.categories.filter((c) => restIds.has(c.restaurantId)),
-    menuItems: db.menuItems.filter((i) => restIds.has(i.restaurantId)),
-    payments: db.payments.filter((p) => p.userId === user.id || restIds.has(p.restaurantId)),
-    tables: db.tables.filter((t) => restIds.has(t.restaurantId)),
-    orders: db.orders.filter((o) => restIds.has(o.restaurantId)).slice(-200),
-    reservations: db.reservations.filter((r) => restIds.has(r.restaurantId)).slice(-150),
-    notifications: db.notifications.filter((n) => restIds.has(n.restaurantId)).slice(-80),
-    supervisors: db.supervisors.filter((s) => restIds.has(s.restaurantId)),
-    waiters: db.waiters.filter((w) => restIds.has(w.restaurantId)),
-    reviews: db.reviews.filter((rv) => restIds.has(rv.restaurantId)).slice(-100),
-    foodFaqs: db.foodFaqs.filter((fq) => restIds.has(fq.restaurantId)).slice(-100),
-  };
-}
+const activeFirebaseSessions = new Map<string, ActiveFirebaseSession>();
+const ownerCloudSaveTimers = new Map<string, NodeJS.Timeout>();
+const ownerCloudRetryTimers = new Map<string, NodeJS.Timeout>();
+const ownerCloudRetryCounts = new Map<string, number>();
+let platformCloudSaveTimer: NodeJS.Timeout | null = null;
+let platformCloudRetryTimer: NodeJS.Timeout | null = null;
+let platformCloudRetryCount = 0;
+let serverReady = false;
 
-async function saveUserWorkspaceToFirestore(
-  firebaseUid: string,
+async function lookupFirebaseUserByIdToken(
   idToken: string,
-  fbCfg: FirebaseWebConfig | null,
-  db: DatabaseSchema,
-  user: StoredUser
-): Promise<boolean> {
-  if (!fbCfg?.projectId || !firebaseUid || !idToken) return false;
+  fbApiKey: string
+): Promise<{
+  localId: string;
+  email: string;
+  emailVerified?: boolean;
+  displayName?: string;
+  providerUserInfo?: { providerId?: string }[];
+} | null> {
+  if (!idToken || !fbApiKey) return null;
   try {
-    const snapshot = buildOwnerWorkspaceSnapshot(db, user);
-    let payloadJson = JSON.stringify(snapshot);
-    if (payloadJson.length > 900_000) {
-      snapshot.orders = snapshot.orders.slice(-50);
-      snapshot.notifications = snapshot.notifications.slice(-20);
-      payloadJson = JSON.stringify(snapshot);
-      if (payloadJson.length > 900_000) return false;
-    }
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      fbCfg.projectId
-    )}/databases/(default)/documents/menuplus_workspaces/${encodeURIComponent(firebaseUid)}`;
-    const res = await fetch(url, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        fields: {
-          ownerUid: { stringValue: firebaseUid },
-          email: { stringValue: user.email },
-          updatedAt: { stringValue: snapshot.updatedAt },
-          payloadJson: { stringValue: payloadJson },
-        },
-      }),
-      signal: AbortSignal.timeout(1800),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function loadUserWorkspaceFromFirestore(
-  firebaseUid: string,
-  idToken: string,
-  fbCfg: FirebaseWebConfig | null
-): Promise<FirestoreWorkspaceSnapshot | null> {
-  if (!fbCfg?.projectId || !firebaseUid || !idToken) return null;
-  try {
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      fbCfg.projectId
-    )}/databases/(default)/documents/menuplus_workspaces/${encodeURIComponent(firebaseUid)}`;
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-      signal: AbortSignal.timeout(2000),
-    });
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(fbApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(4000),
+      }
+    );
     if (!res.ok) return null;
-    const doc = (await res.json()) as {
-      fields?: { payloadJson?: { stringValue?: string } };
+    const data = (await res.json()) as {
+      users?: {
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+        providerUserInfo?: { providerId?: string }[];
+      }[];
     };
-    const raw = doc.fields?.payloadJson?.stringValue;
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as FirestoreWorkspaceSnapshot;
-    if (!parsed || !parsed.user || !parsed.user.id || !parsed.user.email) return null;
-    return parsed;
+    const u = data.users?.[0];
+    if (!u?.localId || !u?.email) return null;
+    return {
+      localId: u.localId,
+      email: u.email,
+      emailVerified: u.emailVerified,
+      displayName: u.displayName,
+      providerUserInfo: u.providerUserInfo,
+    };
   } catch {
     return null;
   }
 }
 
-function mergeSnapshotIntoDb(
-  draft: DatabaseSchema,
-  snapshot: FirestoreWorkspaceSnapshot,
-  firebaseUid: string
-): StoredUser {
-  const existingUser = findUserByFirebaseIdentity(draft, firebaseUid, snapshot.user.email);
-  let targetUser: StoredUser;
-  if (existingUser) {
-    existingUser.firebaseUid = existingUser.firebaseUid || firebaseUid;
-    existingUser.linkedFirebaseUids = Array.from(
-      new Set([...(existingUser.linkedFirebaseUids || []), firebaseUid].filter(Boolean))
-    );
-    targetUser = existingUser;
-  } else {
-    targetUser = {
-      ...snapshot.user,
-      firebaseUid: snapshot.user.firebaseUid || firebaseUid,
-      linkedFirebaseUids: Array.from(
-        new Set([...(snapshot.user.linkedFirebaseUids || []), firebaseUid].filter(Boolean))
-      ),
-      authProviders: snapshot.user.authProviders?.length
-        ? snapshot.user.authProviders
-        : [snapshot.user.provider],
-      passwordHash: '',
-      salt: '',
-    };
-    draft.users.push(targetUser);
+async function captureFirebaseHeaderSession(
+  req: Request,
+  userId?: string,
+  expectedEmail?: string
+): Promise<ActiveFirebaseSession | null> {
+  const headerToken = sanitizeString(req.headers['x-firebase-id-token'], 4096);
+  if (!headerToken) {
+    return userId ? activeFirebaseSessions.get(userId) || null : null;
   }
+  if (userId) {
+    const existing = activeFirebaseSessions.get(userId);
+    if (
+      existing &&
+      existing.idToken === headerToken &&
+      Date.now() - existing.verifiedAtMs < 45 * 60 * 1000
+    ) {
+      return existing;
+    }
+  }
+  const fbCfg = getEffectiveFirebaseConfig();
+  if (!fbCfg?.apiKey) return null;
+  const fbUser = await lookupFirebaseUserByIdToken(headerToken, fbCfg.apiKey);
+  if (!fbUser) return null;
+  if (expectedEmail && fbUser.email.toLowerCase() !== expectedEmail.trim().toLowerCase()) {
+    return null;
+  }
+  const sess: ActiveFirebaseSession = {
+    firebaseUid: fbUser.localId,
+    idToken: headerToken,
+    email: fbUser.email.toLowerCase(),
+    verifiedAtMs: Date.now(),
+  };
+  if (userId) {
+    activeFirebaseSessions.set(userId, sess);
+    if (activeFirebaseSessions.size > 500) {
+      const oldestKey = activeFirebaseSessions.keys().next().value;
+      if (oldestKey) activeFirebaseSessions.delete(oldestKey);
+    }
+  }
+  return sess;
+}
 
-  const pushUniqueById = <T extends { id: string }>(arr: T[], incoming: T[] | undefined) => {
-    if (!Array.isArray(incoming)) return;
-    const existingIds = new Set(arr.map((x) => x.id));
-    for (const item of incoming) {
-      if (item && item.id && !existingIds.has(item.id)) {
-        arr.push(item);
-        existingIds.add(item.id);
+function hasSyncTargetForUser(
+  userId?: string,
+  overrideUid?: string,
+  overrideIdToken?: string
+): boolean {
+  const fbCfg = getEffectiveFirebaseConfig();
+  if (hasFirestoreServiceAccount(fbCfg?.projectId)) return true;
+  if (!userId || !fbCfg) return false;
+  const db = readDb();
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) return false;
+  const sess = activeFirebaseSessions.get(userId);
+  const uid = overrideUid || user.firebaseUid || sess?.firebaseUid;
+  const tok =
+    overrideIdToken ||
+    (sess && Date.now() - sess.verifiedAtMs < 55 * 60 * 1000 ? sess.idToken : '');
+  return Boolean(uid && tok);
+}
+
+function scheduleUserCloudRetry(userId: string): void {
+  const attempts = ownerCloudRetryCounts.get(userId) || 0;
+  if (attempts >= 3 || !hasSyncTargetForUser(userId)) {
+    ownerCloudRetryCounts.delete(userId);
+    return;
+  }
+  const prevRetry = ownerCloudRetryTimers.get(userId);
+  if (prevRetry) clearTimeout(prevRetry);
+  const delayMs = 1000 * Math.pow(3, attempts);
+  ownerCloudRetryCounts.set(userId, attempts + 1);
+  ownerCloudRetryTimers.set(
+    userId,
+    setTimeout(() => {
+      ownerCloudRetryTimers.delete(userId);
+      void persistUserCloudNow(userId).then((ok) => {
+        if (ok) {
+          ownerCloudRetryCounts.delete(userId);
+        } else {
+          scheduleUserCloudRetry(userId);
+        }
+      });
+    }, delayMs)
+  );
+}
+
+function schedulePlatformCloudRetry(): void {
+  const fbCfg = getEffectiveFirebaseConfig();
+  if (platformCloudRetryCount >= 3 || !hasFirestoreServiceAccount(fbCfg?.projectId)) {
+    platformCloudRetryCount = 0;
+    return;
+  }
+  if (platformCloudRetryTimer) clearTimeout(platformCloudRetryTimer);
+  const delayMs = 1000 * Math.pow(3, platformCloudRetryCount);
+  platformCloudRetryCount += 1;
+  platformCloudRetryTimer = setTimeout(() => {
+    platformCloudRetryTimer = null;
+    void saveFullPlatformToFirestore(readDb(), getEffectiveFirebaseConfig()).then((ok) => {
+      if (ok) {
+        platformCloudRetryCount = 0;
+      } else {
+        schedulePlatformCloudRetry();
+      }
+    });
+  }, delayMs);
+}
+
+async function persistUserCloudNow(
+  userId?: string,
+  overrideUid?: string,
+  overrideIdToken?: string
+): Promise<boolean> {
+  const db = readDb();
+  const fbCfg = getEffectiveFirebaseConfig();
+  let userOk = false;
+  let userAttempted = false;
+  if (userId && fbCfg) {
+    const user = db.users.find((u) => u.id === userId);
+    if (user) {
+      const sess = activeFirebaseSessions.get(userId);
+      const uid = overrideUid || user.firebaseUid || sess?.firebaseUid;
+      const tok =
+        overrideIdToken ||
+        (sess && Date.now() - sess.verifiedAtMs < 55 * 60 * 1000 ? sess.idToken : '');
+      if (uid && tok) {
+        userAttempted = true;
+        const res = await saveUserWorkspaceToFirestore(uid, tok, fbCfg, db, user);
+        userOk = res.ok;
       }
     }
-  };
+  }
+  if (hasFirestoreServiceAccount(fbCfg?.projectId)) {
+    userAttempted = true;
+    const fullOk = await saveFullPlatformToFirestore(db, fbCfg);
+    userOk = userOk || fullOk;
+  }
+  if (userId && userAttempted) {
+    if (userOk) {
+      ownerCloudRetryCounts.delete(userId);
+      const pendingRetry = ownerCloudRetryTimers.get(userId);
+      if (pendingRetry) {
+        clearTimeout(pendingRetry);
+        ownerCloudRetryTimers.delete(userId);
+      }
+    } else {
+      scheduleUserCloudRetry(userId);
+    }
+  }
+  return userOk;
+}
 
-  const normalizedRests = (snapshot.restaurants || [])
-    .filter((r) => r && r.id && r.ownerId !== 'system_showcase')
-    .map((r) => ({
-      ...r,
-      ownerId: targetUser.id,
-      ownerFirebaseUid: r.ownerFirebaseUid || firebaseUid,
-    }));
-  pushUniqueById(draft.restaurants, normalizedRests);
-  pushUniqueById(draft.categories, snapshot.categories);
-  pushUniqueById(draft.menuItems, snapshot.menuItems);
-  pushUniqueById(draft.payments, snapshot.payments);
-  pushUniqueById(draft.tables, snapshot.tables);
-  pushUniqueById(draft.orders, snapshot.orders);
-  pushUniqueById(draft.reservations, snapshot.reservations);
-  pushUniqueById(draft.notifications, snapshot.notifications);
-  pushUniqueById(draft.supervisors, snapshot.supervisors);
-  pushUniqueById(draft.waiters, snapshot.waiters);
-  pushUniqueById(draft.reviews, snapshot.reviews);
-  pushUniqueById(draft.foodFaqs, snapshot.foodFaqs);
+function scheduleCloudSyncForUser(userId?: string): void {
+  const fbCfg = getEffectiveFirebaseConfig();
+  if (userId) {
+    ownerCloudRetryCounts.delete(userId);
+    const prevRetry = ownerCloudRetryTimers.get(userId);
+    if (prevRetry) {
+      clearTimeout(prevRetry);
+      ownerCloudRetryTimers.delete(userId);
+    }
+    const prev = ownerCloudSaveTimers.get(userId);
+    if (prev) clearTimeout(prev);
+    ownerCloudSaveTimers.set(
+      userId,
+      setTimeout(() => {
+        ownerCloudSaveTimers.delete(userId);
+        void persistUserCloudNow(userId);
+      }, 150)
+    );
+  }
+  if (hasFirestoreServiceAccount(fbCfg?.projectId)) {
+    platformCloudRetryCount = 0;
+    if (platformCloudRetryTimer) {
+      clearTimeout(platformCloudRetryTimer);
+      platformCloudRetryTimer = null;
+    }
+    if (platformCloudSaveTimer) clearTimeout(platformCloudSaveTimer);
+    platformCloudSaveTimer = setTimeout(() => {
+      platformCloudSaveTimer = null;
+      void saveFullPlatformToFirestore(readDb(), getEffectiveFirebaseConfig()).then((ok) => {
+        if (!ok) {
+          schedulePlatformCloudRetry();
+        }
+      });
+    }, 300);
+  }
+}
 
-  return targetUser;
+async function awaitCloudSyncBounded(
+  userId?: string,
+  timeoutMs = 2000,
+  overrideUid?: string,
+  overrideIdToken?: string
+): Promise<void> {
+  try {
+    await Promise.race([
+      persistUserCloudNow(userId, overrideUid, overrideIdToken),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  } catch {
+    // Cloud save continues in background if slower than timeout
+  }
 }
 
 async function getPayPalAccessToken(
@@ -1105,12 +1200,40 @@ async function getPayPalAccessToken(
 }
 
 async function startServer(): Promise<void> {
-  const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  // Initialize local DB & hydrate from optional cloud platform snapshot BEFORE accepting requests
+  readDb();
+  const bootFbCfg = getEffectiveFirebaseConfig();
+  if (hasFirestoreServiceAccount(bootFbCfg?.projectId)) {
+    try {
+      const cloudDb = await loadFullPlatformFromFirestore(bootFbCfg);
+      if (cloudDb) {
+        hydrateDbFromCloud(cloudDb);
+      }
+    } catch {
+      // Fall back safely to local disk store
+    }
+  }
+  serverReady = true;
 
-  // Health check endpoint for custom domains & hosting probes
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+
+  // Health check endpoint for custom domains & Render readiness probes
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'menu-plus', timestamp: new Date().toISOString() });
+    const fbCfg = getEffectiveFirebaseConfig();
+    res.json({
+      ok: true,
+      ready: serverReady,
+      service: 'menu-plus',
+      sessionSecretConfigured: Boolean(
+        process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+      ),
+      firebaseConfigured: Boolean(fbCfg),
+      serviceAccountConfigured: hasFirestoreServiceAccount(fbCfg?.projectId),
+      firestoreSync: getFirestoreSyncStatus(),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // Public platform config (safe fields only — zero secrets)
@@ -1397,8 +1520,18 @@ async function startServer(): Promise<void> {
     }
 
     await syncExpiredReservations();
-    const db = readDb();
-    const target = db.restaurants.find((r) => r.slug === slug);
+    let db = readDb();
+    let target = db.restaurants.find((r) => r.slug === slug);
+    if (!target) {
+      const cloudPub = await loadPublicMenuFromFirestore(slug, getEffectiveFirebaseConfig());
+      if (cloudPub) {
+        await mutateDb((draft) => {
+          mergePublicMenuSnapshotIntoDb(draft, cloudPub);
+        });
+        db = readDb();
+        target = db.restaurants.find((r) => r.slug === slug);
+      }
+    }
     if (!target) {
       res.status(404).json({ error: 'لم يتم العثور على هذا المنيو.' });
       return;
@@ -1534,6 +1667,7 @@ async function startServer(): Promise<void> {
       });
     });
 
+    scheduleCloudSyncForUser(restaurant.ownerId);
     res.status(201).json({ review });
   });
 
@@ -1590,6 +1724,7 @@ async function startServer(): Promise<void> {
       });
     });
 
+    scheduleCloudSyncForUser(restaurant.ownerId);
     res.status(201).json({ faqItem });
   });
 
@@ -1792,6 +1927,7 @@ async function startServer(): Promise<void> {
       return newOrder;
     });
 
+    scheduleCloudSyncForUser(restaurant.ownerId);
     res.status(201).json({ order });
   });
 
@@ -1952,6 +2088,9 @@ async function startServer(): Promise<void> {
       }
     });
 
+    if (updatedCount > 0) {
+      scheduleCloudSyncForUser(restaurant.ownerId);
+    }
     res.json({ ok: true, updatedCount, lat: fixedLat, lng: fixedLng, updatedAt: now });
   });
 
@@ -2019,6 +2158,7 @@ async function startServer(): Promise<void> {
       return target;
     });
 
+    scheduleCloudSyncForUser(restaurant.ownerId);
     res.json({ order: updated });
   });
 
@@ -2084,6 +2224,7 @@ async function startServer(): Promise<void> {
       return target;
     });
 
+    scheduleCloudSyncForUser(restaurant.ownerId);
     res.json({ order: updatedOrder, cooldownSeconds: 45 });
   });
 
@@ -2214,6 +2355,7 @@ async function startServer(): Promise<void> {
       draft.notifications.push(notification);
     });
 
+    scheduleCloudSyncForUser(restaurant.ownerId);
     res.status(201).json({ reservation });
   });
 
@@ -2571,25 +2713,7 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const lookupRes = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
-          fbCfg.apiKey
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken: firebaseIdToken }),
-          signal: AbortSignal.timeout(2000),
-        }
-      );
-      if (!lookupRes.ok) {
-        res.json({ ok: false });
-        return;
-      }
-      const data = (await lookupRes.json()) as {
-        users?: { localId?: string; email?: string }[];
-      };
-      const fbUser = data.users?.[0];
+      const fbUser = await lookupFirebaseUserByIdToken(firebaseIdToken, fbCfg.apiKey);
       const db = readDb();
       const user = db.users.find((u) => u.id === req.auth!.sub);
       if (!fbUser?.localId || !user) {
@@ -2599,19 +2723,28 @@ async function startServer(): Promise<void> {
       const ownsUid =
         user.firebaseUid === fbUser.localId ||
         Boolean(user.linkedFirebaseUids?.includes(fbUser.localId)) ||
-        user.email.toLowerCase() === (fbUser.email || '').toLowerCase();
+        user.email.toLowerCase() === fbUser.email.toLowerCase();
       if (!ownsUid) {
         res.status(403).json({ error: 'غير مصرح بمزامنة هذا الحساب.' });
         return;
       }
-      const ok = await saveUserWorkspaceToFirestore(
+      activeFirebaseSessions.set(user.id, {
+        firebaseUid: fbUser.localId,
+        idToken: firebaseIdToken,
+        email: fbUser.email.toLowerCase(),
+        verifiedAtMs: Date.now(),
+      });
+      const result = await saveUserWorkspaceToFirestore(
         fbUser.localId,
         firebaseIdToken,
         fbCfg,
         db,
         user
       );
-      res.json({ ok });
+      if (hasFirestoreServiceAccount(fbCfg.projectId)) {
+        void saveFullPlatformToFirestore(db, fbCfg);
+      }
+      res.json({ ok: result.ok });
     } catch {
       res.json({ ok: false });
     }
@@ -2642,30 +2775,9 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const lookupRes = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(fbApiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        }
-      );
-      if (!lookupRes.ok) {
-        res.status(401).json({ error: 'تعذر التحقق من جلسة Firebase.' });
-        return;
-      }
-      const data = (await lookupRes.json()) as {
-        users?: {
-          localId?: string;
-          email?: string;
-          emailVerified?: boolean;
-          displayName?: string;
-          providerUserInfo?: { providerId?: string }[];
-        }[];
-      };
-      const fbUser = data.users?.[0];
+      const fbUser = await lookupFirebaseUserByIdToken(idToken, fbApiKey);
       if (!fbUser || !fbUser.email) {
-        res.status(401).json({ error: 'بيانات حساب Firebase غير صالحة.' });
+        res.status(401).json({ error: 'تعذر التحقق من جلسة Firebase.' });
         return;
       }
 
@@ -2690,17 +2802,37 @@ async function startServer(): Promise<void> {
         80
       );
 
-      const currentDb = readDb();
+      let currentDb = readDb();
       let user = findUserByFirebaseIdentity(currentDb, firebaseUid, email);
+      const hasCompletedRestLocally = Boolean(
+        user &&
+          currentDb.restaurants.some(
+            (r) => canManageRestaurant(currentDb, r, user!.id) && !r.needsProfileSetup
+          )
+      );
 
-      // If user isn't in local DB yet (e.g. after ephemeral Render container restart),
-      // attempt to restore their saved workspace snapshot from Firestore automatically.
-      if (!user && firebaseUid) {
-        const restoredSnapshot = await loadUserWorkspaceFromFirestore(firebaseUid, idToken, fbCfg);
-        if (restoredSnapshot) {
+      // Restore from Firestore when user is missing locally (e.g. after ephemeral Render container restart)
+      // OR when local DB has no completed restaurant for this user yet.
+      let loadedCloudSnapshot: FirestoreWorkspaceSnapshot | null = null;
+      let cloudLoadErrored = false;
+      if (firebaseUid && (!user || !hasCompletedRestLocally)) {
+        const cloudLoad = await loadUserWorkspaceDetailed(firebaseUid, idToken, fbCfg);
+        if (cloudLoad.status === 'found') {
+          loadedCloudSnapshot = cloudLoad.snapshot;
           user = await mutateDb((draft) =>
-            mergeSnapshotIntoDb(draft, restoredSnapshot, firebaseUid)
+            mergeSnapshotIntoDb(draft, loadedCloudSnapshot!, firebaseUid)
           );
+          currentDb = readDb();
+        } else if (cloudLoad.status === 'error') {
+          cloudLoadErrored = true;
+          if (!user) {
+            res.status(503).json({
+              error:
+                'تعذر التحقق من نسخة مطعمك السحابية في Firestore مؤقتاً. يرجى إعادة المحاولة بعد لحظات حفاظاً على بياناتك ومنع إنشاء حساب مكرر.',
+              cloudUnavailable: true,
+            });
+            return;
+          }
         }
       }
 
@@ -2805,14 +2937,18 @@ async function startServer(): Promise<void> {
             if (!uDraft.businessType && (requestedBiz || ownedRest?.businessType)) {
               uDraft.businessType = requestedBiz || ownedRest?.businessType || 'restaurant';
             }
-            if (
-              requestedRestName &&
-              ownedRest &&
-              ownedRest.needsProfileSetup === true
-            ) {
-              ownedRest.name = requestedRestName;
-              ownedRest.nameEn = requestedRestName;
-              ownedRest.needsProfileSetup = false;
+            if (ownedRest) {
+              const hasCatalog =
+                draft.categories.some((c) => c.restaurantId === ownedRest.id) ||
+                draft.menuItems.some((m) => m.restaurantId === ownedRest.id) ||
+                draft.orders.some((o) => o.restaurantId === ownedRest.id);
+              if (requestedRestName && ownedRest.needsProfileSetup === true) {
+                ownedRest.name = requestedRestName;
+                ownedRest.nameEn = requestedRestName;
+                ownedRest.needsProfileSetup = false;
+              } else if (ownedRest.needsProfileSetup === true && ownedRest.name && hasCatalog) {
+                ownedRest.needsProfileSetup = false;
+              }
             }
             user = uDraft;
           }
@@ -2821,6 +2957,15 @@ async function startServer(): Promise<void> {
           ) {
             activateSupervisorsForUser(draft, uDraft || user!);
           }
+        });
+      }
+
+      if (firebaseUid && user) {
+        activeFirebaseSessions.set(user.id, {
+          firebaseUid,
+          idToken,
+          email,
+          verifiedAtMs: Date.now(),
         });
       }
 
@@ -2837,9 +2982,14 @@ async function startServer(): Promise<void> {
           Boolean(managedRestaurants[0]?.needsProfileSetup) ||
           (isNewUser && isGoogleProvider && (!requestedPhone || !requestedRestName)));
 
-      // Best-effort sync to Firestore in background
-      if (firebaseUid) {
-        void saveUserWorkspaceToFirestore(firebaseUid, idToken, fbCfg, freshDb, user!);
+      // Persist to Firestore (never overwrite a richer or temporarily unreadable cloud snapshot)
+      const cloudRestCount = loadedCloudSnapshot?.restaurants?.length || 0;
+      if (firebaseUid && !cloudLoadErrored && managedRestaurants.length >= cloudRestCount) {
+        if (isNewUser || managedRestaurants.length > 0) {
+          await awaitCloudSyncBounded(user!.id, 1800, firebaseUid, idToken);
+        } else {
+          scheduleCloudSyncForUser(user!.id);
+        }
       }
 
       const token = signToken({ sub: user!.id, email: user!.email, role: user!.role });
@@ -2863,18 +3013,31 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (!readDb().users.some((u) => u.id === req.auth!.sub) && fbSess && fbCfg) {
+      const snap = await loadUserWorkspaceFromFirestore(fbSess.firebaseUid, fbSess.idToken, fbCfg);
+      if (snap) {
+        await mutateDb((draft) => {
+          mergeSnapshotIntoDb(draft, snap, fbSess.firebaseUid);
+        });
+      }
+    }
+
     const result = await mutateDb((draft) => {
-      const user = draft.users.find((u) => u.id === req.auth!.sub);
+      const user =
+        draft.users.find((u) => u.id === req.auth!.sub) ||
+        draft.users.find((u) => u.email.toLowerCase() === req.auth!.email.toLowerCase());
       if (!user) return null;
       user.businessType = businessType;
       user.phone = phone;
-      relinkUserRestaurants(draft, user);
+      relinkUserRestaurants(draft, user, fbSess?.firebaseUid);
       let owned = draft.restaurants.find((r) => r.ownerId === user.id);
       if (owned) {
         owned.businessType = businessType;
         owned.phone = phone;
         owned.whatsappNumber = owned.whatsappNumber || phone;
-        owned.ownerFirebaseUid = owned.ownerFirebaseUid || user.firebaseUid;
+        owned.ownerFirebaseUid = owned.ownerFirebaseUid || user.firebaseUid || fbSess?.firebaseUid;
         if (owned.needsProfileSetup || !owned.name) {
           owned.name = restaurantName;
           owned.nameEn = restaurantName;
@@ -2891,7 +3054,7 @@ async function startServer(): Promise<void> {
             restaurantName,
             phone,
             businessType,
-            { ownerFirebaseUid: user.firebaseUid, needsProfileSetup: false }
+            { ownerFirebaseUid: user.firebaseUid || fbSess?.firebaseUid, needsProfileSetup: false }
           );
           draft.restaurants.push(starter.restaurant);
           draft.categories.push(...starter.categories);
@@ -2900,29 +3063,67 @@ async function startServer(): Promise<void> {
           owned = starter.restaurant;
         }
       }
-      return { user: toPublicUser(user), restaurant: owned || null };
+      return { user: toPublicUser(user), restaurant: owned || null, ownerId: user.id };
     });
 
     if (!result) {
       res.status(404).json({ error: 'الحساب غير موجود.' });
       return;
     }
-    res.json(result);
+    await awaitCloudSyncBounded(
+      result.ownerId,
+      2500,
+      fbSess?.firebaseUid,
+      fbSess?.idToken
+    );
+    res.json({ user: result.user, restaurant: result.restaurant });
   });
 
   // Get current authenticated owner/supervisor workspace
   app.get('/api/restaurant/my', requireAuth, async (req: AuthedRequest, res) => {
     await syncExpiredReservations();
-    const db = readDb();
-    const user = db.users.find((u) => u.id === req.auth!.sub);
+    let db = readDb();
+    const fbCfg = getEffectiveFirebaseConfig();
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
+
+    let user =
+      db.users.find((u) => u.id === req.auth!.sub) ||
+      (fbSess ? findUserByFirebaseIdentity(db, fbSess.firebaseUid, fbSess.email) : undefined);
+
+    const hasLocalManaged = Boolean(
+      user && db.restaurants.some((r) => canManageRestaurant(db, r, user!.id))
+    );
+    if ((!user || !hasLocalManaged) && fbSess && fbCfg) {
+      const cloudLoad = await loadUserWorkspaceDetailed(
+        fbSess.firebaseUid,
+        fbSess.idToken,
+        fbCfg
+      );
+      if (cloudLoad.status === 'found') {
+        user = await mutateDb((draft) =>
+          mergeSnapshotIntoDb(draft, cloudLoad.snapshot, fbSess.firebaseUid)
+        );
+        db = readDb();
+      } else if (cloudLoad.status === 'error' && !user) {
+        res.status(503).json({
+          error: 'تعذر استعادة بيانات المطعم من السحابة مؤقتاً، يرجى إعادة المحاولة.',
+          cloudUnavailable: true,
+        });
+        return;
+      }
+    }
+
     if (!user) {
       res.status(404).json({ error: 'الحساب غير موجود.' });
       return;
     }
+    if (fbSess) {
+      activeFirebaseSessions.set(user.id, fbSess);
+    }
 
     // Link any pending supervisor invite or any orphaned restaurant sharing the same Firebase UID
     const hasPendingInvite = db.supervisors.some(
-      (s) => s.email.toLowerCase() === user.email.toLowerCase() && s.status === 'pending'
+      (s) => s.email.toLowerCase() === user!.email.toLowerCase() && s.status === 'pending'
     );
     const uidSet = new Set<string>(
       [user.firebaseUid, ...(user.linkedFirebaseUids || [])].filter((x): x is string => Boolean(x))
@@ -2930,11 +3131,11 @@ async function startServer(): Promise<void> {
     const hasUnlinkedUidRestaurant =
       uidSet.size > 0 &&
       db.restaurants.some(
-        (r) => r.ownerFirebaseUid && uidSet.has(r.ownerFirebaseUid) && r.ownerId !== user.id
+        (r) => r.ownerFirebaseUid && uidSet.has(r.ownerFirebaseUid) && r.ownerId !== user!.id
       );
     if (hasPendingInvite || hasUnlinkedUidRestaurant) {
       await mutateDb((draft) => {
-        const uDraft = draft.users.find((u) => u.id === user.id) || user;
+        const uDraft = draft.users.find((u) => u.id === user!.id) || user!;
         activateSupervisorsForUser(draft, uDraft);
         relinkUserRestaurants(draft, uDraft);
       });
@@ -2943,12 +3144,12 @@ async function startServer(): Promise<void> {
     const freshDb = readDb();
     const requestedRestId = sanitizeString(req.query?.restaurantId, 60);
     const accessibleRestaurants = freshDb.restaurants.filter((r) =>
-      canManageRestaurant(freshDb, r, user.id)
+      canManageRestaurant(freshDb, r, user!.id)
     );
     const restaurants = accessibleRestaurants.map((r) => ({
       ...r,
       ownerName: freshDb.users.find((u) => u.id === r.ownerId)?.name || '',
-      orderCancellationCode: r.ownerId === user.id ? r.orderCancellationCode || '0000' : undefined,
+      orderCancellationCode: r.ownerId === user!.id ? r.orderCancellationCode || '0000' : undefined,
       subscriptionStatus: getRestaurantAccessState(r).effectiveStatus,
     }));
     const selectedRaw =
@@ -2969,7 +3170,7 @@ async function startServer(): Promise<void> {
       ? freshDb.menuItems.filter((i) => i.restaurantId === activeRestaurant.id)
       : [];
     const payments = freshDb.payments
-      .filter((p) => p.userId === user.id || (activeRestaurant && p.restaurantId === activeRestaurant.id))
+      .filter((p) => p.userId === user!.id || (activeRestaurant && p.restaurantId === activeRestaurant.id))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const tables = activeRestaurant
       ? freshDb.tables.filter((t) => t.restaurantId === activeRestaurant.id)
@@ -3038,6 +3239,7 @@ async function startServer(): Promise<void> {
 
   // Create an additional restaurant for current authenticated user (7-day trial)
   app.post('/api/restaurant', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const name = sanitizeString(req.body?.name, 80);
     const nameEn = sanitizeString(req.body?.nameEn, 80) || name;
     const currency = sanitizeString(req.body?.currency, 16) || '$';
@@ -3070,7 +3272,7 @@ async function startServer(): Promise<void> {
 
     const ownerUser = db.users.find((u) => u.id === req.auth!.sub);
     const starter = createStarterRestaurantData(req.auth!.sub, name, nameEn, whatsappNumber, 'restaurant', {
-      ownerFirebaseUid: ownerUser?.firebaseUid,
+      ownerFirebaseUid: ownerUser?.firebaseUid || fbSess?.firebaseUid,
       needsProfileSetup: false,
     });
     starter.restaurant.currency = currency;
@@ -3086,11 +3288,13 @@ async function startServer(): Promise<void> {
       draft.tables.push(...starter.tables);
     });
 
+    await awaitCloudSyncBounded(req.auth!.sub, 2200, fbSess?.firebaseUid, fbSess?.idToken);
     res.status(201).json({ restaurant: starter.restaurant });
   });
 
   // Update restaurant branding, background color, printers, social links & details
   app.patch('/api/restaurant/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const id = sanitizeString(req.params.id, 60);
     const db = readDb();
     const target = db.restaurants.find((r) => r.id === id && canManageRestaurant(db, r, req.auth!.sub));
@@ -3548,6 +3752,13 @@ async function startServer(): Promise<void> {
       return r;
     });
 
+    await awaitCloudSyncBounded(
+      updated.ownerId,
+      2000,
+      updated.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      updated.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
+
     res.json({
       restaurant: {
         ...updated,
@@ -3591,6 +3802,7 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'التقييم غير موجود.' });
       return;
     }
+    scheduleCloudSyncForUser(target.ownerId);
     res.json({ review: updated });
   });
 
@@ -3618,6 +3830,7 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'التقييم غير موجود.' });
       return;
     }
+    scheduleCloudSyncForUser(target.ownerId);
     res.json({ ok: true });
   });
 
@@ -3658,6 +3871,7 @@ async function startServer(): Promise<void> {
     await mutateDb((draft) => {
       draft.foodFaqs.push(faqItem);
     });
+    scheduleCloudSyncForUser(target.ownerId);
     res.status(201).json({ faqItem });
   });
 
@@ -3700,6 +3914,7 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'السؤال غير موجود.' });
       return;
     }
+    scheduleCloudSyncForUser(target.ownerId);
     res.json({ faqItem: updated });
   });
 
@@ -3728,6 +3943,7 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'السؤال غير موجود.' });
       return;
     }
+    scheduleCloudSyncForUser(target.ownerId);
     res.json({ ok: true });
   });
 
@@ -3769,6 +3985,7 @@ async function startServer(): Promise<void> {
       return r;
     });
 
+    scheduleCloudSyncForUser(updated.ownerId);
     res.json({
       restaurant: {
         ...updated,
@@ -3779,6 +3996,7 @@ async function startServer(): Promise<void> {
 
   // Categories CRUD
   app.post('/api/categories', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
     const name = sanitizeString(req.body?.name, 60);
     const nameEn = sanitizeString(req.body?.nameEn, 60) || name;
@@ -3836,6 +4054,12 @@ async function startServer(): Promise<void> {
       draft.categories.push(category);
     });
 
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      1500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
     res.status(201).json({ category });
   });
 
@@ -3875,6 +4099,7 @@ async function startServer(): Promise<void> {
       }
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ category: updated });
   });
 
@@ -3901,11 +4126,13 @@ async function startServer(): Promise<void> {
       draft.menuItems = draft.menuItems.filter((i) => i.categoryId !== id);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ deleted: true });
   });
 
   // Menu Items CRUD
   app.post('/api/items', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
     const categoryId = sanitizeString(req.body?.categoryId, 60);
     const name = sanitizeString(req.body?.name, 90);
@@ -4014,10 +4241,17 @@ async function startServer(): Promise<void> {
       draft.menuItems.push(item);
     });
 
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      1500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
     res.status(201).json({ item });
   });
 
   app.patch('/api/items/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const id = sanitizeString(req.params.id, 60);
     const db = readDb();
     const existing = db.menuItems.find((i) => i.id === id);
@@ -4125,6 +4359,12 @@ async function startServer(): Promise<void> {
       return target;
     });
 
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      1500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
     res.json({ item: updated });
   });
 
@@ -4150,6 +4390,7 @@ async function startServer(): Promise<void> {
       draft.menuItems = draft.menuItems.filter((i) => i.id !== id);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ deleted: true });
   });
 
@@ -4212,6 +4453,7 @@ async function startServer(): Promise<void> {
       draft.tables.push(table);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.status(201).json({ table });
   });
 
@@ -4269,6 +4511,7 @@ async function startServer(): Promise<void> {
       return target;
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ table: updated });
   });
 
@@ -4294,6 +4537,7 @@ async function startServer(): Promise<void> {
       draft.tables = draft.tables.filter((t) => t.id !== id);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ deleted: true });
   });
 
@@ -4336,6 +4580,7 @@ async function startServer(): Promise<void> {
       return tbl;
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ table: updatedTable, released: true });
   });
 
@@ -4504,6 +4749,7 @@ async function startServer(): Promise<void> {
         target.printerPairingToken = tokenCode;
       }
     });
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ pairingToken: tokenCode });
   });
 
@@ -4565,6 +4811,7 @@ async function startServer(): Promise<void> {
       }
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.status(201).json({ job });
   });
 
@@ -4632,6 +4879,7 @@ async function startServer(): Promise<void> {
       }
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ ok: true, jobId });
   });
 
@@ -4795,6 +5043,7 @@ async function startServer(): Promise<void> {
       return target;
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ order: updated });
   });
 
@@ -4848,6 +5097,7 @@ async function startServer(): Promise<void> {
       return target;
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ reservation: updated });
   });
 
@@ -4869,6 +5119,7 @@ async function startServer(): Promise<void> {
       }
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ ok: true });
   });
 
@@ -4891,6 +5142,7 @@ async function startServer(): Promise<void> {
       draft.notifications = draft.notifications.filter((n) => n.id !== id);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ deleted: true });
   });
 
@@ -4908,6 +5160,7 @@ async function startServer(): Promise<void> {
       draft.notifications = draft.notifications.filter((n) => n.restaurantId !== rest.id);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ cleared: true });
   });
 
@@ -5012,6 +5265,7 @@ async function startServer(): Promise<void> {
       draft.supervisors.push(supervisor);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.status(201).json({ supervisor });
   });
 
@@ -5070,6 +5324,7 @@ async function startServer(): Promise<void> {
       return sup;
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ supervisor: updated });
   });
 
@@ -5091,6 +5346,7 @@ async function startServer(): Promise<void> {
       draft.supervisors = draft.supervisors.filter((s) => s.id !== id);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ deleted: true });
   });
 
@@ -5128,6 +5384,7 @@ async function startServer(): Promise<void> {
       return sup;
     });
 
+    scheduleCloudSyncForUser(target.ownerId);
     res.json({ supervisor: updated });
   });
 
@@ -5170,6 +5427,7 @@ async function startServer(): Promise<void> {
       draft.waiters.push(waiter);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.status(201).json({ waiter });
   });
 
@@ -5191,6 +5449,7 @@ async function startServer(): Promise<void> {
       draft.waiters = draft.waiters.filter((w) => w.id !== id);
     });
 
+    scheduleCloudSyncForUser(rest.ownerId);
     res.json({ deleted: true });
   });
 
@@ -5372,6 +5631,7 @@ async function startServer(): Promise<void> {
 
   // PayPal Capture Order & Activate Subscription
   app.post('/api/paypal/capture-order', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const orderId = sanitizeString(req.body?.orderId, 80);
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
     const planCheck = isValidPlanAndCycle(String(req.body?.planId || ''), String(req.body?.billingCycle || ''));
@@ -5395,6 +5655,12 @@ async function startServer(): Promise<void> {
         orderId,
         planCheck,
       });
+      await awaitCloudSyncBounded(
+        req.auth!.sub,
+        2500,
+        fbSess?.firebaseUid,
+        fbSess?.idToken
+      );
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -5435,6 +5701,10 @@ async function startServer(): Promise<void> {
       draft.platformSettings.adminSalt = salt;
       draft.platformSettings.updatedAt = new Date().toISOString();
     });
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+    }
 
     const token = signToken({ sub: 'platform_admin', email: 'admin@menuplus', role: 'platform_admin' });
     res.status(201).json({ token });
@@ -5517,6 +5787,10 @@ async function startServer(): Promise<void> {
       draft.platformSettings.adminSalt = salt;
       draft.platformSettings.updatedAt = new Date().toISOString();
     });
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+    }
 
     const token = signToken({ sub: 'platform_admin', email: 'admin@menuplus', role: 'platform_admin' });
     res.json({ ok: true, token });
@@ -5576,6 +5850,11 @@ async function startServer(): Promise<void> {
       s.updatedAt = new Date().toISOString();
       return s;
     });
+
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+    }
 
     res.json({
       updatedAt: updated.updatedAt,
@@ -5723,6 +6002,7 @@ async function startServer(): Promise<void> {
       return target;
     });
 
+    await awaitCloudSyncBounded(updated.ownerId, 2000);
     res.json({ restaurant: updated });
   });
 

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight,
   Banknote,
   BellRing,
   Calendar,
@@ -74,7 +73,6 @@ interface PublicMenuViewProps {
   lang: Language;
   googleMapsApiKey?: string;
   onToggleLang: () => void;
-  onBackHome: () => void;
 }
 
 const ACCENT_MAP: Record<AccentTheme, { primary: string; border: string; text: string; bgSoft: string }> = {
@@ -291,7 +289,6 @@ export function PublicMenuView({
   lang,
   googleMapsApiKey,
   onToggleLang,
-  onBackHome,
 }: PublicMenuViewProps) {
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [categories, setCategories] = useState<MenuCategory[]>([]);
@@ -707,15 +704,14 @@ export function PublicMenuView({
 
   if (error || !restaurant) {
     return (
-      <div className="min-h-screen bg-[#090807] flex flex-col items-center justify-center p-6 text-center space-y-4">
-        <p className="text-lg text-[#F5EFE6]">{error || 'Menu not found'}</p>
-        <button
-          type="button"
-          onClick={onBackHome}
-          className="px-5 py-2.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold"
-        >
-          {isAr ? 'العودة إلى Menu Plus' : 'Back to Menu Plus'}
-        </button>
+      <div className="min-h-screen bg-[#090807] flex flex-col items-center justify-center p-6 text-center space-y-3">
+        <UtensilsCrossed className="w-9 h-9 text-[#D4AF6A]/70" />
+        <p className="text-lg text-[#F5EFE6]">{error || (isAr ? 'القائمة غير متوفرة حالياً' : 'Menu not found')}</p>
+        <p className="text-xs text-[#A89D8D]">
+          {isAr
+            ? 'يرجى التأكد من رابط المنيو أو مسح رمز QR الخاص بالمطعم.'
+            : 'Please check the menu link or scan the restaurant QR code again.'}
+        </p>
       </div>
     );
   }
@@ -758,17 +754,13 @@ export function PublicMenuView({
       className={`min-h-screen pb-28 transition-colors overflow-x-hidden ${isLight ? 'text-neutral-900' : 'text-[#F5EFE6]'}`}
       style={{ backgroundColor: bgHex }}
     >
-      {/* Top return & track order bar */}
+      {/* Top restaurant bar & order tracking */}
       <div className={`border-b backdrop-blur-sm no-print ${topBarClass}`}>
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onBackHome}
-            className={`inline-flex items-center gap-2 text-xs hover:opacity-80 whitespace-nowrap ${subText}`}
-          >
-            <ArrowRight className="w-4 h-4" />
-            <span>{isAr ? 'العودة لمنصة Menu Plus' : 'Back to Menu Plus'}</span>
-          </button>
+          <div className={`inline-flex items-center gap-2 text-xs font-bold truncate ${subText}`}>
+            <UtensilsCrossed className={`w-4 h-4 shrink-0 ${theme.text}`} />
+            <span className="truncate">{isAr ? restaurant.name : restaurant.nameEn || restaurant.name}</span>
+          </div>
 
           <div className="flex items-center gap-3">
             <button
@@ -2267,17 +2259,13 @@ export function PublicMenuView({
         </section>
       )}
 
-      {/* Conditional Powered By Footer: shown only during 7-day trial / unsubscribed, hidden when paid */}
+      {/* Conditional Powered By Footer: shown only during 7-day trial / unsubscribed, hidden when paid; non-clickable text */}
       {restaurant.subscriptionStatus !== 'active' && (
         <footer className={`max-w-5xl mx-auto px-4 sm:px-6 pt-6 pb-8 border-t text-center no-print ${borderLine}`}>
-          <button
-            type="button"
-            onClick={onBackHome}
-            className={`inline-flex items-center gap-1.5 text-xs hover:underline ${subText}`}
-          >
+          <div className={`inline-flex items-center gap-1.5 text-xs ${subText}`}>
             <span>{isAr ? 'طُوّر بواسطة' : 'Powered by'}</span>
             <span className={`font-bold font-display-serif ${theme.text}`}>Menu Plus</span>
-          </button>
+          </div>
         </footer>
       )}
 

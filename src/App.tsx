@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   acceptSupervisorInvite,
+  authFirebase,
   backupWorkspaceToCloud,
   capturePayPalOrder,
   fetchMyWorkspace,
   fetchPublicConfig,
+  registerFirebaseTokenGetter,
+  registerSessionRecoveryHandler,
 } from './lib/api';
+import {
+  cacheFirebaseConfig,
+  getActiveFirebaseIdToken,
+  initFirebaseRuntime,
+  signOutFirebaseRuntime,
+} from './lib/firebaseClient';
 import type {
   BillingCycle,
   CustomerOrder,
@@ -85,6 +94,7 @@ function extractSinglePathMenuSlug(pathname: string): string | null {
 export default function App() {
   const [lang, setLang] = useState<Language>('ar');
   const [config, setConfig] = useState<PublicPlatformConfig>(DEFAULT_CONFIG);
+  const [configLoaded, setConfigLoaded] = useState(false);
 
   const [token, setToken] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -275,8 +285,14 @@ export default function App() {
     try {
       const data = await fetchPublicConfig();
       setConfig(data);
+      if (data.firebaseConfigPreview) {
+        cacheFirebaseConfig(data.firebaseConfigPreview);
+        void initFirebaseRuntime(data.firebaseConfigPreview);
+      }
     } catch {
       // Keep default fallback config
+    } finally {
+      setConfigLoaded(true);
     }
   }, []);
 
@@ -284,75 +300,154 @@ export default function App() {
     refreshConfig();
   }, [refreshConfig]);
 
-  const loadWorkspace = useCallback(async (authToken: string, restId?: string) => {
-    const data = await fetchMyWorkspace(authToken, restId);
-    setUser(data.user);
-    setRestaurants(data.restaurants || []);
-    setRestaurant(data.activeRestaurant);
-    if (data.activeRestaurant) {
-      setSelectedRestaurantId(data.activeRestaurant.id);
+  useEffect(() => {
+    if (config.firebaseConfigPreview) {
+      cacheFirebaseConfig(config.firebaseConfigPreview);
+      void initFirebaseRuntime(config.firebaseConfigPreview);
+    }
+  }, [config.firebaseConfigPreview]);
+
+  const recoverSessionWithFirebase = useCallback(async (): Promise<string | null> => {
+    const fbIdToken = await getActiveFirebaseIdToken(true, config.firebaseConfigPreview);
+    if (!fbIdToken) return null;
+    try {
+      const res = await authFirebase({
+        idToken: fbIdToken,
+        flow: 'login',
+      });
       try {
-        window.localStorage.setItem(SELECTED_REST_KEY, data.activeRestaurant.id);
+        window.localStorage.setItem(AUTH_TOKEN_KEY, res.token);
       } catch {
         // Ignore storage errors
       }
+      setToken(res.token);
+      setUser(res.user);
+      return res.token;
+    } catch {
+      return null;
     }
-    setCategories(data.categories);
-    setItems(data.items);
-    setPayments(data.payments);
-    setTables(data.tables || []);
-    setOrders(data.orders || []);
-    setReservations(data.reservations || []);
-    setNotifications(data.notifications || []);
-    setReviews(data.reviews || []);
-    setFoodFaqs(data.foodFaqs || []);
-    setSupervisors(data.supervisors || []);
-    setSupervisorPermissions(data.supervisorPermissions || null);
-    setWaiters(data.waiters || []);
-    setIsOwner(data.isOwner !== false);
-    setTrialDaysRemaining(data.trialDaysRemaining ?? 7);
-    setIsSubscriptionExpired(Boolean(data.isSubscriptionExpired));
+  }, [config.firebaseConfigPreview]);
 
-    // Best-effort non-blocking cloud backup to Firebase Firestore when signed in via Firebase Auth
-    void Promise.all([import('firebase/app'), import('firebase/auth')])
-      .then(async ([{ getApps }, { getAuth }]) => {
-        const existing = getApps().find((a) => a.name === 'menuplus-runtime');
-        const currentUser = existing ? getAuth(existing).currentUser : null;
-        if (!currentUser) return;
-        const fbIdToken = await currentUser.getIdToken().catch(() => '');
-        if (fbIdToken) {
-          await backupWorkspaceToCloud(authToken, fbIdToken).catch(() => undefined);
-        }
-      })
-      .catch(() => undefined);
-  }, []);
-
-  // Restore saved session on browser reload
   useEffect(() => {
-    if (!token || user) {
+    registerFirebaseTokenGetter(() =>
+      getActiveFirebaseIdToken(false, config.firebaseConfigPreview)
+    );
+    registerSessionRecoveryHandler(recoverSessionWithFirebase);
+    return () => {
+      registerFirebaseTokenGetter(null);
+      registerSessionRecoveryHandler(null);
+    };
+  }, [config.firebaseConfigPreview, recoverSessionWithFirebase]);
+
+  const loadWorkspace = useCallback(
+    async (authToken: string, restId?: string) => {
+      const data = await fetchMyWorkspace(authToken, restId);
+      setUser(data.user);
+      setRestaurants(data.restaurants || []);
+      setRestaurant(data.activeRestaurant);
+      if (data.activeRestaurant) {
+        setSelectedRestaurantId(data.activeRestaurant.id);
+        try {
+          window.localStorage.setItem(SELECTED_REST_KEY, data.activeRestaurant.id);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      setCategories(data.categories);
+      setItems(data.items);
+      setPayments(data.payments);
+      setTables(data.tables || []);
+      setOrders(data.orders || []);
+      setReservations(data.reservations || []);
+      setNotifications(data.notifications || []);
+      setReviews(data.reviews || []);
+      setFoodFaqs(data.foodFaqs || []);
+      setSupervisors(data.supervisors || []);
+      setSupervisorPermissions(data.supervisorPermissions || null);
+      setWaiters(data.waiters || []);
+      setIsOwner(data.isOwner !== false);
+      setTrialDaysRemaining(data.trialDaysRemaining ?? 7);
+      setIsSubscriptionExpired(Boolean(data.isSubscriptionExpired));
+
+      // Best-effort non-blocking cloud backup to Firebase Firestore when signed in via Firebase Auth
+      void getActiveFirebaseIdToken(false, config.firebaseConfigPreview)
+        .then(async (fbIdToken) => {
+          if (fbIdToken) {
+            await backupWorkspaceToCloud(authToken, fbIdToken).catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [config.firebaseConfigPreview]
+  );
+
+  // Restore saved session on browser reload (and recover seamlessly from Firebase Auth if server restarted)
+  useEffect(() => {
+    if (user) {
       setSessionBooting(false);
       return;
     }
+    const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const qs = new URLSearchParams(window.location.search);
+    const hasPublicRoute =
+      isAdminPath(p) ||
+      qs.get('admin') === '1' ||
+      p === '/terms' ||
+      p === '/privacy' ||
+      Boolean(qs.get('menu')) ||
+      Boolean(qs.get('driver')) ||
+      Boolean(qs.get('printer_bridge')) ||
+      Boolean(extractSinglePathMenuSlug(window.location.pathname));
+
+    if (!token) {
+      if (!configLoaded || hasPublicRoute) {
+        setSessionBooting(false);
+        return;
+      }
+      let cancelled = false;
+      (async () => {
+        try {
+          const recovered = await recoverSessionWithFirebase();
+          if (cancelled || !recovered) return;
+          await loadWorkspace(recovered, selectedRestaurantId);
+          if (!cancelled && !hasPublicRoute) {
+            setView('dashboard');
+          }
+        } catch {
+          // Stay on landing if silent restore is unavailable
+        } finally {
+          if (!cancelled) setSessionBooting(false);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+
     let active = true;
-    loadWorkspace(token, selectedRestaurantId)
-      .then(() => {
+    setSessionBooting(true);
+    (async () => {
+      try {
+        await loadWorkspace(token, selectedRestaurantId);
         if (!active) return;
-        const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-        const qs = new URLSearchParams(window.location.search);
-        const hasPublicRoute =
-          isAdminPath(p) ||
-          qs.get('admin') === '1' ||
-          p === '/terms' ||
-          p === '/privacy' ||
-          Boolean(qs.get('menu')) ||
-          Boolean(qs.get('driver')) ||
-          Boolean(qs.get('printer_bridge')) ||
-          Boolean(extractSinglePathMenuSlug(window.location.pathname));
         if (!hasPublicRoute) {
           setView('dashboard');
         }
-      })
-      .catch(() => {
+      } catch {
+        // Fallback: wait for config if needed and try explicit Firebase session recovery once
+        const recoveredToken = await recoverSessionWithFirebase();
+        if (recoveredToken && active) {
+          try {
+            await loadWorkspace(recoveredToken, selectedRestaurantId);
+            if (!active) return;
+            if (!hasPublicRoute) {
+              setView('dashboard');
+            }
+            return;
+          } catch {
+            // Fall through to clean sign-out state if recovery also fails
+          }
+        }
         if (!active) return;
         setToken(null);
         setUser(null);
@@ -364,14 +459,21 @@ export default function App() {
           // Ignore storage errors
         }
         setView((cur) => (cur === 'dashboard' ? 'landing' : cur));
-      })
-      .finally(() => {
+      } finally {
         if (active) setSessionBooting(false);
-      });
+      }
+    })();
     return () => {
       active = false;
     };
-  }, [token, user, selectedRestaurantId, loadWorkspace]);
+  }, [
+    token,
+    user,
+    configLoaded,
+    selectedRestaurantId,
+    loadWorkspace,
+    recoverSessionWithFirebase,
+  ]);
 
   // Automatically finalize PayPal capture if mobile/external browser returned to the app
   useEffect(() => {
@@ -474,8 +576,20 @@ export default function App() {
     setView('dashboard');
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     const activeToken = token;
+    if (activeToken) {
+      const fbIdToken = await getActiveFirebaseIdToken(false, config.firebaseConfigPreview).catch(
+        () => ''
+      );
+      if (fbIdToken) {
+        await Promise.race([
+          backupWorkspaceToCloud(activeToken, fbIdToken).catch(() => undefined),
+          new Promise((r) => setTimeout(r, 1500)),
+        ]);
+      }
+    }
+    await signOutFirebaseRuntime(config.firebaseConfigPreview);
     try {
       window.localStorage.removeItem(AUTH_TOKEN_KEY);
       window.localStorage.removeItem(SELECTED_REST_KEY);
@@ -484,20 +598,6 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-    void Promise.all([import('firebase/app'), import('firebase/auth')])
-      .then(async ([{ getApps }, { getAuth, signOut }]) => {
-        const existing = getApps().find((a) => a.name === 'menuplus-runtime');
-        if (!existing) return;
-        const auth = getAuth(existing);
-        if (activeToken && auth.currentUser) {
-          const fbIdToken = await auth.currentUser.getIdToken().catch(() => '');
-          if (fbIdToken) {
-            await backupWorkspaceToCloud(activeToken, fbIdToken).catch(() => undefined);
-          }
-        }
-        await signOut(auth);
-      })
-      .catch(() => undefined);
     setToken(null);
     setUser(null);
     setRestaurants([]);
@@ -653,15 +753,6 @@ export default function App() {
           lang={lang}
           googleMapsApiKey={config.googleMapsApiKey}
           onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
-          onBackHome={() => {
-            if (
-              window.location.search.includes('menu=') ||
-              extractSinglePathMenuSlug(window.location.pathname)
-            ) {
-              window.history.replaceState({}, '', '/');
-            }
-            setView(user && restaurant ? 'dashboard' : 'landing');
-          }}
         />
       ) : view === 'dashboard' && sessionBooting ? (
         <div className="min-h-screen bg-[#090807] text-[#F5EFE6] flex flex-col items-center justify-center gap-4 p-6">

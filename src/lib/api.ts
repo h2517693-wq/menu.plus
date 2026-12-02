@@ -30,10 +30,38 @@ import type {
   TableType,
 } from '../types';
 
+type FirebaseTokenGetter = () => Promise<string>;
+type SessionRecoveryHandler = () => Promise<string | null>;
+
+let firebaseTokenGetter: FirebaseTokenGetter | null = null;
+let sessionRecoveryHandler: SessionRecoveryHandler | null = null;
+let inFlightRecovery: Promise<string | null> | null = null;
+
+export function registerFirebaseTokenGetter(fn: FirebaseTokenGetter | null) {
+  firebaseTokenGetter = fn;
+}
+
+export function registerSessionRecoveryHandler(fn: SessionRecoveryHandler | null) {
+  sessionRecoveryHandler = fn;
+}
+
+async function runCoalescedRecovery(): Promise<string | null> {
+  if (!sessionRecoveryHandler) return null;
+  if (!inFlightRecovery) {
+    inFlightRecovery = sessionRecoveryHandler()
+      .catch(() => null)
+      .finally(() => {
+        inFlightRecovery = null;
+      });
+  }
+  return inFlightRecovery;
+}
+
 async function apiRequest<T>(
   url: string,
   options: RequestInit = {},
-  token?: string | null
+  token?: string | null,
+  _retried = false
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body) {
@@ -41,10 +69,32 @@ async function apiRequest<T>(
   }
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+    if (firebaseTokenGetter && !url.startsWith('/api/admin/') && !headers.has('X-Firebase-Id-Token')) {
+      const fbToken = await firebaseTokenGetter().catch(() => '');
+      if (fbToken) {
+        headers.set('X-Firebase-Id-Token', fbToken);
+      }
+    }
   }
   const res = await fetch(url, { ...options, headers });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
+    const canRecover =
+      Boolean(token) &&
+      !_retried &&
+      Boolean(sessionRecoveryHandler) &&
+      !url.startsWith('/api/admin/') &&
+      !url.startsWith('/api/auth/firebase') &&
+      (res.status === 401 ||
+        (res.status === 404 &&
+          typeof data.error === 'string' &&
+          data.error.includes('الحساب غير موجود')));
+    if (canRecover) {
+      const recoveredToken = await runCoalescedRecovery();
+      if (recoveredToken) {
+        return apiRequest<T>(url, options, recoveredToken, true);
+      }
+    }
     throw new Error(data.error || 'حدث خطأ غير متوقع في الخادم.');
   }
   return data;

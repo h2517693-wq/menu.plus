@@ -591,12 +591,25 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
   };
 }
 
+const DB_BACKUP_FILE = path.join(DATA_DIR, 'menuplus.json.backup');
+
 export function readDb(): DatabaseSchema {
   if (cachedDb) {
     return cachedDb;
   }
   ensureDataDir();
   if (!fs.existsSync(DB_FILE)) {
+    if (fs.existsSync(DB_BACKUP_FILE)) {
+      try {
+        const rawBak = fs.readFileSync(DB_BACKUP_FILE, 'utf-8');
+        const restored = normalizeSchema(JSON.parse(rawBak) as Partial<DatabaseSchema>);
+        writeDbSync(restored);
+        cachedDb = restored;
+        return cachedDb;
+      } catch {
+        // Fall through carefully
+      }
+    }
     const initial = buildInitialSeed();
     writeDbSync(initial);
     cachedDb = initial;
@@ -608,6 +621,24 @@ export function readDb(): DatabaseSchema {
     cachedDb = parsed;
     return cachedDb;
   } catch {
+    // Preserve unreadable file for safety instead of silently destroying it
+    try {
+      const corruptCopy = path.join(DATA_DIR, `menuplus.corrupt.${Date.now()}.json`);
+      fs.copyFileSync(DB_FILE, corruptCopy);
+    } catch {
+      // Ignore backup copy error
+    }
+    if (fs.existsSync(DB_BACKUP_FILE)) {
+      try {
+        const rawBak = fs.readFileSync(DB_BACKUP_FILE, 'utf-8');
+        const restored = normalizeSchema(JSON.parse(rawBak) as Partial<DatabaseSchema>);
+        writeDbSync(restored);
+        cachedDb = restored;
+        return cachedDb;
+      } catch {
+        // Fall through
+      }
+    }
     const initial = buildInitialSeed();
     writeDbSync(initial);
     cachedDb = initial;
@@ -615,11 +646,69 @@ export function readDb(): DatabaseSchema {
   }
 }
 
+export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): DatabaseSchema {
+  const local = readDb();
+  const normalizedCloud = normalizeSchema(cloudPartial);
+
+  const upsertList = <T extends { id: string }>(target: T[], incoming: T[]): T[] => {
+    const map = new Map<string, T>();
+    for (const item of target) {
+      if (item?.id) map.set(item.id, item);
+    }
+    for (const item of incoming) {
+      if (item?.id) map.set(item.id, item);
+    }
+    return Array.from(map.values());
+  };
+
+  const merged: DatabaseSchema = {
+    users: upsertList(local.users, normalizedCloud.users),
+    restaurants: upsertList(local.restaurants, normalizedCloud.restaurants),
+    categories: upsertList(local.categories, normalizedCloud.categories),
+    menuItems: upsertList(local.menuItems, normalizedCloud.menuItems),
+    payments: upsertList(local.payments, normalizedCloud.payments),
+    tables: upsertList(local.tables, normalizedCloud.tables),
+    orders: upsertList(local.orders, normalizedCloud.orders),
+    reservations: upsertList(local.reservations, normalizedCloud.reservations),
+    notifications: upsertList(local.notifications, normalizedCloud.notifications),
+    supervisors: upsertList(local.supervisors, normalizedCloud.supervisors),
+    waiters: upsertList(local.waiters, normalizedCloud.waiters),
+    printJobs: upsertList(local.printJobs, normalizedCloud.printJobs),
+    reviews: upsertList(local.reviews, normalizedCloud.reviews),
+    foodFaqs: upsertList(local.foodFaqs, normalizedCloud.foodFaqs),
+    platformSettings: {
+      ...local.platformSettings,
+      ...normalizedCloud.platformSettings,
+      sessionSecret:
+        normalizedCloud.platformSettings.sessionSecret &&
+        normalizedCloud.platformSettings.sessionSecret.length >= 16
+          ? normalizedCloud.platformSettings.sessionSecret
+          : local.platformSettings.sessionSecret,
+      adminPasscodeHash:
+        normalizedCloud.platformSettings.adminPasscodeHash ||
+        local.platformSettings.adminPasscodeHash,
+      adminSalt:
+        normalizedCloud.platformSettings.adminSalt || local.platformSettings.adminSalt,
+    },
+  };
+  cachedDb = normalizeSchema(merged);
+  writeDbSync(cachedDb);
+  return cachedDb;
+}
+
 function writeDbSync(data: DatabaseSchema): void {
   ensureDataDir();
+  const serialized = JSON.stringify(data, null, 2);
   const tmpFile = `${DB_FILE}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+  fs.writeFileSync(tmpFile, serialized, 'utf-8');
   fs.renameSync(tmpFile, DB_FILE);
+  try {
+    const tmpBak = `${DB_BACKUP_FILE}.${crypto.randomUUID()}.tmp`;
+    fs.writeFileSync(tmpBak, serialized, 'utf-8');
+    fs.renameSync(tmpBak, DB_BACKUP_FILE);
+  } catch {
+    // Non-fatal rolling backup failure
+  }
 }
 
 export async function mutateDb<T>(mutator: (db: DatabaseSchema) => T | Promise<T>): Promise<T> {

@@ -24,6 +24,7 @@ import {
   checkAuthEmail,
   completeAuthOnboarding,
 } from '../lib/api';
+import { getFirebaseAuthRuntime } from '../lib/firebaseClient';
 import { CountryCodePicker } from './CountryCodePicker';
 import {
   BUSINESS_ACTIVITIES,
@@ -69,15 +70,7 @@ function cleanEnvStr(val?: string): string {
   return (val || '').trim().replace(/^['"]|['"]$/g, '').trim();
 }
 
-async function getFirebaseClientAuth(cfg: NonNullable<PublicPlatformConfig['firebaseConfigPreview']>) {
-  const { getApps, initializeApp } = await import('firebase/app');
-  const { browserLocalPersistence, getAuth, setPersistence } = await import('firebase/auth');
-  const existing = getApps().find((a) => a.name === 'menuplus-runtime');
-  const app = existing || initializeApp(cfg, 'menuplus-runtime');
-  const auth = getAuth(app);
-  await setPersistence(auth, browserLocalPersistence).catch(() => undefined);
-  return auth;
-}
+const getFirebaseClientAuth = getFirebaseAuthRuntime;
 
 function buildFullPhone(dialCode: string, localNumber: string): string {
   const digits = localNumber.trim().replace(/^0+/, '');
