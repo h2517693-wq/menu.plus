@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
+  Check,
   CheckCircle2,
   Circle,
+  Copy,
   DollarSign,
   Eye,
   EyeOff,
   FileDown,
   Globe,
   KeyRound,
+  Link2,
+  Loader2,
   MessageCircle,
   RefreshCw,
   Search,
@@ -34,6 +38,7 @@ import type { AdminOverviewResponse, Language, PlanId, PublicPlatformConfig } fr
 
 interface AdminIntegrationsModalProps {
   open: boolean;
+  standalone?: boolean;
   lang: Language;
   config: PublicPlatformConfig;
   onClose: () => void;
@@ -49,6 +54,7 @@ function cleanWaDigits(phone?: string): string {
 
 export function AdminIntegrationsModal({
   open,
+  standalone = false,
   lang,
   config,
   onClose,
@@ -89,6 +95,11 @@ export function AdminIntegrationsModal({
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [refreshStatus, setRefreshStatus] = useState<{
+    type: 'idle' | 'loading' | 'updated' | 'up_to_date';
+    text: string;
+  }>({ type: 'idle', text: '' });
+  const [copiedExternalUrl, setCopiedExternalUrl] = useState(false);
 
   const prevCountsRef = useRef<{ payments: number; users: number } | null>(null);
 
@@ -109,7 +120,7 @@ export function AdminIntegrationsModal({
   }, [open, config]);
 
   const loadOverview = useCallback(
-    async (tok: string, allowAlertSound = false) => {
+    async (tok: string, allowAlertSound = false): Promise<AdminOverviewResponse | null> => {
       try {
         setOverviewError('');
         const data = await fetchAdminOverview(tok);
@@ -132,8 +143,10 @@ export function AdminIntegrationsModal({
           setPaypalDetached(Boolean(data.settings.paypalDetached));
           setMapsDetached(Boolean(data.settings.mapsDetached));
         }
+        return data;
       } catch (err) {
         setOverviewError(err instanceof Error ? err.message : 'Failed to load admin overview.');
+        return null;
       }
     },
     [soundEnabled]
@@ -206,7 +219,82 @@ export function AdminIntegrationsModal({
   if (!open) return null;
 
   const isAr = lang === 'ar';
-  const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'yourdomain.com';
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'menuplus.online';
+  const externalAdminUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/platform-admin`
+      : 'https://menuplus.online/platform-admin';
+
+  const handleManualRefresh = async () => {
+    if (!adminToken || overviewLoading) return;
+    const prevUsers = overview?.summary.totalUsers ?? 0;
+    const prevRestaurants = overview?.summary.totalRestaurants ?? 0;
+    const prevPayments = overview?.summary.totalPaymentsCount ?? 0;
+    const prevRevenue = overview?.summary.totalNetRevenue ?? 0;
+
+    setOverviewLoading(true);
+    setRefreshStatus({
+      type: 'loading',
+      text: isAr
+        ? 'جاري فحص التحديثات وجلب أحدث بيانات المشتركين والمدفوعات...'
+        : 'Checking for updates and fetching latest subscribers & payments...',
+    });
+
+    try {
+      const [freshOverview] = await Promise.all([
+        loadOverview(adminToken, true),
+        onConfigUpdated(),
+        new Promise((resolve) => setTimeout(resolve, 450)),
+      ]);
+
+      if (!freshOverview) {
+        setRefreshStatus({ type: 'idle', text: '' });
+        return;
+      }
+
+      const diffUsers = freshOverview.summary.totalUsers - prevUsers;
+      const diffRestaurants = freshOverview.summary.totalRestaurants - prevRestaurants;
+      const diffPayments = freshOverview.summary.totalPaymentsCount - prevPayments;
+      const diffRevenue = Number((freshOverview.summary.totalNetRevenue - prevRevenue).toFixed(2));
+      const nowTime = new Date().toLocaleTimeString(isAr ? 'ar-AE' : 'en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+
+      if (diffUsers > 0 || diffRestaurants > 0 || diffPayments > 0 || diffRevenue > 0) {
+        const partsAr: string[] = [];
+        const partsEn: string[] = [];
+        if (diffUsers > 0) {
+          partsAr.push(`+${diffUsers} عميل جديد`);
+          partsEn.push(`+${diffUsers} new user(s)`);
+        }
+        if (diffRestaurants > 0) {
+          partsAr.push(`+${diffRestaurants} مطعم جديد`);
+          partsEn.push(`+${diffRestaurants} new restaurant(s)`);
+        }
+        if (diffPayments > 0) {
+          partsAr.push(`+${diffPayments} دفعة اشتراك (+$${diffRevenue.toFixed(2)})`);
+          partsEn.push(`+${diffPayments} payment(s) (+$${diffRevenue.toFixed(2)})`);
+        }
+        setRefreshStatus({
+          type: 'updated',
+          text: isAr
+            ? `تم التحديث (${nowTime}) — يوجد تحديث جديد: ${partsAr.join(' · ')}`
+            : `Updated (${nowTime}) — New activity: ${partsEn.join(' · ')}`,
+        });
+      } else {
+        setRefreshStatus({
+          type: 'up_to_date',
+          text: isAr
+            ? `تم التحديث (${nowTime}) — جميع البيانات محدثة الآن ولا توجد تحديثات جديدة إضافية.`
+            : `Refreshed (${nowTime}) — Everything is up to date.`,
+        });
+      }
+    } finally {
+      setOverviewLoading(false);
+    }
+  };
 
   const handleAdminAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -326,13 +414,9 @@ export function AdminIntegrationsModal({
         : 'Google Maps API (Connected)',
     },
     {
-      done: Boolean(config.geminiConfigured),
-      labelAr: config.geminiConfigured
-        ? 'المساعد الذكي Gemini AI (مفتاح GEMINI_API_KEY مفعّل)'
-        : 'المساعد الذكي Gemini AI (أضف GEMINI_API_KEY في متغيرات Render لتفعيله)',
-      labelEn: config.geminiConfigured
-        ? 'Gemini Smart Assistant (GEMINI_API_KEY configured)'
-        : 'Gemini Smart Assistant (Add GEMINI_API_KEY in Render Environment Variables)',
+      done: true,
+      labelAr: 'المساعد الذكي لإرشاد العملاء (مفعّل ومجاني بالكامل دون الحاجة لمفاتيح مدفوعة)',
+      labelEn: 'Smart Assistant Guide (Active & 100% Free — no paid API key required)',
     },
     {
       done: Boolean(whatsappChannelUrl.trim() && instagramUrl.trim()),
@@ -342,7 +426,13 @@ export function AdminIntegrationsModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-2.5 sm:p-4 overflow-y-auto overflow-x-hidden no-print">
+    <div
+      className={
+        standalone
+          ? 'min-h-screen bg-[#090807] flex items-start sm:items-center justify-center p-2.5 sm:p-6 overflow-y-auto overflow-x-hidden no-print'
+          : 'fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/80 p-2.5 sm:p-4 overflow-y-auto overflow-x-hidden no-print'
+      }
+    >
       <div
         className={`w-full ${
           adminToken ? 'max-w-6xl' : 'max-w-xl'
@@ -351,7 +441,8 @@ export function AdminIntegrationsModal({
         <button
           type="button"
           onClick={onClose}
-          aria-label={isAr ? 'إغلاق' : 'Close'}
+          title={standalone ? (isAr ? 'العودة للمنصة الرئيسية' : 'Return to Main Platform') : isAr ? 'إغلاق' : 'Close'}
+          aria-label={standalone ? (isAr ? 'العودة للمنصة الرئيسية' : 'Return to Main Platform') : isAr ? 'إغلاق' : 'Close'}
           className="absolute top-4 left-4 p-2 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612]"
         >
           <X className="w-5 h-5" />
@@ -361,7 +452,7 @@ export function AdminIntegrationsModal({
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#D4AF6A]">
               <Shield className="w-3.5 h-3.5" />
-              <span>{isAr ? 'لوحة تحكم مالك المنصة الخاصة (محجوبة عن العملاء)' : 'Private Platform Owner Console'}</span>
+              <span>{isAr ? 'رابط خارجي خاص بمالك المنصة فقط (مخفي عن العملاء)' : 'Private External Platform Owner Portal'}</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-bold text-[#F5EFE6] mt-0.5">
               {isAr ? 'إدارة المنصة والمشتركين وصافي الاشتراكات' : 'Platform Admin, Subscribers & Revenue'}
@@ -399,15 +490,54 @@ export function AdminIntegrationsModal({
 
               <button
                 type="button"
-                onClick={() => loadOverview(adminToken, false)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-xs text-[#E6DCCB] hover:border-[#D4AF6A]"
+                disabled={overviewLoading}
+                onClick={handleManualRefresh}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090807] border border-[#D4AF6A]/60 text-xs font-bold text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] disabled:opacity-75 transition-colors"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${overviewLoading ? 'animate-spin' : ''}`} />
-                <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+                <span>
+                  {overviewLoading
+                    ? isAr
+                      ? 'جاري التحديث...'
+                      : 'Updating...'
+                    : isAr
+                    ? 'تحديث'
+                    : 'Refresh'}
+                </span>
               </button>
             </div>
           )}
         </div>
+
+        {adminToken && refreshStatus.type !== 'idle' && (
+          <div
+            className={`mb-4 px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+              refreshStatus.type === 'loading'
+                ? 'bg-[#090807] border-[#D4AF6A]/50 text-[#D4AF6A]'
+                : refreshStatus.type === 'updated'
+                ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-200'
+                : 'bg-[#090807] border-[#29231B] text-[#E6DCCB]'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {refreshStatus.type === 'loading' ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#D4AF6A] shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span>{refreshStatus.text}</span>
+            </div>
+            {refreshStatus.type !== 'loading' && (
+              <button
+                type="button"
+                onClick={() => setRefreshStatus({ type: 'idle', text: '' })}
+                className="text-[11px] opacity-75 hover:opacity-100 px-2 py-0.5 rounded bg-black/30"
+              >
+                {isAr ? 'إغلاق' : 'Dismiss'}
+              </button>
+            )}
+          </div>
+        )}
 
         {!adminToken ? (
           forgotPasscodeMode ? (
@@ -1068,7 +1198,6 @@ export function AdminIntegrationsModal({
                         'PAYPAL_MODE=live',
                         'VITE_GOOGLE_MAPS_API_KEY',
                         'GOOGLE_MAPS_API_KEY',
-                        'GEMINI_API_KEY',
                         'SESSION_SECRET',
                         'ADMIN_PASSCODE',
                       ].map((keyName) => (
@@ -1080,6 +1209,45 @@ export function AdminIntegrationsModal({
                         </code>
                       ))}
                     </div>
+                  </div>
+                </section>
+
+                <section className="p-4 rounded-xl bg-[#090807] border border-[#D4AF6A]/35 space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#D4AF6A]">
+                    <Link2 className="w-4 h-4" />
+                    <span>
+                      {isAr
+                        ? 'الرابط الخارجي الخاص بإدارة المنصة (احفظه لديك — مخفي تماماً عن العملاء)'
+                        : 'Private External Admin URL (Bookmark this — hidden from customers)'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code
+                      dir="ltr"
+                      className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] text-xs font-mono-tabular text-[#F5EFE6] break-all select-all"
+                    >
+                      {externalAdminUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(externalAdminUrl).catch(() => undefined);
+                        setCopiedExternalUrl(true);
+                        setTimeout(() => setCopiedExternalUrl(false), 2200);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]"
+                    >
+                      {copiedExternalUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>
+                        {copiedExternalUrl
+                          ? isAr
+                            ? 'تم النسخ'
+                            : 'Copied'
+                          : isAr
+                          ? 'نسخ الرابط'
+                          : 'Copy Link'}
+                      </span>
+                    </button>
                   </div>
                 </section>
 

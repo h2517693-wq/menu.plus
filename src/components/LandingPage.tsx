@@ -58,7 +58,6 @@ interface LandingPageProps {
   onOpenDashboard: () => void;
   onOpenPublicMenu: (slug: string) => void;
   onOpenLegal?: (tab?: 'terms' | 'privacy' | 'payment') => void;
-  onOpenAdmin?: () => void;
 }
 
 type SimulatorMode = 'menu' | 'printer' | 'tables' | 'delivery';
@@ -396,7 +395,6 @@ export function LandingPage({
   onOpenDashboard,
   onOpenPublicMenu,
   onOpenLegal,
-  onOpenAdmin,
 }: LandingPageProps) {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
   const [demoRestaurant, setDemoRestaurant] = useState<Restaurant | null>(null);
@@ -1846,15 +1844,6 @@ export function LandingPage({
             >
               {isAr ? 'إنستغرام' : 'Instagram'}
             </a>
-            {onOpenAdmin && (
-              <button
-                type="button"
-                onClick={onOpenAdmin}
-                className="hover:text-[#D4AF6A] transition-colors opacity-75 hover:opacity-100"
-              >
-                {isAr ? 'إدارة المنصة' : 'Platform Admin'}
-              </button>
-            )}
           </div>
         </div>
       </footer>

@@ -54,11 +54,23 @@ const DEFAULT_CONFIG: PublicPlatformConfig = {
   envPasscodeActive: false,
 };
 
+function isAdminPath(pathname: string): boolean {
+  const lower = pathname.replace(/\/+$/, '').toLowerCase();
+  return lower === '/platform-admin' || lower === '/admin';
+}
+
 function extractSinglePathMenuSlug(pathname: string): string | null {
   const clean = pathname.replace(/\/+$/, '');
   if (!clean || clean === '/' || clean === '') return null;
   const lower = clean.toLowerCase();
-  if (lower === '/terms' || lower === '/privacy' || lower === '/api' || lower.startsWith('/api/')) {
+  if (
+    lower === '/terms' ||
+    lower === '/privacy' ||
+    lower === '/platform-admin' ||
+    lower === '/admin' ||
+    lower === '/api' ||
+    lower.startsWith('/api/')
+  ) {
     return null;
   }
   const seg = clean.replace(/^\/+/, '');
@@ -126,12 +138,14 @@ export default function App() {
     | 'printer_bridge'
     | 'legal_terms'
     | 'legal_privacy'
+    | 'platform_admin'
   >(() => {
     if (typeof window !== 'undefined') {
       const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      const params = new URLSearchParams(window.location.search);
+      if (isAdminPath(p) || params.get('admin') === '1') return 'platform_admin';
       if (p === '/terms') return 'legal_terms';
       if (p === '/privacy') return 'legal_privacy';
-      const params = new URLSearchParams(window.location.search);
       if (params.get('printer_bridge')) return 'printer_bridge';
       if (params.get('driver')) return 'driver_portal';
       if (params.get('menu') || extractSinglePathMenuSlug(window.location.pathname)) {
@@ -166,7 +180,6 @@ export default function App() {
   // Modals
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
-  const [integrationsOpen, setIntegrationsOpen] = useState(false);
   const [legalOpen, setLegalOpen] = useState(false);
   const [legalTab, setLegalTab] = useState<'terms' | 'privacy' | 'payment'>('terms');
   const [pendingPlan, setPendingPlan] = useState<{ planId: PlanId; cycle: BillingCycle } | null>(null);
@@ -199,7 +212,9 @@ export default function App() {
     const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     const pathMenuSlug = extractSinglePathMenuSlug(window.location.pathname);
 
-    if (cleanPath === '/terms') {
+    if (isAdminPath(cleanPath) || params.get('admin') === '1') {
+      setView('platform_admin');
+    } else if (cleanPath === '/terms') {
       setView('legal_terms');
     } else if (cleanPath === '/privacy') {
       setView('legal_privacy');
@@ -222,8 +237,6 @@ export default function App() {
       if (invMail) setInviteEmail(invMail);
       setAuthMode('register');
       setAuthModalOpen(true);
-    } else if (params.get('admin') === '1') {
-      setIntegrationsOpen(true);
     }
 
     const onPopState = () => {
@@ -231,7 +244,9 @@ export default function App() {
       const qs = new URLSearchParams(window.location.search);
       const slugFromPath = extractSinglePathMenuSlug(window.location.pathname);
       const slugFromQs = qs.get('menu');
-      if (p === '/terms') {
+      if (isAdminPath(p) || qs.get('admin') === '1') {
+        setView('platform_admin');
+      } else if (p === '/terms') {
         setView('legal_terms');
       } else if (p === '/privacy') {
         setView('legal_privacy');
@@ -241,7 +256,10 @@ export default function App() {
         setView('public_menu');
       } else {
         setView((cur) =>
-          cur === 'legal_terms' || cur === 'legal_privacy' || cur === 'public_menu'
+          cur === 'legal_terms' ||
+          cur === 'legal_privacy' ||
+          cur === 'public_menu' ||
+          cur === 'platform_admin'
             ? user && restaurant
               ? 'dashboard'
               : 'landing'
@@ -322,6 +340,8 @@ export default function App() {
         const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
         const qs = new URLSearchParams(window.location.search);
         const hasPublicRoute =
+          isAdminPath(p) ||
+          qs.get('admin') === '1' ||
           p === '/terms' ||
           p === '/privacy' ||
           Boolean(qs.get('menu')) ||
@@ -581,7 +601,19 @@ export default function App() {
         </div>
       )}
 
-      {view === 'legal_terms' || view === 'legal_privacy' ? (
+      {view === 'platform_admin' ? (
+        <AdminIntegrationsModal
+          open={true}
+          standalone={true}
+          lang={lang}
+          config={config}
+          onClose={() => {
+            window.history.pushState({}, '', '/');
+            setView(user && restaurant ? 'dashboard' : 'landing');
+          }}
+          onConfigUpdated={refreshConfig}
+        />
+      ) : view === 'legal_terms' || view === 'legal_privacy' ? (
         <LegalPageView
           page={view === 'legal_privacy' ? 'privacy' : 'terms'}
           lang={lang}
@@ -681,7 +713,6 @@ export default function App() {
           onOpenDashboard={() => setView('dashboard')}
           onOpenPublicMenu={openPublicMenu}
           onOpenLegal={handleOpenLegal}
-          onOpenAdmin={() => setIntegrationsOpen(true)}
         />
       )}
 
@@ -697,14 +728,6 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         onRequestOpen={() => setAuthModalOpen(true)}
         onSuccess={handleAuthSuccess}
-      />
-
-      <AdminIntegrationsModal
-        open={integrationsOpen}
-        lang={lang}
-        config={config}
-        onClose={() => setIntegrationsOpen(false)}
-        onConfigUpdated={refreshConfig}
       />
 
       <LegalPoliciesModal
