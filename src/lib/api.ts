@@ -16,6 +16,7 @@ import type {
   PlanId,
   PrinterConfig,
   PrinterPaperWidth,
+  PromoCode,
   PublicPlatformConfig,
   PublicUser,
   ReservationStatus,
@@ -988,16 +989,51 @@ export function clearAllNotifications(token: string, restaurantId: string): Prom
   );
 }
 
+export function validatePayPalPromo(
+  token: string,
+  payload: {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    promoCode: string;
+  }
+): Promise<{
+  valid: boolean;
+  code: string;
+  discountPercent: number;
+  originalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  note?: string;
+}> {
+  return apiRequest(
+    '/api/paypal/validate-promo',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
 export function createPayPalOrder(
   token: string,
   payload: {
     restaurantId: string;
     planId: PlanId;
     billingCycle: BillingCycle;
+    promoCode?: string;
     returnUrl?: string;
     cancelUrl?: string;
   }
-): Promise<{ orderId: string; approvalUrl: string | null; amount: number; mode: 'sandbox' | 'live' }> {
+): Promise<{
+  orderId: string;
+  approvalUrl: string | null;
+  amount: number;
+  originalAmount?: number;
+  discountPercent?: number;
+  promoCode?: string | null;
+  mode: 'sandbox' | 'live';
+}> {
   return apiRequest(
     '/api/paypal/create-order',
     {
@@ -1010,7 +1046,13 @@ export function createPayPalOrder(
 
 export function capturePayPalOrder(
   token: string,
-  payload: { orderId: string; restaurantId: string; planId: PlanId; billingCycle: BillingCycle }
+  payload: {
+    orderId: string;
+    restaurantId: string;
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    promoCode?: string;
+  }
 ): Promise<{ restaurant: Restaurant; payment: PaymentRecord }> {
   return apiRequest(
     '/api/paypal/capture-order',
@@ -1100,6 +1142,61 @@ export function adminUpdateRestaurant(
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+}
+
+export function adminCreatePromoCode(
+  adminToken: string,
+  payload: {
+    code: string;
+    discountPercent: number;
+    note?: string;
+    maxUses?: number | null;
+    expiresAt?: string | null;
+    active?: boolean;
+  }
+): Promise<{ promoCode: PromoCode; promoCodes: PromoCode[] }> {
+  return apiRequest(
+    '/api/admin/promo-codes',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+}
+
+export function adminUpdatePromoCode(
+  adminToken: string,
+  id: string,
+  payload: {
+    active?: boolean;
+    discountPercent?: number;
+    note?: string;
+    maxUses?: number | null;
+    expiresAt?: string | null;
+  }
+): Promise<{ promoCode: PromoCode; promoCodes: PromoCode[] }> {
+  return apiRequest(
+    `/api/admin/promo-codes/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+}
+
+export function adminDeletePromoCode(
+  adminToken: string,
+  id: string
+): Promise<{ ok: boolean; promoCodes: PromoCode[] }> {
+  return apiRequest(
+    `/api/admin/promo-codes/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
     },
     adminToken
   );

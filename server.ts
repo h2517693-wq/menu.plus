@@ -59,6 +59,7 @@ import {
   type PlanId,
   type PrinterConfig,
   type PrinterTriggerMode,
+  type PromoCode,
   type PublicPlatformConfig,
   type PublicUser,
   type ReservationStatus,
@@ -5468,17 +5469,155 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // PayPal Create Order (server-side price calculation + hosted checkout URL)
+  interface PendingPayPalOrderMeta {
+    restaurantId: string;
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    originalAmount: number;
+    finalAmount: number;
+    promoCode?: string;
+    discountPercent?: number;
+    createdAt: number;
+  }
+  const pendingPayPalOrders = new Map<string, PendingPayPalOrderMeta>();
+
+  function normalizePromoInput(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+  }
+
+  function computeDiscountedPlanAmount(
+    originalAmount: number,
+    discountPercent: number
+  ): { discountPercent: number; discountAmount: number; finalAmount: number } {
+    const pct = Math.min(95, Math.max(1, Math.round(discountPercent)));
+    const discountAmount = Number(((originalAmount * pct) / 100).toFixed(2));
+    const finalAmount = Math.max(0.5, Number((originalAmount - discountAmount).toFixed(2)));
+    return { discountPercent: pct, discountAmount, finalAmount };
+  }
+
+  function resolvePlanPricingWithPromo(
+    db: DatabaseSchema,
+    planIdRaw: string,
+    billingCycleRaw: string,
+    rawPromoCode?: unknown
+  ):
+    | {
+        ok: true;
+        planId: PlanId;
+        billingCycle: BillingCycle;
+        originalAmount: number;
+        discountAmount: number;
+        finalAmount: number;
+        discountPercent: number;
+        promo: PromoCode | null;
+      }
+    | { ok: false; error: string } {
+    const planCheck = isValidPlanAndCycle(planIdRaw, billingCycleRaw);
+    if (!planCheck) {
+      return { ok: false, error: 'الباقة أو دورة الفوترة غير صالحة.' };
+    }
+    const rawStr = typeof rawPromoCode === 'string' ? rawPromoCode.trim() : '';
+    if (!rawStr) {
+      return {
+        ok: true,
+        planId: planCheck.planId,
+        billingCycle: planCheck.billingCycle,
+        originalAmount: planCheck.amount,
+        discountAmount: 0,
+        finalAmount: planCheck.amount,
+        discountPercent: 0,
+        promo: null,
+      };
+    }
+
+    const code = normalizePromoInput(rawStr);
+    if (code.length < 3 || code !== rawStr.toUpperCase()) {
+      return { ok: false, error: 'صيغة كود الخصم غير صالحة.' };
+    }
+    const promo = (db.platformSettings.promoCodes || []).find(
+      (p) => p.code.toUpperCase() === code
+    );
+    if (!promo) {
+      return { ok: false, error: 'كود الخصم غير موجود أو غير صحيح.' };
+    }
+    if (!promo.active) {
+      return { ok: false, error: 'تم إيقاف كود الخصم هذا من قِبل إدارة المنصة.' };
+    }
+    if (promo.expiresAt && !Number.isNaN(Date.parse(promo.expiresAt))) {
+      if (Date.parse(promo.expiresAt) <= Date.now()) {
+        return { ok: false, error: 'انتهت صلاحية كود الخصم.' };
+      }
+    }
+    if (
+      typeof promo.maxUses === 'number' &&
+      promo.maxUses > 0 &&
+      (promo.usedCount || 0) >= promo.maxUses
+    ) {
+      return { ok: false, error: 'تم استنفاد الحد الأقصى لاستخدام كود الخصم.' };
+    }
+
+    const calc = computeDiscountedPlanAmount(planCheck.amount, promo.discountPercent);
+    return {
+      ok: true,
+      planId: planCheck.planId,
+      billingCycle: planCheck.billingCycle,
+      originalAmount: planCheck.amount,
+      discountAmount: calc.discountAmount,
+      finalAmount: calc.finalAmount,
+      discountPercent: calc.discountPercent,
+      promo,
+    };
+  }
+
+  // Validate Promo Code before checkout (Authenticated restaurant owner)
+  app.post('/api/paypal/validate-promo', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const pricing = resolvePlanPricingWithPromo(
+      db,
+      String(req.body?.planId || ''),
+      String(req.body?.billingCycle || ''),
+      req.body?.promoCode
+    );
+    if (!pricing.ok) {
+      res.status(400).json({ error: pricing.error });
+      return;
+    }
+    if (!pricing.promo) {
+      res.status(400).json({ error: 'يرجى إدخال كود الخصم أولاً.' });
+      return;
+    }
+    res.json({
+      valid: true,
+      code: pricing.promo.code,
+      discountPercent: pricing.discountPercent,
+      originalAmount: pricing.originalAmount,
+      discountAmount: pricing.discountAmount,
+      finalAmount: pricing.finalAmount,
+      note: pricing.promo.note || '',
+    });
+  });
+
+  // PayPal Create Order (server-side price calculation + promo discount + hosted checkout URL)
   app.post('/api/paypal/create-order', requireAuth, async (req: AuthedRequest, res) => {
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
-    const planCheck = isValidPlanAndCycle(String(req.body?.planId || ''), String(req.body?.billingCycle || ''));
+    const db = readDb();
+    const pricing = resolvePlanPricingWithPromo(
+      db,
+      String(req.body?.planId || ''),
+      String(req.body?.billingCycle || ''),
+      req.body?.promoCode
+    );
 
-    if (!planCheck || !restaurantId) {
-      res.status(400).json({ error: 'الباقة أو دورة الفوترة غير صالحة.' });
+    if (!restaurantId) {
+      res.status(400).json({ error: 'بيانات المطعم غير صالحة.' });
+      return;
+    }
+    if (!pricing.ok) {
+      res.status(400).json({ error: pricing.error });
       return;
     }
 
-    const db = readDb();
     const rest = db.restaurants.find((r) => r.id === restaurantId && r.ownerId === req.auth!.sub);
     if (!rest) {
       res.status(403).json({ error: 'المطعم غير موجود أو لا تملك صلاحية ترقيته.' });
@@ -5504,6 +5643,13 @@ async function startServer(): Promise<void> {
         ? req.body.cancelUrl.trim()
         : returnUrl;
 
+      const referenceId = pricing.promo
+        ? `${rest.id}:${pricing.planId}:${pricing.billingCycle}:${pricing.promo.code}`
+        : `${rest.id}:${pricing.planId}:${pricing.billingCycle}`;
+      const description = pricing.promo
+        ? `Menu Plus ${pricing.planId.toUpperCase()} (${pricing.billingCycle}) - ${pricing.promo.code}`
+        : `Menu Plus ${pricing.planId.toUpperCase()} (${pricing.billingCycle})`;
+
       const orderRes = await fetch(`${base}/v2/checkout/orders`, {
         method: 'POST',
         headers: {
@@ -5514,11 +5660,11 @@ async function startServer(): Promise<void> {
           intent: 'CAPTURE',
           purchase_units: [
             {
-              reference_id: `${rest.id}:${planCheck.planId}:${planCheck.billingCycle}`,
-              description: `Menu Plus ${planCheck.planId.toUpperCase()} (${planCheck.billingCycle})`,
+              reference_id: referenceId,
+              description,
               amount: {
                 currency_code: 'USD',
-                value: planCheck.amount.toFixed(2),
+                value: pricing.finalAmount.toFixed(2),
               },
             },
           ],
@@ -5542,20 +5688,154 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      if (pendingPayPalOrders.size > 500) {
+        const oldestKey = pendingPayPalOrders.keys().next().value;
+        if (oldestKey) pendingPayPalOrders.delete(oldestKey);
+      }
+      pendingPayPalOrders.set(orderData.id, {
+        restaurantId: rest.id,
+        planId: pricing.planId,
+        billingCycle: pricing.billingCycle,
+        originalAmount: pricing.originalAmount,
+        finalAmount: pricing.finalAmount,
+        promoCode: pricing.promo?.code,
+        discountPercent: pricing.promo ? pricing.discountPercent : undefined,
+        createdAt: Date.now(),
+      });
+
       const approvalUrl =
         orderData.links?.find((l) => l.rel === 'payer-action' || l.rel === 'approve')?.href || null;
-      res.json({ orderId: orderData.id, approvalUrl, amount: planCheck.amount, mode });
+      res.json({
+        orderId: orderData.id,
+        approvalUrl,
+        amount: pricing.finalAmount,
+        originalAmount: pricing.originalAmount,
+        discountPercent: pricing.discountPercent,
+        promoCode: pricing.promo?.code || null,
+        mode,
+      });
     } catch {
       res.status(502).json({ error: 'فشل الاتصال ببوابة PayPal.' });
     }
   });
 
-  // Shared helper for PayPal Capture / Verify (idempotent)
+  interface PayPalPurchaseUnit {
+    reference_id?: string;
+    amount?: { currency_code?: string; value?: string };
+    payments?: {
+      captures?: Array<{
+        id?: string;
+        status?: string;
+        amount?: { currency_code?: string; value?: string };
+      }>;
+    };
+  }
+  interface PayPalOrderPayload {
+    id?: string;
+    status?: string;
+    purchase_units?: PayPalPurchaseUnit[];
+  }
+
+  function assertPayPalOrderMatchesPlan(
+    orderPayload: PayPalOrderPayload,
+    restaurantId: string,
+    planCheck: { planId: PlanId; billingCycle: BillingCycle; amount: number; promoCode?: string }
+  ): void {
+    const pu = orderPayload.purchase_units?.[0];
+    if (!pu) return;
+    if (pu.reference_id) {
+      const expectedRef = planCheck.promoCode
+        ? `${restaurantId}:${planCheck.planId}:${planCheck.billingCycle}:${planCheck.promoCode}`
+        : `${restaurantId}:${planCheck.planId}:${planCheck.billingCycle}`;
+      if (pu.reference_id !== expectedRef) {
+        throw new Error('بيانات طلب PayPal لا تطابق المطعم أو الباقة المختارة.');
+      }
+    }
+    const paidAmountObj = pu.payments?.captures?.[0]?.amount || pu.amount;
+    if (paidAmountObj?.value !== undefined) {
+      const paidVal = Number(paidAmountObj.value);
+      const currency = (paidAmountObj.currency_code || 'USD').toUpperCase();
+      if (currency !== 'USD' || !Number.isFinite(paidVal) || paidVal + 0.001 < planCheck.amount) {
+        throw new Error('قيمة الدفع في PayPal لا تطابق سعر الباقة المطلوبة.');
+      }
+    }
+    const captureStatus = pu.payments?.captures?.[0]?.status;
+    if (captureStatus && captureStatus !== 'COMPLETED') {
+      throw new Error('لم يكتمل تحصيل المبلغ في PayPal بعد.');
+    }
+  }
+
+  function resolveExpectedOrderCheck(
+    db: DatabaseSchema,
+    orderId: string,
+    restaurantId: string,
+    basePlan: { planId: PlanId; billingCycle: BillingCycle; amount: number },
+    orderPayload: PayPalOrderPayload,
+    clientPromoRaw?: unknown
+  ): {
+    planId: PlanId;
+    billingCycle: BillingCycle;
+    amount: number;
+    originalAmount: number;
+    promoCode?: string;
+    discountPercent?: number;
+  } {
+    const pending = pendingPayPalOrders.get(orderId);
+    if (
+      pending &&
+      pending.restaurantId === restaurantId &&
+      pending.planId === basePlan.planId &&
+      pending.billingCycle === basePlan.billingCycle
+    ) {
+      return {
+        planId: pending.planId,
+        billingCycle: pending.billingCycle,
+        amount: pending.finalAmount,
+        originalAmount: pending.originalAmount,
+        promoCode: pending.promoCode,
+        discountPercent: pending.discountPercent,
+      };
+    }
+
+    const refId = sanitizeString(orderPayload.purchase_units?.[0]?.reference_id, 140);
+    const refParts = refId.split(':');
+    const refPromo = refParts.length >= 4 ? normalizePromoInput(refParts[3]) : '';
+    const candidatePromo = refPromo || normalizePromoInput(clientPromoRaw);
+
+    if (candidatePromo) {
+      const matchedPromo = (db.platformSettings.promoCodes || []).find(
+        (p) => p.code.toUpperCase() === candidatePromo
+      );
+      if (!matchedPromo) {
+        throw new Error('كود الخصم المرتبط بطلب الدفع غير صالح.');
+      }
+      const calc = computeDiscountedPlanAmount(basePlan.amount, matchedPromo.discountPercent);
+      return {
+        planId: basePlan.planId,
+        billingCycle: basePlan.billingCycle,
+        amount: calc.finalAmount,
+        originalAmount: basePlan.amount,
+        promoCode: matchedPromo.code,
+        discountPercent: calc.discountPercent,
+      };
+    }
+
+    return {
+      planId: basePlan.planId,
+      billingCycle: basePlan.billingCycle,
+      amount: basePlan.amount,
+      originalAmount: basePlan.amount,
+    };
+  }
+
+  // Shared helper for PayPal Capture / Verify (idempotent & amount/reference verified)
   async function finalizePayPalOrderCapture(params: {
     userId: string;
     restaurantId: string;
     orderId: string;
     planCheck: { planId: PlanId; billingCycle: BillingCycle; amount: number };
+    promoCodeHint?: unknown;
+    prefetchedOrder?: PayPalOrderPayload;
   }): Promise<{ restaurant: Restaurant; payment: PaymentRecord }> {
     const db = readDb();
     const existingPayment = db.payments.find((p) => p.paypalOrderId === params.orderId);
@@ -5572,13 +5852,31 @@ async function startServer(): Promise<void> {
     const accessToken = await getPayPalAccessToken(clientId, clientSecret, mode);
     const base = mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
 
-    // Check current order status first so both direct SDK capture & external tab return work seamlessly
-    const checkRes = await fetch(`${base}/v2/checkout/orders/${encodeURIComponent(params.orderId)}`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    const checkData = (await checkRes.json()) as { status?: string };
+    let checkData: PayPalOrderPayload;
+    if (params.prefetchedOrder) {
+      checkData = params.prefetchedOrder;
+    } else {
+      const checkRes = await fetch(`${base}/v2/checkout/orders/${encodeURIComponent(params.orderId)}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!checkRes.ok) {
+        throw new Error('تعذر التحقق من حالة الدفع لدى PayPal.');
+      }
+      checkData = (await checkRes.json()) as PayPalOrderPayload;
+    }
 
-    if (checkRes.ok && checkData.status !== 'COMPLETED') {
+    const expectedCheck = resolveExpectedOrderCheck(
+      db,
+      params.orderId,
+      params.restaurantId,
+      params.planCheck,
+      checkData,
+      params.promoCodeHint
+    );
+
+    assertPayPalOrderMatchesPlan(checkData, params.restaurantId, expectedCheck);
+
+    if (checkData.status !== 'COMPLETED') {
       if (checkData.status !== 'APPROVED') {
         throw new Error('لم يكتمل الدفع في صفحة PayPal بعد. يرجى إتمام الدفع أو البطاقة في نافذة PayPal ثم المحاولة مجدداً.');
       }
@@ -5592,23 +5890,29 @@ async function startServer(): Promise<void> {
           },
         }
       );
-      const capData = (await capRes.json()) as { status?: string };
+      const capData = (await capRes.json()) as PayPalOrderPayload;
       if (!capRes.ok || capData.status !== 'COMPLETED') {
         throw new Error('لم تكتمل عملية تأكيد الدفع في PayPal بعد.');
       }
-    } else if (!checkRes.ok) {
-      throw new Error('تعذر التحقق من حالة الدفع لدى PayPal.');
+      assertPayPalOrderMatchesPlan(capData, params.restaurantId, expectedCheck);
     }
 
-    const days = params.planCheck.billingCycle === 'annual' ? 365 : 30;
+    const days = expectedCheck.billingCycle === 'annual' ? 365 : 30;
     const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
     const payment: PaymentRecord = {
       id: `pay_${crypto.randomUUID().slice(0, 8)}`,
       userId: params.userId,
       restaurantId: params.restaurantId,
-      planId: params.planCheck.planId,
-      billingCycle: params.planCheck.billingCycle,
-      amount: params.planCheck.amount,
+      planId: expectedCheck.planId,
+      billingCycle: expectedCheck.billingCycle,
+      amount: expectedCheck.amount,
+      ...(expectedCheck.promoCode
+        ? {
+            originalAmount: expectedCheck.originalAmount,
+            discountPercent: expectedCheck.discountPercent,
+            promoCode: expectedCheck.promoCode,
+          }
+        : {}),
       currency: 'USD',
       provider: 'paypal',
       paypalOrderId: params.orderId,
@@ -5617,14 +5921,34 @@ async function startServer(): Promise<void> {
     };
 
     const updated = await mutateDb((draft) => {
+      const recheck = draft.payments.find((p) => p.paypalOrderId === params.orderId);
       const target = draft.restaurants.find((r) => r.id === params.restaurantId)!;
-      target.planId = params.planCheck.planId;
-      target.billingCycle = params.planCheck.billingCycle;
+      if (recheck) {
+        return target;
+      }
+      target.planId = expectedCheck.planId;
+      target.billingCycle = expectedCheck.billingCycle;
       target.subscriptionStatus = 'active';
       target.subscriptionExpiresAt = expiresAt;
+      if (expectedCheck.promoCode && Array.isArray(draft.platformSettings.promoCodes)) {
+        const promoTarget = draft.platformSettings.promoCodes.find(
+          (pr) => pr.code.toUpperCase() === expectedCheck.promoCode!.toUpperCase()
+        );
+        if (promoTarget) {
+          promoTarget.usedCount = (promoTarget.usedCount || 0) + 1;
+        }
+      }
       draft.payments.push(payment);
       return target;
     });
+
+    pendingPayPalOrders.delete(params.orderId);
+    if (expectedCheck.promoCode) {
+      const fbCfg = getEffectiveFirebaseConfig();
+      if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+        await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+      }
+    }
 
     return { restaurant: updated, payment };
   }
@@ -5654,6 +5978,7 @@ async function startServer(): Promise<void> {
         restaurantId: rest.id,
         orderId,
         planCheck,
+        promoCodeHint: req.body?.promoCode,
       });
       await awaitCloudSyncBounded(
         req.auth!.sub,
@@ -5665,6 +5990,104 @@ async function startServer(): Promise<void> {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'حدث خطأ أثناء تأكيد الدفع مع PayPal.',
+      });
+    }
+  });
+
+  // Server-verified PayPal Webhook (fallback when user closes browser before return capture)
+  app.post('/api/paypal/webhook', async (req, res) => {
+    const eventType = sanitizeString(req.body?.event_type, 80);
+    if (
+      eventType !== 'CHECKOUT.ORDER.APPROVED' &&
+      eventType !== 'CHECKOUT.ORDER.COMPLETED' &&
+      eventType !== 'PAYMENT.CAPTURE.COMPLETED'
+    ) {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+
+    const orderId =
+      eventType === 'PAYMENT.CAPTURE.COMPLETED'
+        ? sanitizeString(req.body?.resource?.supplementary_data?.related_ids?.order_id, 80)
+        : sanitizeString(req.body?.resource?.id, 80);
+    if (!orderId) {
+      res.status(400).json({ error: 'Missing PayPal order ID.' });
+      return;
+    }
+
+    const { clientId, clientSecret, mode } = getEffectivePayPalConfig();
+    if (!clientId || !clientSecret) {
+      res.status(503).json({ error: 'PayPal not configured.' });
+      return;
+    }
+
+    try {
+      const accessToken = await getPayPalAccessToken(clientId, clientSecret, mode);
+      const base = mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+      const webhookId = (process.env.PAYPAL_WEBHOOK_ID || '').trim();
+      if (webhookId) {
+        const verifyRes = await fetch(`${base}/v1/notifications/verify-webhook-signature`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            auth_algo: req.headers['paypal-auth-algo'] || '',
+            cert_url: req.headers['paypal-cert-url'] || '',
+            transmission_id: req.headers['paypal-transmission-id'] || '',
+            transmission_sig: req.headers['paypal-transmission-sig'] || '',
+            transmission_time: req.headers['paypal-transmission-time'] || '',
+            webhook_id: webhookId,
+            webhook_event: req.body,
+          }),
+        });
+        const verifyJson = (await verifyRes.json().catch(() => ({}))) as {
+          verification_status?: string;
+        };
+        if (!verifyRes.ok || verifyJson.verification_status !== 'SUCCESS') {
+          res.status(401).json({ error: 'Invalid PayPal webhook signature.' });
+          return;
+        }
+      }
+
+      // Always verify authoritative order details directly from PayPal Orders API
+      const orderRes = await fetch(`${base}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!orderRes.ok) {
+        res.status(400).json({ error: 'Could not retrieve PayPal order.' });
+        return;
+      }
+      const orderPayload = (await orderRes.json()) as PayPalOrderPayload;
+      const refId = sanitizeString(orderPayload.purchase_units?.[0]?.reference_id, 140);
+      const [restaurantId, planIdRaw, cycleRaw, promoRaw] = refId.split(':');
+      const planCheck = isValidPlanAndCycle(planIdRaw || '', cycleRaw || '');
+      if (!restaurantId || !planCheck) {
+        res.json({ ok: true, ignored: true });
+        return;
+      }
+
+      const db = readDb();
+      const rest = db.restaurants.find((r) => r.id === restaurantId);
+      if (!rest) {
+        res.json({ ok: true, ignored: true });
+        return;
+      }
+
+      await finalizePayPalOrderCapture({
+        userId: rest.ownerId,
+        restaurantId: rest.id,
+        orderId,
+        planCheck,
+        promoCodeHint: promoRaw,
+        prefetchedOrder: orderPayload,
+      });
+      await awaitCloudSyncBounded(rest.ownerId, 2500);
+      res.json({ ok: true, activated: true, restaurantId: rest.id, planId: planCheck.planId });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'PayPal webhook processing error.',
       });
     }
   });
@@ -5962,7 +6385,172 @@ async function startServer(): Promise<void> {
       },
       subscribers,
       payments,
+      promoCodes: [...(db.platformSettings.promoCodes || [])].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      ),
     });
+  });
+
+  // Platform Owner Promo Codes CRUD (Admin only)
+  app.post('/api/admin/promo-codes', requireAdmin, async (req: AuthedRequest, res) => {
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+    const cleanCode = normalizePromoInput(rawCode);
+    if (cleanCode.length < 3 || cleanCode !== rawCode) {
+      res.status(400).json({
+        error: 'كود الخصم يجب أن يتكون من 3 إلى 24 حرفاً/رقماً إنجليزياً بدون مسافات (مثال: SAVE25).',
+      });
+      return;
+    }
+
+    const discountPct = Number(req.body?.discountPercent);
+    if (!Number.isFinite(discountPct) || discountPct < 1 || discountPct > 95) {
+      res.status(400).json({ error: 'نسبة الخصم يجب أن تكون بين 1% و 95%.' });
+      return;
+    }
+
+    const maxUsesRaw = req.body?.maxUses;
+    let maxUses: number | null = null;
+    if (maxUsesRaw !== undefined && maxUsesRaw !== null && maxUsesRaw !== '') {
+      const parsedMax = Number(maxUsesRaw);
+      if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 100000) {
+        res.status(400).json({ error: 'الحد الأقصى للاستخدام يجب أن يكون رقماً صحيحاً موجباً.' });
+        return;
+      }
+      maxUses = Math.round(parsedMax);
+    }
+
+    let expiresAt: string | null = null;
+    if (typeof req.body?.expiresAt === 'string' && req.body.expiresAt.trim()) {
+      const rawExp = req.body.expiresAt.trim();
+      const isoExp = /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? `${rawExp}T23:59:59.999Z` : rawExp;
+      if (Number.isNaN(Date.parse(isoExp))) {
+        res.status(400).json({ error: 'تاريخ انتهاء الصلاحية غير صالح.' });
+        return;
+      }
+      expiresAt = new Date(isoExp).toISOString();
+    }
+
+    const db = readDb();
+    if ((db.platformSettings.promoCodes || []).some((p) => p.code.toUpperCase() === cleanCode)) {
+      res.status(409).json({ error: 'كود الخصم هذا موجود مسبقاً.' });
+      return;
+    }
+
+    const created: PromoCode = {
+      id: `promo_${crypto.randomUUID().slice(0, 8)}`,
+      code: cleanCode,
+      discountPercent: Math.round(discountPct),
+      active: req.body?.active !== false,
+      note: sanitizeString(req.body?.note, 120),
+      maxUses,
+      usedCount: 0,
+      expiresAt,
+      createdAt: new Date().toISOString(),
+    };
+
+    const promoCodes = await mutateDb((draft) => {
+      if (!Array.isArray(draft.platformSettings.promoCodes)) {
+        draft.platformSettings.promoCodes = [];
+      }
+      draft.platformSettings.promoCodes.unshift(created);
+      draft.platformSettings.updatedAt = new Date().toISOString();
+      return draft.platformSettings.promoCodes;
+    });
+
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+    }
+
+    res.status(201).json({ promoCode: created, promoCodes });
+  });
+
+  app.patch('/api/admin/promo-codes/:id', requireAdmin, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const db = readDb();
+    const existing = (db.platformSettings.promoCodes || []).find((p) => p.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'كود الخصم غير موجود.' });
+      return;
+    }
+
+    if (req.body?.discountPercent !== undefined) {
+      const pct = Number(req.body.discountPercent);
+      if (!Number.isFinite(pct) || pct < 1 || pct > 95) {
+        res.status(400).json({ error: 'نسبة الخصم يجب أن تكون بين 1% و 95%.' });
+        return;
+      }
+    }
+
+    let updatedPromo!: PromoCode;
+    const promoCodes = await mutateDb((draft) => {
+      const list = draft.platformSettings.promoCodes || [];
+      const target = list.find((p) => p.id === id)!;
+      if (typeof req.body?.active === 'boolean') {
+        target.active = req.body.active;
+      }
+      if (req.body?.discountPercent !== undefined) {
+        target.discountPercent = Math.round(Number(req.body.discountPercent));
+      }
+      if (req.body?.note !== undefined) {
+        target.note = sanitizeString(req.body.note, 120);
+      }
+      if (req.body?.maxUses !== undefined) {
+        if (req.body.maxUses === null || req.body.maxUses === '') {
+          target.maxUses = null;
+        } else {
+          const parsedMax = Number(req.body.maxUses);
+          if (Number.isFinite(parsedMax) && parsedMax >= 1) {
+            target.maxUses = Math.round(parsedMax);
+          }
+        }
+      }
+      if (req.body?.expiresAt !== undefined) {
+        if (!req.body.expiresAt) {
+          target.expiresAt = null;
+        } else if (typeof req.body.expiresAt === 'string') {
+          const rawExp = req.body.expiresAt.trim();
+          const isoExp = /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? `${rawExp}T23:59:59.999Z` : rawExp;
+          if (!Number.isNaN(Date.parse(isoExp))) {
+            target.expiresAt = new Date(isoExp).toISOString();
+          }
+        }
+      }
+      draft.platformSettings.updatedAt = new Date().toISOString();
+      updatedPromo = target;
+      return list;
+    });
+
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+    }
+
+    res.json({ promoCode: updatedPromo, promoCodes });
+  });
+
+  app.delete('/api/admin/promo-codes/:id', requireAdmin, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const db = readDb();
+    if (!(db.platformSettings.promoCodes || []).some((p) => p.id === id)) {
+      res.status(404).json({ error: 'كود الخصم غير موجود.' });
+      return;
+    }
+
+    const promoCodes = await mutateDb((draft) => {
+      draft.platformSettings.promoCodes = (draft.platformSettings.promoCodes || []).filter(
+        (p) => p.id !== id
+      );
+      draft.platformSettings.updatedAt = new Date().toISOString();
+      return draft.platformSettings.promoCodes;
+    });
+
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+    }
+
+    res.json({ ok: true, promoCodes });
   });
 
   // Platform Owner Control: Extend or adjust a client restaurant subscription (Admin only)

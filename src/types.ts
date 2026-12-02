@@ -313,10 +313,25 @@ export interface PaymentRecord {
   planId: PlanId;
   billingCycle: BillingCycle;
   amount: number;
+  originalAmount?: number;
+  discountPercent?: number;
+  promoCode?: string;
   currency: string;
   provider: 'paypal' | 'preview_sandbox';
   paypalOrderId: string;
   status: 'completed' | 'pending';
+  createdAt: string;
+}
+
+export interface PromoCode {
+  id: string;
+  code: string;
+  discountPercent: number;
+  active: boolean;
+  note?: string;
+  maxUses?: number | null;
+  usedCount: number;
+  expiresAt?: string | null;
   createdAt: string;
 }
 
@@ -610,4 +625,5 @@ export interface AdminOverviewResponse {
   };
   subscribers: AdminSubscriberRow[];
   payments: AdminPaymentRow[];
+  promoCodes?: PromoCode[];
 }

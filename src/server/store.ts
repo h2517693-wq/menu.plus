@@ -15,6 +15,7 @@ import type {
   PaymentRecord,
   PlanId,
   PrinterConfig,
+  PromoCode,
   Restaurant,
   RestaurantNotification,
   RestaurantSupervisor,
@@ -89,6 +90,7 @@ export interface PlatformSettings {
   firebaseConfig: FirebaseWebConfig | null;
   adminPasscodeHash: string;
   adminSalt: string;
+  promoCodes?: PromoCode[];
   updatedAt: string;
 }
 
@@ -421,9 +423,51 @@ function buildInitialSeed(): DatabaseSchema {
       firebaseConfig: null,
       adminPasscodeHash: '',
       adminSalt: '',
+      promoCodes: [],
       updatedAt: now,
     },
   };
+}
+
+function normalizePromoCodeList(raw: unknown): PromoCode[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: PromoCode[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rawCode = typeof (item as PromoCode).code === 'string' ? (item as PromoCode).code.trim().toUpperCase() : '';
+    const cleanCode = rawCode.replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+    if (cleanCode.length < 3 || seen.has(cleanCode)) continue;
+    seen.add(cleanCode);
+    const pct = Number((item as PromoCode).discountPercent);
+    if (!Number.isFinite(pct) || pct < 1 || pct > 95) continue;
+    const rawMax = (item as PromoCode).maxUses;
+    const maxUses =
+      typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0
+        ? Math.round(rawMax)
+        : null;
+    const rawUsed = Number((item as PromoCode).usedCount);
+    const usedCount = Number.isFinite(rawUsed) && rawUsed >= 0 ? Math.round(rawUsed) : 0;
+    const rawExpires = typeof (item as PromoCode).expiresAt === 'string' ? (item as PromoCode).expiresAt!.trim() : '';
+    const expiresAt = rawExpires && !Number.isNaN(Date.parse(rawExpires)) ? rawExpires : null;
+    out.push({
+      id: typeof (item as PromoCode).id === 'string' && (item as PromoCode).id.trim()
+        ? (item as PromoCode).id.trim()
+        : `promo_${crypto.randomUUID().slice(0, 8)}`,
+      code: cleanCode,
+      discountPercent: Math.round(pct),
+      active: (item as PromoCode).active !== false,
+      note: typeof (item as PromoCode).note === 'string' ? (item as PromoCode).note!.trim().slice(0, 120) : '',
+      maxUses,
+      usedCount,
+      expiresAt,
+      createdAt:
+        typeof (item as PromoCode).createdAt === 'string' && (item as PromoCode).createdAt
+          ? (item as PromoCode).createdAt
+          : new Date().toISOString(),
+    });
+  }
+  return out;
 }
 
 let cachedDb: DatabaseSchema | null = null;
@@ -576,6 +620,7 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
           ? parsed.platformSettings.sessionSecret
           : seed.platformSettings.sessionSecret,
       paypalDetached: Boolean(parsed.platformSettings?.paypalDetached),
+      promoCodes: normalizePromoCodeList(parsed.platformSettings?.promoCodes),
       firebaseConfig: parsed.platformSettings?.firebaseConfig
         ? {
             apiKey: parsed.platformSettings.firebaseConfig.apiKey || '',
@@ -689,6 +734,17 @@ export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): Datab
         local.platformSettings.adminPasscodeHash,
       adminSalt:
         normalizedCloud.platformSettings.adminSalt || local.platformSettings.adminSalt,
+      promoCodes: (() => {
+        const map = new Map<string, PromoCode>();
+        for (const p of local.platformSettings.promoCodes || []) {
+          map.set(p.id, p);
+        }
+        for (const p of normalizedCloud.platformSettings.promoCodes || []) {
+          const prev = map.get(p.id);
+          map.set(p.id, prev ? { ...p, usedCount: Math.max(prev.usedCount || 0, p.usedCount || 0) } : p);
+        }
+        return Array.from(map.values());
+      })(),
     },
   };
   cachedDb = normalizeSchema(merged);

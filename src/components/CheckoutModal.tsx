@@ -6,11 +6,13 @@ import {
   Lock,
   RefreshCw,
   ShieldCheck,
+  Tag,
   X,
 } from 'lucide-react';
 import {
   capturePayPalOrder,
   createPayPalOrder,
+  validatePayPalPromo,
 } from '../lib/api';
 import {
   SUBSCRIPTION_PLANS,
@@ -73,6 +75,18 @@ export function CheckoutModal({
   const [autoPollingHosted, setAutoPollingHosted] = useState(false);
   const [showAltCheckout, setShowAltCheckout] = useState(false);
 
+  const [promoInput, setPromoInput] = useState('');
+  const [promoChecking, setPromoChecking] = useState(false);
+  const [promoError, setPromoError] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    discountPercent: number;
+    originalAmount: number;
+    discountAmount: number;
+    finalAmount: number;
+    note?: string;
+  } | null>(null);
+
   const paypalContainerRef = useRef<HTMLDivElement | null>(null);
   const renderedKeyRef = useRef<string>('');
   const onSuccessRef = useRef(onSuccess);
@@ -80,6 +94,8 @@ export function CheckoutModal({
 
   const plan = SUBSCRIPTION_PLANS.find((p) => p.id === planId) || SUBSCRIPTION_PLANS[1];
   const price = billingCycle === 'annual' ? plan.annualPrice : plan.monthlyPrice;
+  const effectivePrice = appliedPromo ? appliedPromo.finalAmount : price;
+  const activePromoCode = appliedPromo?.code;
   const isAr = lang === 'ar';
 
   const isPayPalReady = Boolean(
@@ -87,7 +103,7 @@ export function CheckoutModal({
   );
 
   const savePendingPayPalOrder = useCallback(
-    (orderId: string) => {
+    (orderId: string, promoCodeUsed?: string) => {
       try {
         window.localStorage.setItem(
           'menuplus_pending_paypal',
@@ -96,6 +112,7 @@ export function CheckoutModal({
             restaurantId: restaurant.id,
             planId,
             billingCycle,
+            promoCode: promoCodeUsed || undefined,
             createdAt: Date.now(),
           })
         );
@@ -114,33 +131,38 @@ export function CheckoutModal({
     }
   }, []);
 
-  const prepareHostedCheckout = useCallback(async () => {
-    if (!isPayPalReady) return;
-    setPreparingHosted(true);
-    try {
-      const originUrl =
-        typeof window !== 'undefined' && /^https?:/.test(window.location.origin)
-          ? window.location.origin
-          : undefined;
-      const res = await createPayPalOrder(token, {
-        restaurantId: restaurant.id,
-        planId,
-        billingCycle,
-        returnUrl: originUrl ? `${originUrl}/?paypal_return=1` : undefined,
-        cancelUrl: originUrl ? `${originUrl}/?paypal_cancel=1` : undefined,
-      });
-      if (res.orderId) {
-        savePendingPayPalOrder(res.orderId);
+  const prepareHostedCheckout = useCallback(
+    async (promoOverride?: string) => {
+      if (!isPayPalReady) return;
+      const promoToSend = promoOverride !== undefined ? promoOverride : activePromoCode;
+      setPreparingHosted(true);
+      try {
+        const originUrl =
+          typeof window !== 'undefined' && /^https?:/.test(window.location.origin)
+            ? window.location.origin
+            : undefined;
+        const res = await createPayPalOrder(token, {
+          restaurantId: restaurant.id,
+          planId,
+          billingCycle,
+          promoCode: promoToSend || undefined,
+          returnUrl: originUrl ? `${originUrl}/?paypal_return=1` : undefined,
+          cancelUrl: originUrl ? `${originUrl}/?paypal_cancel=1` : undefined,
+        });
+        if (res.orderId) {
+          savePendingPayPalOrder(res.orderId, promoToSend);
+        }
+        if (res.orderId && res.approvalUrl) {
+          setHostedOrder({ orderId: res.orderId, approvalUrl: res.approvalUrl });
+        }
+      } catch {
+        // Inline SDK buttons still work even if pre-fetch didn't return an approval link
+      } finally {
+        setPreparingHosted(false);
       }
-      if (res.orderId && res.approvalUrl) {
-        setHostedOrder({ orderId: res.orderId, approvalUrl: res.approvalUrl });
-      }
-    } catch {
-      // Inline SDK buttons still work even if pre-fetch didn't return an approval link
-    } finally {
-      setPreparingHosted(false);
-    }
-  }, [token, restaurant.id, planId, billingCycle, isPayPalReady, savePendingPayPalOrder]);
+    },
+    [token, restaurant.id, planId, billingCycle, activePromoCode, isPayPalReady, savePendingPayPalOrder]
+  );
 
   useEffect(() => {
     if (!open) {
@@ -148,6 +170,9 @@ export function CheckoutModal({
       setHostedOrder(null);
       setAutoPollingHosted(false);
       setShowAltCheckout(false);
+      setPromoInput('');
+      setPromoError('');
+      setAppliedPromo(null);
       return;
     }
     setError('');
@@ -155,8 +180,55 @@ export function CheckoutModal({
     setDone(false);
     setAutoPollingHosted(false);
     setShowAltCheckout(false);
+    setPromoError('');
     prepareHostedCheckout();
   }, [open, planId, billingCycle, prepareHostedCheckout]);
+
+  const handleApplyPromo = async () => {
+    const clean = promoInput.trim().toUpperCase();
+    if (!clean) {
+      setPromoError(isAr ? 'أدخل كود الخصم أولاً.' : 'Enter a promo code first.');
+      return;
+    }
+    setPromoChecking(true);
+    setPromoError('');
+    setError('');
+    try {
+      const res = await validatePayPalPromo(token, {
+        planId,
+        billingCycle,
+        promoCode: clean,
+      });
+      setAppliedPromo({
+        code: res.code,
+        discountPercent: res.discountPercent,
+        originalAmount: res.originalAmount,
+        discountAmount: res.discountAmount,
+        finalAmount: res.finalAmount,
+        note: res.note,
+      });
+      setPromoInput(res.code);
+      setHostedOrder(null);
+    } catch (err) {
+      setAppliedPromo(null);
+      setPromoError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'كود الخصم غير صالح.'
+          : 'Invalid promo code.'
+      );
+    } finally {
+      setPromoChecking(false);
+    }
+  };
+
+  const handleRemovePromo = () => {
+    setAppliedPromo(null);
+    setPromoInput('');
+    setPromoError('');
+    setHostedOrder(null);
+  };
 
   // Automatic verification on tab return / focus / interval when using external fallback
   useEffect(() => {
@@ -173,6 +245,7 @@ export function CheckoutModal({
           restaurantId: restaurant.id,
           planId,
           billingCycle,
+          promoCode: activePromoCode,
         });
         if (!active) return;
         clearPendingPayPalOrder();
@@ -209,7 +282,18 @@ export function CheckoutModal({
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(interval);
     };
-  }, [open, done, hostedOrder?.orderId, autoPollingHosted, token, restaurant.id, planId, billingCycle]);
+  }, [
+    open,
+    done,
+    hostedOrder?.orderId,
+    autoPollingHosted,
+    token,
+    restaurant.id,
+    planId,
+    billingCycle,
+    activePromoCode,
+    clearPendingPayPalOrder,
+  ]);
 
   useEffect(() => {
     if (
@@ -220,7 +304,7 @@ export function CheckoutModal({
       return;
     }
 
-    const renderKey = `${restaurant.id}:${planId}:${billingCycle}:${config.paypalClientId}`;
+    const renderKey = `${restaurant.id}:${planId}:${billingCycle}:${config.paypalClientId}:${activePromoCode || ''}`;
     // Prevent React re-renders from wiping out an already-open PayPal / Card form
     if (renderedKeyRef.current === renderKey && paypalContainerRef.current.childElementCount > 0) {
       return;
@@ -253,11 +337,12 @@ export function CheckoutModal({
               restaurantId: restaurant.id,
               planId,
               billingCycle,
+              promoCode: activePromoCode,
               returnUrl: originUrl ? `${originUrl}/?paypal_return=1` : undefined,
               cancelUrl: originUrl ? `${originUrl}/?paypal_cancel=1` : undefined,
             });
             if (res.orderId) {
-              savePendingPayPalOrder(res.orderId);
+              savePendingPayPalOrder(res.orderId, activePromoCode);
             }
             if (res.orderId && res.approvalUrl) {
               setHostedOrder({ orderId: res.orderId, approvalUrl: res.approvalUrl });
@@ -273,6 +358,7 @@ export function CheckoutModal({
                 restaurantId: restaurant.id,
                 planId,
                 billingCycle,
+                promoCode: activePromoCode,
               });
               clearPendingPayPalOrder();
               setDone(true);
@@ -351,6 +437,9 @@ export function CheckoutModal({
     restaurant.id,
     planId,
     billingCycle,
+    activePromoCode,
+    savePendingPayPalOrder,
+    clearPendingPayPalOrder,
     isAr,
   ]);
 
@@ -367,6 +456,7 @@ export function CheckoutModal({
         restaurantId: restaurant.id,
         planId,
         billingCycle,
+        promoCode: activePromoCode,
       });
       clearPendingPayPalOrder();
       setDone(true);
@@ -451,10 +541,75 @@ export function CheckoutModal({
                   </div>
                 </div>
                 <div className="text-end font-mono-tabular">
-                  <span className="text-2xl font-extrabold text-[#D4AF6A]">${price.toFixed(2)}</span>
+                  {appliedPromo && (
+                    <span className="block text-xs text-[#A89D8D] line-through">
+                      ${price.toFixed(2)}
+                    </span>
+                  )}
+                  <span className="text-2xl font-extrabold text-[#D4AF6A]">
+                    ${effectivePrice.toFixed(2)}
+                  </span>
                   <span className="block text-[11px] font-semibold text-[#A89D8D]">USD</span>
                 </div>
               </div>
+
+              {/* Promo / Discount Code Input */}
+              {isPayPalReady && (
+                <div className="p-3.5 rounded-2xl bg-[#191612] border border-[#2D261E] space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#E6DCCB]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                      <span>{isAr ? 'هل لديك كود خصم؟' : 'Have a promo code?'}</span>
+                    </span>
+                    {appliedPromo && (
+                      <button
+                        type="button"
+                        onClick={handleRemovePromo}
+                        className="text-[11px] text-rose-300 hover:underline font-semibold"
+                      >
+                        {isAr ? 'إزالة الكود' : 'Remove'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      maxLength={24}
+                      disabled={promoChecking || loading || Boolean(appliedPromo)}
+                      value={promoInput}
+                      onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                      placeholder={isAr ? 'مثال: SAVE25' : 'e.g. SAVE25'}
+                      className="flex-1 min-w-0 bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] uppercase focus:outline-none focus:border-[#D4AF6A] disabled:opacity-70"
+                    />
+                    {!appliedPromo && (
+                      <button
+                        type="button"
+                        disabled={promoChecking || loading || !promoInput.trim()}
+                        onClick={handleApplyPromo}
+                        className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-50 shrink-0 transition-colors"
+                      >
+                        {promoChecking ? '...' : isAr ? 'تطبيق' : 'Apply'}
+                      </button>
+                    )}
+                  </div>
+                  {promoError && (
+                    <div className="text-[11px] text-red-300 font-medium">{promoError}</div>
+                  )}
+                  {appliedPromo && (
+                    <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
+                      <span>
+                        {isAr
+                          ? `تم تطبيق كود ${appliedPromo.code} — خصم ${appliedPromo.discountPercent}% (-$${appliedPromo.discountAmount.toFixed(2)})`
+                          : `Promo ${appliedPromo.code} applied — ${appliedPromo.discountPercent}% off (-$${appliedPromo.discountAmount.toFixed(2)})`}
+                      </span>
+                      <span className="font-mono-tabular font-bold text-emerald-300 shrink-0">
+                        ${appliedPromo.finalAmount.toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {error && (
                 <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-500/40 text-xs text-red-300 font-medium">
@@ -560,7 +715,7 @@ export function CheckoutModal({
                             <button
                               type="button"
                               disabled={preparingHosted}
-                              onClick={prepareHostedCheckout}
+                              onClick={() => prepareHostedCheckout()}
                               className="flex-1 py-2.5 px-3 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60 transition-colors"
                             >
                               <RefreshCw className={`w-3.5 h-3.5 ${preparingHosted ? 'animate-spin' : ''}`} />
