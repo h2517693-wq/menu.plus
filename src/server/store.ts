@@ -14,6 +14,8 @@ import type {
   OrderAcceptanceMode,
   PaymentRecord,
   PlanId,
+  PosConfig,
+  PosSyncLog,
   PrinterConfig,
   PromoCode,
   Restaurant,
@@ -46,7 +48,26 @@ export function createDefaultPrinterConfig(): PrinterConfig {
     useLocalBridge: true,
     bridgeUrl: 'http://127.0.0.1:9191',
     serialBaudRate: 9600,
+    showRestaurantLogo: true,
     ticketMode: 'customer',
+  };
+}
+
+export function createDefaultPosConfig(restaurantId = ''): PosConfig {
+  const seed = restaurantId ? restaurantId.replace(/[^a-zA-Z0-9]/g, '').slice(-6) : 'mp';
+  return {
+    posEnabled: false,
+    mode: 'webhook_api',
+    webhookUrl: '',
+    apiKey: `mp_pk_${seed}_${crypto.randomBytes(10).toString('hex')}`,
+    secretKey: `mp_sk_${crypto.randomBytes(20).toString('hex')}`,
+    syncToggles: {
+      syncMenu: true,
+      syncNewOrders: true,
+      syncOrderStatusAndCancel: true,
+      syncInvoicesAndPayments: true,
+    },
+    updatedAt: new Date().toISOString(),
   };
 }
 
@@ -80,6 +101,8 @@ export interface PlatformSettings {
   whatsappChannelUrl: string;
   supportWhatsAppNumber?: string;
   instagramUrl: string;
+  facebookUrl?: string;
+  tiktokUrl?: string;
   paypalClientId: string;
   paypalMode: 'sandbox' | 'live';
   paypalDetached?: boolean;
@@ -107,6 +130,7 @@ export interface DatabaseSchema {
   supervisors: RestaurantSupervisor[];
   waiters: RestaurantWaiter[];
   printJobs: CloudPrintJob[];
+  posLogs: PosSyncLog[];
   reviews: CustomerReview[];
   foodFaqs: FoodFaqItem[];
   platformSettings: PlatformSettings;
@@ -409,11 +433,14 @@ function buildInitialSeed(): DatabaseSchema {
     supervisors: [],
     waiters: [],
     printJobs: [],
+    posLogs: [],
     reviews: showcaseReviews,
     foodFaqs: showcaseFoodFaqs,
     platformSettings: {
       whatsappChannelUrl: 'https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46',
       instagramUrl: 'https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr',
+      facebookUrl: '',
+      tiktokUrl: '',
       paypalClientId: '',
       paypalMode: 'sandbox',
       paypalDetached: false,
@@ -553,6 +580,60 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
           : '0000',
       taxNumber: typeof r.taxNumber === 'string' ? r.taxNumber.trim() : '',
       nextOrderSeq,
+      posConfig: (() => {
+        const def = createDefaultPosConfig(r.id);
+        const rawPos = r.posConfig;
+        if (!rawPos || typeof rawPos !== 'object') return def;
+        return {
+          posEnabled: Boolean(rawPos.posEnabled),
+          mode: (
+            rawPos.mode === 'local_bridge' || rawPos.mode === 'file_sync'
+              ? rawPos.mode
+              : 'webhook_api'
+          ) as 'webhook_api' | 'local_bridge' | 'file_sync',
+          webhookUrl: typeof rawPos.webhookUrl === 'string' ? rawPos.webhookUrl.trim() : '',
+          apiKey:
+            typeof rawPos.apiKey === 'string' && rawPos.apiKey.trim().length >= 8
+              ? rawPos.apiKey.trim()
+              : def.apiKey,
+          secretKey:
+            typeof rawPos.secretKey === 'string' && rawPos.secretKey.trim().length >= 16
+              ? rawPos.secretKey.trim()
+              : def.secretKey,
+          syncToggles: {
+            syncMenu: rawPos.syncToggles?.syncMenu !== false,
+            syncNewOrders: rawPos.syncToggles?.syncNewOrders !== false,
+            syncOrderStatusAndCancel: rawPos.syncToggles?.syncOrderStatusAndCancel !== false,
+            syncInvoicesAndPayments: rawPos.syncToggles?.syncInvoicesAndPayments !== false,
+          },
+          lastSyncAt: typeof rawPos.lastSyncAt === 'string' ? rawPos.lastSyncAt : undefined,
+          updatedAt: typeof rawPos.updatedAt === 'string' ? rawPos.updatedAt : def.updatedAt,
+        };
+      })(),
+      kycProfile:
+        r.kycProfile && typeof r.kycProfile === 'object'
+          ? {
+              legalBusinessName: r.kycProfile.legalBusinessName || '',
+              registrationNumber: r.kycProfile.registrationNumber || '',
+              taxNumber: r.kycProfile.taxNumber || r.taxNumber || '',
+              country: r.kycProfile.country || '',
+              city: r.kycProfile.city || '',
+              address: r.kycProfile.address || r.address || '',
+              ownerFullName: r.kycProfile.ownerFullName || '',
+              contactEmail: r.kycProfile.contactEmail || r.email || '',
+              contactPhone: r.kycProfile.contactPhone || r.phone || '',
+              verificationStatus: (
+                r.kycProfile.verificationStatus === 'verified' ||
+                r.kycProfile.verificationStatus === 'pending'
+                  ? r.kycProfile.verificationStatus
+                  : 'unsubmitted'
+              ) as 'unsubmitted' | 'pending' | 'verified',
+              submittedAt: r.kycProfile.submittedAt,
+              adminNote: r.kycProfile.adminNote || '',
+            }
+          : {
+              verificationStatus: 'unsubmitted' as const,
+            },
     };
   });
   const rawItems = Array.isArray(parsed.menuItems) ? parsed.menuItems : seed.menuItems;
@@ -599,11 +680,20 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
     supervisors: Array.isArray(parsed.supervisors) ? parsed.supervisors : [],
     waiters: Array.isArray(parsed.waiters) ? parsed.waiters : [],
     printJobs: Array.isArray(parsed.printJobs) ? parsed.printJobs : [],
+    posLogs: Array.isArray(parsed.posLogs) ? parsed.posLogs.slice(-800) : [],
     reviews: Array.isArray(parsed.reviews) ? parsed.reviews : seed.reviews,
     foodFaqs: Array.isArray(parsed.foodFaqs) ? parsed.foodFaqs : seed.foodFaqs,
     platformSettings: {
       ...seed.platformSettings,
       ...(parsed.platformSettings || {}),
+      facebookUrl:
+        typeof parsed.platformSettings?.facebookUrl === 'string'
+          ? parsed.platformSettings.facebookUrl.trim()
+          : '',
+      tiktokUrl:
+        typeof parsed.platformSettings?.tiktokUrl === 'string'
+          ? parsed.platformSettings.tiktokUrl.trim()
+          : '',
       supportWhatsAppNumber:
         typeof parsed.platformSettings?.supportWhatsAppNumber === 'string' &&
         parsed.platformSettings.supportWhatsAppNumber.trim().length > 0
@@ -719,6 +809,7 @@ export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): Datab
     supervisors: upsertList(local.supervisors, normalizedCloud.supervisors),
     waiters: upsertList(local.waiters, normalizedCloud.waiters),
     printJobs: upsertList(local.printJobs, normalizedCloud.printJobs),
+    posLogs: upsertList(local.posLogs, normalizedCloud.posLogs).slice(-800),
     reviews: upsertList(local.reviews, normalizedCloud.reviews),
     foodFaqs: upsertList(local.foodFaqs, normalizedCloud.foodFaqs),
     platformSettings: {

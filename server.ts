@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { answerWithFreeMenuPlusGuide } from './src/server/assistantGuide.ts';
 import { renderStaticLegalHtmlPage } from './src/lib/legalContent.ts';
 import {
+  createDefaultPosConfig,
   createDefaultPrinterConfig,
   createStarterTablesForRestaurant,
   getDefaultTableImage,
@@ -25,6 +26,23 @@ import {
   type FirebaseWebConfig,
   type StoredUser,
 } from './src/server/store.ts';
+import {
+  buildMenuCsv,
+  buildOrdersCsv,
+  buildPosInvoiceRecord,
+  buildWindowsPosBridgeScript,
+  computePosSignature,
+  dispatchPosWebhookForMenuSync,
+  dispatchPosWebhookForOrder,
+  generateInvoiceNumber,
+  getRestaurantPosCapabilities,
+  isSafeExternalPosWebhookUrl,
+  normalizePosOrderStatus,
+  parseCsvRows,
+  recordInboundOrFilePosLog,
+  sendSignedPosWebhook,
+  timingSafeEqualStr,
+} from './src/server/posHub.ts';
 import {
   getFirestoreSyncStatus,
   hasFirestoreServiceAccount,
@@ -51,12 +69,16 @@ import {
   type CustomerReview,
   type FoodFaqItem,
   type FulfillmentType,
+  type KycVerificationStatus,
   type MenuCategory,
   type MenuItem,
   type OrderItemSnapshot,
   type OrderStatus,
   type PaymentRecord,
   type PlanId,
+  type PosConfig,
+  type PosConnectionMode,
+  type PosSyncToggles,
   type PrinterConfig,
   type PrinterTriggerMode,
   type PromoCode,
@@ -143,6 +165,7 @@ function buildServerReceiptData(
       ? `PRINTER: ${printer.printerName}`
       : 'CUSTOMER RECEIPT',
     ...(taxNum ? [`TRN: ${taxNum}`] : []),
+    ...(!isKitchenTicket ? [`INVOICE: ${generateInvoiceNumber(restaurant, order)}`] : []),
     ...(showRestPhone ? [restaurant.whatsappNumber || restaurant.phone] : []),
     ...(showRestAddr ? [restaurant.address || ''] : []),
     ...(showHeader && printer.headerNote ? [printer.headerNote] : []),
@@ -1218,7 +1241,14 @@ async function startServer(): Promise<void> {
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '8mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   // Health check endpoint for custom domains & Render readiness probes
   app.get('/api/health', (_req, res) => {
@@ -1258,6 +1288,8 @@ async function startServer(): Promise<void> {
       whatsappChannelUrl: s.whatsappChannelUrl,
       supportWhatsAppNumber: s.supportWhatsAppNumber || '971551608801',
       instagramUrl: s.instagramUrl,
+      facebookUrl: s.facebookUrl || '',
+      tiktokUrl: s.tiktokUrl || '',
       paypalClientId: clientId,
       paypalMode: mode,
       paypalSecretConfigured: Boolean(clientId && clientSecret),
@@ -1550,6 +1582,8 @@ async function startServer(): Promise<void> {
       ...rawRestaurant,
       orderCancellationCode: undefined,
       printerPairingToken: undefined,
+      posConfig: undefined,
+      kycProfile: undefined,
       subscriptionStatus: access.effectiveStatus,
     };
     const allItems = latestDb.menuItems.filter((i) => i.restaurantId === restaurant.id && i.available);
@@ -1863,10 +1897,12 @@ async function startServer(): Promise<void> {
       const seqNum = Math.max(restDraft.nextOrderSeq || 1, existingSeq + 1);
       restDraft.nextOrderSeq = seqNum + 1;
       const orderNumber = String(seqNum);
+      const invoiceNumber = generateInvoiceNumber(restaurant, { orderNumber } as CustomerOrder);
 
       const newOrder: CustomerOrder = {
         id: `ord_${crypto.randomUUID().slice(0, 10)}`,
         orderNumber,
+        invoiceNumber,
         restaurantId: restaurant.id,
         fulfillmentType,
         status: isAutoAccept ? 'accepted' : 'pending',
@@ -1927,6 +1963,23 @@ async function startServer(): Promise<void> {
       }
       return newOrder;
     });
+
+    void dispatchPosWebhookForOrder({
+      restaurantId: restaurant.id,
+      order,
+      eventType: isAutoAccept ? 'order.confirmed' : 'order.created',
+    })
+      .then(() => {
+        if (isAutoAccept) {
+          return dispatchPosWebhookForOrder({
+            restaurantId: restaurant.id,
+            order,
+            eventType: 'invoice.issued',
+          });
+        }
+        return null;
+      })
+      .catch(() => undefined);
 
     scheduleCloudSyncForUser(restaurant.ownerId);
     res.status(201).json({ order });
@@ -3147,12 +3200,24 @@ async function startServer(): Promise<void> {
     const accessibleRestaurants = freshDb.restaurants.filter((r) =>
       canManageRestaurant(freshDb, r, user!.id)
     );
-    const restaurants = accessibleRestaurants.map((r) => ({
-      ...r,
-      ownerName: freshDb.users.find((u) => u.id === r.ownerId)?.name || '',
-      orderCancellationCode: r.ownerId === user!.id ? r.orderCancellationCode || '0000' : undefined,
-      subscriptionStatus: getRestaurantAccessState(r).effectiveStatus,
-    }));
+    const restaurants = accessibleRestaurants.map((r) => {
+      const canCfg = hasRestaurantPermission(freshDb, r, user!.id, 'manageSettings');
+      const isRestOwner = r.ownerId === user!.id;
+      const basePos = r.posConfig || createDefaultPosConfig(r.id);
+      return {
+        ...r,
+        ownerName: freshDb.users.find((u) => u.id === r.ownerId)?.name || '',
+        orderCancellationCode: isRestOwner ? r.orderCancellationCode || '0000' : undefined,
+        posConfig: canCfg
+          ? {
+              ...basePos,
+              secretKey: isRestOwner ? basePos.secretKey : '••••••••••••••••',
+            }
+          : undefined,
+        kycProfile: isRestOwner ? r.kycProfile : undefined,
+        subscriptionStatus: getRestaurantAccessState(r).effectiveStatus,
+      };
+    });
     const selectedRaw =
       (requestedRestId && accessibleRestaurants.find((r) => r.id === requestedRestId)) ||
       accessibleRestaurants[0] ||
@@ -3630,6 +3695,10 @@ async function startServer(): Promise<void> {
           typeof rawP.showItemPrices === 'boolean'
             ? rawP.showItemPrices
             : fallback.showItemPrices !== false,
+        showRestaurantLogo:
+          typeof rawP.showRestaurantLogo === 'boolean'
+            ? rawP.showRestaurantLogo
+            : fallback.showRestaurantLogo !== false,
         ticketMode:
           rawP.ticketMode === 'kitchen'
             ? 'kitchen'
@@ -4235,12 +4304,16 @@ async function startServer(): Promise<void> {
       isNew: Boolean(req.body?.isNew),
       calories,
       cookingMethod,
+      posUpdatedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
     };
 
     await mutateDb((draft) => {
       draft.menuItems.push(item);
     });
+
+    const latestItems = readDb().menuItems.filter((i) => i.restaurantId === rest.id);
+    void dispatchPosWebhookForMenuSync(rest.id, latestItems).catch(() => undefined);
 
     await awaitCloudSyncBounded(
       rest.ownerId,
@@ -4357,8 +4430,12 @@ async function startServer(): Promise<void> {
       if (req.body?.cookingMethod !== undefined) {
         target.cookingMethod = sanitizeString(req.body.cookingMethod, 120);
       }
+      target.posUpdatedAt = new Date().toISOString();
       return target;
     });
+
+    const latestItems = readDb().menuItems.filter((i) => i.restaurantId === rest.id);
+    void dispatchPosWebhookForMenuSync(rest.id, latestItems).catch(() => undefined);
 
     await awaitCloudSyncBounded(
       rest.ownerId,
@@ -4926,6 +5003,13 @@ async function startServer(): Promise<void> {
       });
       return;
     }
+    if (existing.status === 'completed') {
+      res.status(400).json({
+        error: 'هذا الطلب مكتمل نهائياً ولا يمكن تغيير حالته أو إلغاؤه.',
+        orderLockedCompleted: true,
+      });
+      return;
+    }
 
     let resolvedCancelledByName: string | undefined;
     let resolvedCancelledByRole: 'owner' | 'supervisor' | undefined;
@@ -4984,8 +5068,11 @@ async function startServer(): Promise<void> {
     const now = new Date().toISOString();
     const updated = await mutateDb((draft) => {
       const target = draft.orders.find((o) => o.id === id)!;
-      if (target.status === 'cancelled') {
+      if (target.status === 'cancelled' || target.status === 'completed') {
         return target;
+      }
+      if (!target.invoiceNumber) {
+        target.invoiceNumber = generateInvoiceNumber(rest, target);
       }
       if (validStatus) {
         target.status = validStatus;
@@ -5043,6 +5130,26 @@ async function startServer(): Promise<void> {
       }
       return target;
     });
+
+    if (validStatus) {
+      const evType = validStatus === 'cancelled' ? 'order.cancelled' : 'order.status';
+      void dispatchPosWebhookForOrder({
+        restaurantId: rest.id,
+        order: updated,
+        eventType: evType,
+      })
+        .then(() => {
+          if (validStatus === 'accepted' || validStatus === 'completed') {
+            return dispatchPosWebhookForOrder({
+              restaurantId: rest.id,
+              order: updated,
+              eventType: 'invoice.issued',
+            });
+          }
+          return null;
+        })
+        .catch(() => undefined);
+    }
 
     scheduleCloudSyncForUser(rest.ownerId);
     res.json({ order: updated });
@@ -6226,6 +6333,8 @@ async function startServer(): Promise<void> {
     const urlFields = [
       { key: 'whatsappChannelUrl', label: 'قناة واتساب' },
       { key: 'instagramUrl', label: 'إنستغرام' },
+      { key: 'facebookUrl', label: 'فيسبوك' },
+      { key: 'tiktokUrl', label: 'تيك توك' },
     ] as const;
 
     for (const f of urlFields) {
@@ -6240,7 +6349,8 @@ async function startServer(): Promise<void> {
       const s = draft.platformSettings;
       if (body.whatsappChannelUrl !== undefined) {
         const val = String(body.whatsappChannelUrl).trim();
-        if (val && isSafeHttpUrl(val)) s.whatsappChannelUrl = val;
+        if (val === '') s.whatsappChannelUrl = '';
+        else if (isSafeHttpUrl(val)) s.whatsappChannelUrl = val;
       }
       if (body.supportWhatsAppNumber !== undefined) {
         const cleanDigits = sanitizeString(body.supportWhatsAppNumber, 24).replace(/[^\d]/g, '');
@@ -6250,7 +6360,18 @@ async function startServer(): Promise<void> {
       }
       if (body.instagramUrl !== undefined) {
         const val = String(body.instagramUrl).trim();
-        if (val && isSafeHttpUrl(val)) s.instagramUrl = val;
+        if (val === '') s.instagramUrl = '';
+        else if (isSafeHttpUrl(val)) s.instagramUrl = val;
+      }
+      if (body.facebookUrl !== undefined) {
+        const val = String(body.facebookUrl).trim();
+        if (val === '') s.facebookUrl = '';
+        else if (isSafeHttpUrl(val)) s.facebookUrl = val;
+      }
+      if (body.tiktokUrl !== undefined) {
+        const val = String(body.tiktokUrl).trim();
+        if (val === '') s.tiktokUrl = '';
+        else if (isSafeHttpUrl(val)) s.tiktokUrl = val;
       }
       if (body.paypalMode === 'sandbox' || body.paypalMode === 'live') {
         s.paypalMode = body.paypalMode;
@@ -6284,6 +6405,8 @@ async function startServer(): Promise<void> {
       whatsappChannelUrl: updated.whatsappChannelUrl,
       supportWhatsAppNumber: updated.supportWhatsAppNumber || '971551608801',
       instagramUrl: updated.instagramUrl,
+      facebookUrl: updated.facebookUrl || '',
+      tiktokUrl: updated.tiktokUrl || '',
       orderCancellationCode: updated.orderCancellationCode || '0000',
       paypalDetached: Boolean(updated.paypalDetached),
       mapsDetached: Boolean(updated.mapsDetached),
@@ -6337,6 +6460,8 @@ async function startServer(): Promise<void> {
           ordersCount: db.orders.filter((o) => o.restaurantId === rest.id).length,
           itemsCount: db.menuItems.filter((i) => i.restaurantId === rest.id).length,
           viewsCount: rest.viewsCount || 0,
+          kycStatus: rest.kycProfile?.verificationStatus || 'unsubmitted',
+          kycBusinessName: rest.kycProfile?.legalBusinessName || '',
           createdAt: rest.createdAt,
         };
       })
@@ -6594,6 +6719,1010 @@ async function startServer(): Promise<void> {
     res.json({ restaurant: updated });
   });
 
+  // Merchant KYC Verification Submission (Owner only)
+  app.patch('/api/restaurant/:id/kyc', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const db = readDb();
+    const target = db.restaurants.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (target.ownerId !== req.auth!.sub) {
+      res.status(403).json({ error: 'تحديث بيانات التحقق التجاري متاح لمالك المطعم الأصلي فقط.' });
+      return;
+    }
+
+    const legalBusinessName = sanitizeString(req.body?.legalBusinessName, 120);
+    const registrationNumber = sanitizeString(req.body?.registrationNumber, 80);
+    const taxNumber = sanitizeString(req.body?.taxNumber, 80);
+    const country = sanitizeString(req.body?.country, 80);
+    const city = sanitizeString(req.body?.city, 80);
+    const address = sanitizeString(req.body?.address, 200);
+    const ownerFullName = sanitizeString(req.body?.ownerFullName, 100);
+    const contactEmail = sanitizeString(req.body?.contactEmail, 120);
+    const contactPhone = sanitizeString(req.body?.contactPhone, 32);
+
+    if (legalBusinessName.length < 2 || ownerFullName.length < 2) {
+      res.status(400).json({ error: 'يرجى إدخال الاسم التجاري القانوني واسم المالك/المفوض بالتوقيع.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const updated = await mutateDb((draft) => {
+      const rDraft = draft.restaurants.find((r) => r.id === id)!;
+      const existingKyc = rDraft.kycProfile || {};
+      const nextStatus: KycVerificationStatus =
+        existingKyc.verificationStatus === 'verified' ? 'verified' : 'pending';
+      rDraft.kycProfile = {
+        legalBusinessName,
+        registrationNumber,
+        taxNumber,
+        country,
+        city,
+        address,
+        ownerFullName,
+        contactEmail,
+        contactPhone,
+        verificationStatus: nextStatus,
+        submittedAt: now,
+        adminNote: existingKyc.adminNote,
+      };
+      if (taxNumber) {
+        rDraft.taxNumber = taxNumber;
+      }
+      return rDraft;
+    });
+
+    scheduleCloudSyncForUser(updated.ownerId);
+    res.json({ restaurant: updated, kycProfile: updated.kycProfile });
+  });
+
+  // Platform Admin KYC Verification Control
+  app.patch('/api/admin/restaurants/:id/kyc', requireAdmin, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const statusRaw = req.body?.verificationStatus;
+    const verificationStatus: KycVerificationStatus | null =
+      statusRaw === 'verified' || statusRaw === 'pending' || statusRaw === 'unsubmitted'
+        ? statusRaw
+        : null;
+    if (!verificationStatus) {
+      res.status(400).json({ error: 'حالة التحقق غير صالحة.' });
+      return;
+    }
+
+    const adminNote = sanitizeString(req.body?.adminNote, 200);
+    const db = readDb();
+    const existing = db.restaurants.find((r) => r.id === id && r.ownerId !== 'system_showcase');
+    if (!existing) {
+      res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+
+    const updated = await mutateDb((draft) => {
+      const rDraft = draft.restaurants.find((r) => r.id === id)!;
+      rDraft.kycProfile = {
+        ...(rDraft.kycProfile || {}),
+        verificationStatus,
+        adminNote: adminNote || rDraft.kycProfile?.adminNote,
+      };
+      return rDraft;
+    });
+
+    await awaitCloudSyncBounded(updated.ownerId, 1800);
+    res.json({ restaurant: updated, kycProfile: updated.kycProfile });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Universal Open POS Integration Hub (Owner Dashboard + Machine-to-Machine API)
+  // ---------------------------------------------------------------------------
+  interface PosAuthedRequest extends Request {
+    posRestaurant?: Restaurant;
+    rawBody?: string;
+  }
+
+  function resolvePosPublicOrigin(req: Request): string {
+    const envOrigin = (process.env.PUBLIC_APP_URL || '').trim();
+    if (envOrigin) return envOrigin.replace(/\/+$/, '');
+    const protoRaw = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'menulp.online').split(',')[0].trim();
+    if (!host) return 'https://menulp.online';
+    const proto = host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : protoRaw || 'https';
+    return `${proto}://${host}`;
+  }
+
+  async function requirePosAuth(req: PosAuthedRequest, res: Response, next: NextFunction): Promise<void> {
+    const apiKey = sanitizeString(req.header('x-pos-api-key') || req.query?.apiKey, 120);
+    if (!apiKey) {
+      res.status(401).json({ error: 'Missing X-POS-API-Key header.' });
+      return;
+    }
+    const db = readDb();
+    const rest = db.restaurants.find((r) => r.posConfig?.apiKey === apiKey);
+    if (!rest || !rest.posConfig) {
+      res.status(401).json({ error: 'Invalid POS API Key.' });
+      return;
+    }
+    if (!rest.posConfig.posEnabled) {
+      res.status(403).json({ error: 'POS integration is disabled for this restaurant.' });
+      return;
+    }
+    const access = getRestaurantAccessState(rest);
+    if (access.isExpired) {
+      res.status(402).json({ error: 'Restaurant subscription expired.' });
+      return;
+    }
+
+    const secretHeader = sanitizeString(req.header('x-pos-secret'), 160);
+    const sigHeader = sanitizeString(req.header('x-pos-signature'), 160);
+    const tsHeader = sanitizeString(req.header('x-pos-timestamp'), 40);
+
+    let authorized = false;
+    if (secretHeader && timingSafeEqualStr(secretHeader, rest.posConfig.secretKey)) {
+      authorized = true;
+    } else if (sigHeader && tsHeader) {
+      const tsNum = Number(tsHeader);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (Number.isFinite(tsNum) && Math.abs(nowSec - tsNum) <= 300) {
+        const cleanSig = sigHeader.replace(/^sha256=/i, '').trim().toLowerCase();
+        const rawPayload = req.rawBody ?? (req.body ? JSON.stringify(req.body) : '');
+        const expectedSig = computePosSignature(rest.posConfig.secretKey, tsHeader, rawPayload).toLowerCase();
+        if (timingSafeEqualStr(cleanSig, expectedSig)) {
+          authorized = true;
+        }
+      }
+    }
+
+    if (!authorized) {
+      res.status(401).json({ error: 'Invalid POS secret or HMAC signature.' });
+      return;
+    }
+
+    if (req.params?.restaurantId && req.params.restaurantId !== rest.id) {
+      res.status(403).json({ error: 'API Key does not belong to requested restaurantId.' });
+      return;
+    }
+
+    req.posRestaurant = rest;
+    next();
+  }
+
+  app.get('/api/pos/overview', requireAuth, async (req: AuthedRequest, res) => {
+    const requestedRestId = sanitizeString(req.query?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === requestedRestId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك بالوصول لإعدادات ربط POS لهذا المطعم.' });
+      return;
+    }
+
+    let posConfig = rest.posConfig;
+    if (!posConfig) {
+      posConfig = createDefaultPosConfig(rest.id);
+      await mutateDb((draft) => {
+        const target = draft.restaurants.find((r) => r.id === rest.id);
+        if (target && !target.posConfig) {
+          target.posConfig = posConfig;
+        }
+      });
+    }
+
+    const access = getRestaurantAccessState(rest);
+    const capabilities = getRestaurantPosCapabilities(rest, access.isTrial, access.isExpired);
+    const isRestOwner = rest.ownerId === req.auth!.sub;
+    const origin = resolvePosPublicOrigin(req);
+    const logs = (readDb().posLogs || [])
+      .filter((lg) => lg.restaurantId === rest.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 100);
+
+    res.json({
+      posConfig: {
+        ...posConfig,
+        secretKey: isRestOwner ? posConfig.secretKey : '••••••••••••••••',
+      },
+      inboundWebhookUrl: `${origin}/api/pos/inbound/${rest.id}`,
+      baseApiUrl: `${origin}/api/pos/v1`,
+      capabilities,
+      logs,
+    });
+  });
+
+  app.patch('/api/pos/config', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك بتعديل إعدادات ربط POS.' });
+      return;
+    }
+
+    const access = getRestaurantAccessState(rest);
+    const caps = getRestaurantPosCapabilities(rest, access.isTrial, access.isExpired);
+    if (!caps.canUsePosHub) {
+      res.status(402).json({ error: 'انتهت صلاحية الباقة الحالية. يرجى تجديد الاشتراك لتفعيل ربط أنظمة POS.' });
+      return;
+    }
+
+    const modeRaw = req.body?.mode;
+    const nextMode: PosConnectionMode | undefined =
+      modeRaw === 'webhook_api' || modeRaw === 'local_bridge' || modeRaw === 'file_sync'
+        ? modeRaw
+        : undefined;
+    if (nextMode === 'webhook_api' && !caps.canUseWebhookApi) {
+      res.status(403).json({
+        error: 'الربط المباشر عبر API / Webhook متاح بدءاً من الباقة الاحترافية ($14.99). يمكنك استخدام الوكيل المحلي أو التصدير CSV/JSON في الباقة الحالية.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
+      return;
+    }
+
+    let cleanWebhookUrl: string | undefined;
+    if (req.body?.webhookUrl !== undefined) {
+      const rawUrl = String(req.body.webhookUrl || '').trim();
+      if (rawUrl === '') {
+        cleanWebhookUrl = '';
+      } else if (!isSafeExternalPosWebhookUrl(rawUrl)) {
+        res.status(400).json({
+          error: 'رابط Webhook الخارجي غير صالح أو غير مسموح به أمنياً (يجب استخدام رابط خارجي عام يبدأ بـ https:// أو http:// دون عناوين داخلية/محلية).',
+        });
+        return;
+      } else {
+        cleanWebhookUrl = rawUrl;
+      }
+    }
+
+    const updatedPos = await mutateDb((draft) => {
+      const target = draft.restaurants.find((r) => r.id === rest.id)!;
+      const cur: PosConfig = target.posConfig || createDefaultPosConfig(rest.id);
+      const rawToggles = (req.body?.syncToggles || {}) as Partial<PosSyncToggles>;
+      const nextConfig: PosConfig = {
+        ...cur,
+        posEnabled: typeof req.body?.posEnabled === 'boolean' ? req.body.posEnabled : cur.posEnabled,
+        mode: nextMode || cur.mode,
+        webhookUrl: cleanWebhookUrl !== undefined ? cleanWebhookUrl : cur.webhookUrl || '',
+        syncToggles: {
+          syncMenu: typeof rawToggles.syncMenu === 'boolean' ? rawToggles.syncMenu : cur.syncToggles.syncMenu,
+          syncNewOrders:
+            typeof rawToggles.syncNewOrders === 'boolean'
+              ? rawToggles.syncNewOrders
+              : cur.syncToggles.syncNewOrders,
+          syncOrderStatusAndCancel:
+            typeof rawToggles.syncOrderStatusAndCancel === 'boolean'
+              ? rawToggles.syncOrderStatusAndCancel
+              : cur.syncToggles.syncOrderStatusAndCancel,
+          syncInvoicesAndPayments:
+            typeof rawToggles.syncInvoicesAndPayments === 'boolean'
+              ? rawToggles.syncInvoicesAndPayments
+              : cur.syncToggles.syncInvoicesAndPayments,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      target.posConfig = nextConfig;
+      return nextConfig;
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ posConfig: updatedPos });
+  });
+
+  app.post('/api/pos/keys/regenerate', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find((r) => r.id === restaurantId && r.ownerId === req.auth!.sub);
+    if (!rest) {
+      res.status(403).json({ error: 'إعادة توليد مفاتيح ربط POS متاحة لمالك المطعم الأصلي فقط.' });
+      return;
+    }
+
+    const updatedPos = await mutateDb((draft) => {
+      const target = draft.restaurants.find((r) => r.id === rest.id)!;
+      const fresh = createDefaultPosConfig(rest.id);
+      const cur = target.posConfig || fresh;
+      target.posConfig = {
+        ...cur,
+        apiKey: fresh.apiKey,
+        secretKey: fresh.secretKey,
+        updatedAt: new Date().toISOString(),
+      };
+      return target.posConfig;
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ posConfig: updatedPos });
+  });
+
+  app.post('/api/pos/test-webhook', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك باختبار اتصال POS.' });
+      return;
+    }
+    const pos = rest.posConfig || createDefaultPosConfig(rest.id);
+    const overrideUrl =
+      req.body?.webhookUrl !== undefined ? String(req.body.webhookUrl || '').trim() : pos.webhookUrl || '';
+    if (!isSafeExternalPosWebhookUrl(overrideUrl)) {
+      res.status(400).json({ error: 'يرجى إدخال رابط Webhook خارجي صحيح وصالح قبل الاختبار.' });
+      return;
+    }
+
+    const testPayload = JSON.stringify({
+      event: 'test.ping',
+      timestamp: new Date().toISOString(),
+      restaurantId: rest.id,
+      restaurantName: rest.nameEn || rest.name,
+      message: 'Menu Plus Universal POS Integration Hub Ping',
+    });
+
+    const log = await sendSignedPosWebhook({
+      rest,
+      pos: { ...pos, webhookUrl: overrideUrl },
+      eventType: 'test.ping',
+      payloadStr: testPayload,
+      refId: rest.id,
+      refNumber: 'PING',
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ log, ok: log.status === 'success' });
+  });
+
+  app.post('/api/pos/menu/push', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك بمزامنة المنيو مع الـ POS.' });
+      return;
+    }
+
+    const items = db.menuItems.filter((i) => i.restaurantId === rest.id);
+    const pos = rest.posConfig || createDefaultPosConfig(rest.id);
+    if (!pos.posEnabled) {
+      res.status(400).json({ error: 'يرجى تفعيل ربط أنظمة POS أولاً قبل إرسال المنيو.' });
+      return;
+    }
+    const log = await dispatchPosWebhookForMenuSync(rest.id, items);
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ log, count: items.length });
+  });
+
+  app.post('/api/pos/logs/:logId/retry', requireAuth, async (req: AuthedRequest, res) => {
+    const logId = sanitizeString(req.params.logId, 60);
+    const db = readDb();
+    const log = (db.posLogs || []).find((lg) => lg.id === logId);
+    if (!log) {
+      res.status(404).json({ error: 'سجل المزامنة غير موجود.' });
+      return;
+    }
+    const rest = db.restaurants.find(
+      (r) => r.id === log.restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك بإعادة محاولة هذا السجل.' });
+      return;
+    }
+    const pos = rest.posConfig || createDefaultPosConfig(rest.id);
+    if (log.direction !== 'outbound') {
+      res.status(400).json({ error: 'إعادة الإرسال متاحة لأحداث الإرسال الصادرة (Outbound) فقط.' });
+      return;
+    }
+    if (pos.mode === 'local_bridge') {
+      const updatedLog = await mutateDb((draft) => {
+        const target = (draft.posLogs || []).find((lg) => lg.id === logId)!;
+        target.status = 'pending';
+        target.attempts = (target.attempts || 1) + 1;
+        target.lastAttemptAt = new Date().toISOString();
+        target.errorMessage = undefined;
+        return target;
+      });
+      res.json({ log: updatedLog, ok: true });
+      return;
+    }
+    const updatedLog = await sendSignedPosWebhook({
+      rest,
+      pos,
+      eventType: log.eventType,
+      payloadStr: log.payloadSnapshot || JSON.stringify({ event: log.eventType, restaurantId: rest.id }),
+      refId: log.refId,
+      refNumber: log.refNumber,
+      existingLogId: log.id,
+    });
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ log: updatedLog, ok: updatedLog.status === 'success' });
+  });
+
+  app.get('/api/pos/bridge-script', requireAuth, (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.query?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك بتنزيل أداة الربط المحلي.' });
+      return;
+    }
+    const pos = rest.posConfig || createDefaultPosConfig(rest.id);
+    const script = buildWindowsPosBridgeScript({
+      serverUrl: resolvePosPublicOrigin(req),
+      restaurantId: rest.id,
+      apiKey: pos.apiKey,
+      secretKey: pos.secretKey,
+      restaurantName: rest.nameEn || rest.name,
+    });
+    res.setHeader('Content-Type', 'application/octet-stream; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="MenuPlus-POS-Bridge-${rest.slug || rest.id}.bat"`
+    );
+    res.send(script);
+  });
+
+  app.get('/api/pos/export', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.query?.restaurantId, 60);
+    const dataType = sanitizeString(req.query?.type, 32) || 'orders';
+    const format = sanitizeString(req.query?.format, 16) === 'csv' ? 'csv' : 'json';
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك بتصدير بيانات هذا المطعم.' });
+      return;
+    }
+
+    const categories = db.categories.filter((c) => c.restaurantId === rest.id);
+    const items = db.menuItems.filter((i) => i.restaurantId === rest.id);
+    const orders = db.orders
+      .filter((o) => o.restaurantId === rest.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    let payloadText = '';
+    let contentType = 'application/json; charset=utf-8';
+    let ext = 'json';
+    let eventType: PosConfig['mode'] extends never ? never : 'menu.sync' | 'invoice.issued' | 'order.cancelled' | 'order.status' = 'order.status';
+
+    if (dataType === 'menu') {
+      eventType = 'menu.sync';
+      if (format === 'csv') {
+        payloadText = buildMenuCsv(items, categories);
+        contentType = 'text/csv; charset=utf-8';
+        ext = 'csv';
+      } else {
+        payloadText = JSON.stringify({ restaurantId: rest.id, categories, items }, null, 2);
+      }
+    } else if (dataType === 'invoices') {
+      eventType = 'invoice.issued';
+      const invoices = orders.map((o) => buildPosInvoiceRecord(rest, o));
+      if (format === 'csv') {
+        payloadText = buildOrdersCsv(rest, orders);
+        contentType = 'text/csv; charset=utf-8';
+        ext = 'csv';
+      } else {
+        payloadText = JSON.stringify({ restaurantId: rest.id, invoices }, null, 2);
+      }
+    } else if (dataType === 'cancellations') {
+      eventType = 'order.cancelled';
+      const cancelled = orders.filter((o) => o.status === 'cancelled');
+      if (format === 'csv') {
+        payloadText = buildOrdersCsv(rest, cancelled);
+        contentType = 'text/csv; charset=utf-8';
+        ext = 'csv';
+      } else {
+        payloadText = JSON.stringify({ restaurantId: rest.id, orders: cancelled }, null, 2);
+      }
+    } else {
+      eventType = 'order.status';
+      if (format === 'csv') {
+        payloadText = buildOrdersCsv(rest, orders);
+        contentType = 'text/csv; charset=utf-8';
+        ext = 'csv';
+      } else {
+        payloadText = JSON.stringify({ restaurantId: rest.id, orders }, null, 2);
+      }
+    }
+
+    await mutateDb((draft) => {
+      recordInboundOrFilePosLog(draft, {
+        restaurantId: rest.id,
+        eventType,
+        direction: 'export',
+        refId: rest.id,
+        refNumber: `${dataType.toUpperCase()}-${format.toUpperCase()}`,
+        status: 'success',
+      });
+    });
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="menuplus-${rest.slug || rest.id}-${dataType}.${ext}"`
+    );
+    res.send(payloadText);
+  });
+
+  app.post('/api/pos/import', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
+      res.status(403).json({ error: 'غير مصرح لك باستيراد بيانات الـ POS.' });
+      return;
+    }
+
+    const importType = sanitizeString(req.body?.type, 24) || 'menu';
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const csvText = typeof req.body?.csvText === 'string' ? req.body.csvText : '';
+
+    const parsedRecords: Array<Record<string, string | number | boolean>> = [...rawItems];
+    if (csvText.trim()) {
+      const rows = parseCsvRows(csvText);
+      if (rows.length >= 2) {
+        const headers = rows[0].map((h) => h.trim().toLowerCase());
+        for (let i = 1; i < rows.length; i++) {
+          const rec: Record<string, string> = {};
+          rows[i].forEach((cell, idx) => {
+            if (headers[idx]) rec[headers[idx]] = cell;
+          });
+          parsedRecords.push(rec);
+        }
+      }
+    }
+
+    if (parsedRecords.length === 0) {
+      res.status(400).json({ error: 'لا توجد سجلات صالحة للاستيراد. تأكد من تنسيق JSON أو CSV.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const result = await mutateDb((draft) => {
+      let updatedCount = 0;
+      let skippedLocked = 0;
+      if (importType === 'orders') {
+        for (const rec of parsedRecords) {
+          const oKey = String(rec.orderId || rec.orderid || rec.orderNumber || rec.ordernumber || '').trim();
+          const nextSt = normalizePosOrderStatus(rec.status);
+          if (!oKey || !nextSt) continue;
+          const ord = draft.orders.find(
+            (o) => o.restaurantId === rest.id && (o.id === oKey || o.orderNumber === oKey)
+          );
+          if (!ord) continue;
+          if (ord.status === 'cancelled' || ord.status === 'completed') {
+            skippedLocked += 1;
+            continue;
+          }
+          ord.status = nextSt;
+          if (nextSt === 'completed' && !ord.completedAt) ord.completedAt = now;
+          if (nextSt === 'cancelled' && !ord.cancelledAt) {
+            ord.cancelledAt = now;
+            ord.cancelledByRole = 'pos_cashier';
+            ord.cancelledByName = 'POS Import';
+          }
+          updatedCount += 1;
+        }
+        recordInboundOrFilePosLog(draft, {
+          restaurantId: rest.id,
+          eventType: 'order.status',
+          direction: 'import',
+          refNumber: `${updatedCount} ORDERS`,
+          status: 'success',
+        });
+      } else {
+        for (const rec of parsedRecords) {
+          const itemKey = String(
+            rec.itemId || rec.itemid || rec.posExternalId || rec.posexternalid || rec.nameEn || rec.nameen || rec.name || ''
+          ).trim();
+          if (!itemKey) continue;
+          const item = draft.menuItems.find(
+            (it) =>
+              it.restaurantId === rest.id &&
+              (it.id === itemKey ||
+                it.posExternalId === itemKey ||
+                it.name.toLowerCase() === itemKey.toLowerCase() ||
+                it.nameEn.toLowerCase() === itemKey.toLowerCase())
+          );
+          if (!item) continue;
+          const incomingPrice = Number(rec.price);
+          if (Number.isFinite(incomingPrice) && incomingPrice > 0 && incomingPrice <= 100000) {
+            item.price = Number(incomingPrice.toFixed(2));
+          }
+          if (rec.discountPercent !== undefined || rec.discountpercent !== undefined) {
+            const dRaw = Number(rec.discountPercent ?? rec.discountpercent);
+            if (Number.isFinite(dRaw) && dRaw >= 0 && dRaw <= 95) {
+              item.discountPercent = Math.round(dRaw);
+            }
+          }
+          item.discountedPrice = Number((item.price * (1 - item.discountPercent / 100)).toFixed(2));
+          const availRaw = rec.available;
+          if (availRaw !== undefined && availRaw !== '') {
+            const avStr = String(availRaw).trim().toLowerCase();
+            if (avStr === 'false' || avStr === '0' || avStr === 'no' || avStr === 'out_of_stock') {
+              item.available = false;
+            } else if (avStr === 'true' || avStr === '1' || avStr === 'yes' || avStr === 'in_stock') {
+              item.available = true;
+            }
+          }
+          if (rec.posExternalId || rec.posexternalid) {
+            item.posExternalId = sanitizeString(rec.posExternalId || rec.posexternalid, 60);
+          }
+          item.posUpdatedAt = now;
+          updatedCount += 1;
+        }
+        recordInboundOrFilePosLog(draft, {
+          restaurantId: rest.id,
+          eventType: 'menu.sync',
+          direction: 'import',
+          refNumber: `${updatedCount} ITEMS`,
+          status: 'success',
+        });
+      }
+      return { updatedCount, skippedLocked };
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ ok: true, ...result });
+  });
+
+  // Machine-to-Machine POS API v1 (Strictly Tenant-Scoped via X-POS-API-Key + Secret/HMAC)
+  app.get('/api/pos/v1/menu', requirePosAuth, (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const db = readDb();
+    res.json({
+      restaurantId: rest.id,
+      categories: db.categories.filter((c) => c.restaurantId === rest.id),
+      items: db.menuItems.filter((i) => i.restaurantId === rest.id),
+    });
+  });
+
+  app.post('/api/pos/v1/menu/sync', requirePosAuth, async (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const updates = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (updates.length === 0) {
+      res.status(400).json({ error: 'Expected non-empty items array.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const updatedItems = await mutateDb((draft) => {
+      let count = 0;
+      for (const u of updates.slice(0, 250)) {
+        if (!u || typeof u !== 'object') continue;
+        const itemId = sanitizeString(u.itemId || u.id, 60);
+        const extId = sanitizeString(u.posExternalId || u.externalId, 60);
+        const item = draft.menuItems.find(
+          (i) =>
+            i.restaurantId === rest.id &&
+            ((itemId && i.id === itemId) || (extId && i.posExternalId === extId))
+        );
+        if (!item) continue;
+        if (u.updatedAt && item.posUpdatedAt) {
+          const incMs = new Date(String(u.updatedAt)).getTime();
+          const curMs = new Date(item.posUpdatedAt).getTime();
+          if (Number.isFinite(incMs) && Number.isFinite(curMs) && incMs < curMs) {
+            continue;
+          }
+        }
+        if (typeof u.price === 'number' && Number.isFinite(u.price) && u.price > 0 && u.price <= 100000) {
+          item.price = Number(u.price.toFixed(2));
+        }
+        if (typeof u.discountPercent === 'number' && Number.isFinite(u.discountPercent)) {
+          item.discountPercent = Math.min(95, Math.max(0, Math.round(u.discountPercent)));
+        }
+        item.discountedPrice = Number((item.price * (1 - item.discountPercent / 100)).toFixed(2));
+        if (typeof u.available === 'boolean') {
+          item.available = u.available;
+        }
+        if (extId) item.posExternalId = extId;
+        item.posUpdatedAt = now;
+        count += 1;
+      }
+      recordInboundOrFilePosLog(draft, {
+        restaurantId: rest.id,
+        eventType: 'menu.sync',
+        direction: 'inbound',
+        refNumber: `${count} ITEMS`,
+        status: 'success',
+      });
+      return count;
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ ok: true, updatedCount: updatedItems });
+  });
+
+  app.get('/api/pos/v1/orders', requirePosAuth, (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const db = readDb();
+    const statusFilter = normalizePosOrderStatus(req.query?.status);
+    const orders = db.orders
+      .filter((o) => o.restaurantId === rest.id && (!statusFilter || o.status === statusFilter))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 150);
+    res.json({ restaurantId: rest.id, orders });
+  });
+
+  app.get('/api/pos/v1/invoices', requirePosAuth, (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const db = readDb();
+    const invoices = db.orders
+      .filter((o) => o.restaurantId === rest.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 200)
+      .map((o) => buildPosInvoiceRecord(rest, o));
+    res.json({ restaurantId: rest.id, invoices });
+  });
+
+  async function applyInboundPosOrderChange(params: {
+    restaurant: Restaurant;
+    orderLookupId: string;
+    nextStatus: OrderStatus;
+    posExternalOrderId?: string;
+    actorName?: string;
+  }): Promise<{ ok: boolean; statusCode: number; error?: string; order?: CustomerOrder }> {
+    const db = readDb();
+    const targetOrder = db.orders.find(
+      (o) =>
+        o.restaurantId === params.restaurant.id &&
+        (o.id === params.orderLookupId || o.orderNumber === params.orderLookupId)
+    );
+    if (!targetOrder) {
+      return { ok: false, statusCode: 404, error: 'Order not found for this restaurant.' };
+    }
+    if (targetOrder.status === 'cancelled') {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Order is already cancelled and locked.',
+      };
+    }
+    if (targetOrder.status === 'completed') {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Order is already completed and locked.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    const updated = await mutateDb((draft) => {
+      const ord = draft.orders.find((o) => o.id === targetOrder.id)!;
+      if (ord.status === 'cancelled' || ord.status === 'completed') return ord;
+      ord.status = params.nextStatus;
+      if (!ord.invoiceNumber) ord.invoiceNumber = generateInvoiceNumber(params.restaurant, ord);
+      if (params.posExternalOrderId) ord.posExternalOrderId = params.posExternalOrderId;
+      ord.posSyncStatus = 'synced';
+      if (
+        (params.nextStatus === 'accepted' ||
+          params.nextStatus === 'preparing' ||
+          params.nextStatus === 'ready' ||
+          params.nextStatus === 'out_for_delivery' ||
+          params.nextStatus === 'completed') &&
+        !ord.acceptedAt
+      ) {
+        ord.acceptedAt = now;
+      }
+      if (params.nextStatus === 'out_for_delivery' && !ord.outForDeliveryAt) {
+        ord.outForDeliveryAt = now;
+      }
+      if (params.nextStatus === 'completed' && !ord.completedAt) {
+        ord.completedAt = now;
+      }
+      if (params.nextStatus === 'cancelled') {
+        ord.cancelledAt = now;
+        ord.cancelledByRole = 'pos_cashier';
+        ord.cancelledByName = params.actorName || 'POS Cashier';
+      }
+      recordInboundOrFilePosLog(draft, {
+        restaurantId: params.restaurant.id,
+        eventType: params.nextStatus === 'cancelled' ? 'order.cancelled' : 'order.status',
+        direction: 'inbound',
+        refId: ord.id,
+        refNumber: ord.orderNumber,
+        status: 'success',
+      });
+      return ord;
+    });
+
+    scheduleCloudSyncForUser(params.restaurant.ownerId);
+    return { ok: true, statusCode: 200, order: updated };
+  }
+
+  app.post('/api/pos/v1/orders/:orderId/status', requirePosAuth, async (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const orderLookupId = sanitizeString(req.params.orderId, 60);
+    const nextStatus = normalizePosOrderStatus(req.body?.status);
+    if (!nextStatus) {
+      res.status(400).json({ error: 'Invalid order status.' });
+      return;
+    }
+    const result = await applyInboundPosOrderChange({
+      restaurant: rest,
+      orderLookupId,
+      nextStatus,
+      posExternalOrderId: sanitizeString(req.body?.posExternalOrderId, 80) || undefined,
+      actorName: sanitizeString(req.body?.actorName, 60) || undefined,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, order: result.order });
+  });
+
+  app.post('/api/pos/v1/orders/:orderId/cancel', requirePosAuth, async (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const orderLookupId = sanitizeString(req.params.orderId, 60);
+    const result = await applyInboundPosOrderChange({
+      restaurant: rest,
+      orderLookupId,
+      nextStatus: 'cancelled',
+      posExternalOrderId: sanitizeString(req.body?.posExternalOrderId, 80) || undefined,
+      actorName: sanitizeString(req.body?.cashierName || req.body?.actorName, 60) || 'POS Cashier',
+    });
+    if (!result.ok) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, order: result.order });
+  });
+
+  app.post('/api/pos/inbound/:restaurantId', requirePosAuth, async (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const ev = sanitizeString(req.body?.event, 60).toLowerCase();
+    if (ev === 'menu.update' || ev === 'menu.sync') {
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (items.length === 0) {
+        res.status(400).json({ error: 'Missing items array for menu.update event.' });
+        return;
+      }
+      const now = new Date().toISOString();
+      const updatedCount = await mutateDb((draft) => {
+        let count = 0;
+        for (const u of items.slice(0, 250)) {
+          if (!u || typeof u !== 'object') continue;
+          const itemId = sanitizeString(u.itemId || u.id, 60);
+          const extId = sanitizeString(u.posExternalId || u.externalId, 60);
+          const item = draft.menuItems.find(
+            (i) =>
+              i.restaurantId === rest.id &&
+              ((itemId && i.id === itemId) || (extId && i.posExternalId === extId))
+          );
+          if (!item) continue;
+          if (typeof u.price === 'number' && Number.isFinite(u.price) && u.price > 0) {
+            item.price = Number(u.price.toFixed(2));
+          }
+          item.discountedPrice = Number((item.price * (1 - item.discountPercent / 100)).toFixed(2));
+          if (typeof u.available === 'boolean') item.available = u.available;
+          item.posUpdatedAt = now;
+          count += 1;
+        }
+        recordInboundOrFilePosLog(draft, {
+          restaurantId: rest.id,
+          eventType: 'menu.sync',
+          direction: 'inbound',
+          refNumber: `${count} ITEMS`,
+          status: 'success',
+        });
+        return count;
+      });
+      scheduleCloudSyncForUser(rest.ownerId);
+      res.json({ ok: true, event: ev, updatedCount });
+      return;
+    }
+
+    if (ev === 'order.status' || ev === 'order.cancel' || ev === 'order.cancelled') {
+      const orderId = sanitizeString(req.body?.orderId || req.body?.orderNumber, 60);
+      const nextStatus =
+        ev === 'order.cancel' || ev === 'order.cancelled'
+          ? 'cancelled'
+          : normalizePosOrderStatus(req.body?.status);
+      if (!orderId || !nextStatus) {
+        res.status(400).json({ error: 'Missing orderId/orderNumber or valid status.' });
+        return;
+      }
+      const result = await applyInboundPosOrderChange({
+        restaurant: rest,
+        orderLookupId: orderId,
+        nextStatus,
+        posExternalOrderId: sanitizeString(req.body?.posExternalOrderId, 80) || undefined,
+        actorName: sanitizeString(req.body?.actorName || req.body?.cashierName, 60) || undefined,
+      });
+      if (!result.ok) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, event: ev, order: result.order });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported inbound POS event type.' });
+  });
+
+  app.get('/api/pos/bridge/poll', requirePosAuth, (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const db = readDb();
+    const pendingEvents = (db.posLogs || [])
+      .filter(
+        (lg) =>
+          lg.restaurantId === rest.id &&
+          lg.direction === 'outbound' &&
+          lg.status === 'pending'
+      )
+      .slice(-40)
+      .map((lg) => {
+        let parsedPayload: unknown = null;
+        if (lg.payloadSnapshot) {
+          try {
+            parsedPayload = JSON.parse(lg.payloadSnapshot);
+          } catch {
+            parsedPayload = lg.payloadSnapshot;
+          }
+        }
+        return {
+          id: lg.id,
+          eventType: lg.eventType,
+          refId: lg.refId,
+          refNumber: lg.refNumber,
+          createdAt: lg.createdAt,
+          payload: parsedPayload,
+        };
+      });
+    res.json({
+      restaurantId: rest.id,
+      events: pendingEvents,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/pos/bridge/ack', requirePosAuth, async (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const logIds = Array.isArray(req.body?.logIds)
+      ? req.body.logIds.map((x: unknown) => sanitizeString(x, 60)).filter(Boolean)
+      : req.body?.logId
+      ? [sanitizeString(req.body.logId, 60)]
+      : [];
+    if (logIds.length === 0) {
+      res.status(400).json({ error: 'Missing logIds.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const ackSet = new Set(logIds);
+    const ackedCount = await mutateDb((draft) => {
+      let count = 0;
+      for (const lg of draft.posLogs || []) {
+        if (lg.restaurantId === rest.id && ackSet.has(lg.id)) {
+          lg.status = 'success';
+          lg.acknowledgedAt = now;
+          lg.lastAttemptAt = now;
+          if (lg.refId) {
+            const ord = draft.orders.find((o) => o.id === lg.refId);
+            if (ord) ord.posSyncStatus = 'synced';
+          }
+          count += 1;
+        }
+      }
+      const rDraft = draft.restaurants.find((r) => r.id === rest.id);
+      if (rDraft?.posConfig && count > 0) rDraft.posConfig.lastSyncAt = now;
+      return count;
+    });
+
+    res.json({ ok: true, ackedCount });
+  });
+
   app.get('/api/demo-video', (_req, res) => {
     const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-paypal-demo.mp4');
     if (!fs.existsSync(videoFile)) {
@@ -6638,6 +7767,19 @@ async function startServer(): Promise<void> {
     res.setHeader('Content-Type', 'video/mp4');
     if (req.query?.download === '1') {
       res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-supervisor-tutorial.mp4"');
+    }
+    res.sendFile(videoFile);
+  });
+
+  app.get('/api/pos-tutorial-video', (req, res) => {
+    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-pos-tutorial.mp4');
+    if (!fs.existsSync(videoFile)) {
+      res.status(404).json({ error: 'الفيديو التعليمي لربط أنظمة POS غير متوفر حالياً.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'video/mp4');
+    if (req.query?.download === '1') {
+      res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-pos-tutorial.mp4"');
     }
     res.sendFile(videoFile);
   });

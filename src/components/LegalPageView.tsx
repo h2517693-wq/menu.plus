@@ -12,6 +12,8 @@ interface LegalPageViewProps {
   lang: Language;
   whatsappChannelUrl?: string;
   instagramUrl?: string;
+  facebookUrl?: string;
+  tiktokUrl?: string;
   onToggleLang: () => void;
   onNavigate: (target: 'landing' | 'terms' | 'privacy') => void;
 }
@@ -21,6 +23,8 @@ export function LegalPageView({
   lang,
   whatsappChannelUrl = OFFICIAL_WHATSAPP_CHANNEL,
   instagramUrl = OFFICIAL_INSTAGRAM_URL,
+  facebookUrl = '',
+  tiktokUrl = '',
   onToggleLang,
   onNavigate,
 }: LegalPageViewProps) {
@@ -123,8 +127,8 @@ export function LegalPageView({
 
           <p className="text-xs sm:text-sm text-[#A89D8D] leading-relaxed">
             {isAr
-              ? 'النطاق الرسمي: https://menuplus.online · المقر الرئيسي: دبي، الإمارات العربية المتحدة · آخر تحديث: 30 نوفمبر 2026'
-              : 'Official Domain: https://menuplus.online · Headquarters: Dubai, United Arab Emirates · Effective Date: November 30, 2026'}
+              ? 'النطاق الرسمي: https://menulp.online · المقر الرئيسي: دبي، الإمارات العربية المتحدة · آخر تحديث: 3 ديسمبر 2026'
+              : 'Official Domain: https://menulp.online · Headquarters: Dubai, United Arab Emirates · Effective Date: December 3, 2026'}
           </p>
         </div>
 
@@ -203,22 +207,46 @@ export function LegalPageView({
                 <span>{isAr ? 'قناة واتساب الرسمية' : 'Official WhatsApp Channel'}</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
+              {instagramUrl?.trim() && (
+                <a
+                  href={instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#F5EFE6] text-xs font-bold transition-colors"
+                >
+                  <Instagram className="w-4 h-4 text-[#D4AF6A]" />
+                  <span>{isAr ? 'حساب إنستغرام الرسمي' : 'Official Instagram'}</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+              {facebookUrl?.trim() && (
+                <a
+                  href={facebookUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#F5EFE6] text-xs font-bold transition-colors"
+                >
+                  <span>Facebook</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+              {tiktokUrl?.trim() && (
+                <a
+                  href={tiktokUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#F5EFE6] text-xs font-bold transition-colors"
+                >
+                  <span>TikTok</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
               <a
-                href={instagramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#F5EFE6] text-xs font-bold transition-colors"
-              >
-                <Instagram className="w-4 h-4 text-[#D4AF6A]" />
-                <span>{isAr ? 'حساب إنستغرام الرسمي' : 'Official Instagram'}</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-              <a
-                href="https://menuplus.online"
+                href="https://menulp.online"
                 className="font-mono-tabular text-xs text-[#A89D8D] hover:text-[#D4AF6A] underline px-2"
                 dir="ltr"
               >
-                https://menuplus.online
+                https://menulp.online
               </a>
             </div>
           </section>
@@ -228,7 +256,7 @@ export function LegalPageView({
       <footer className="border-t border-[#29231B] bg-[#090807] py-5 px-4 text-center text-xs text-[#A89D8D]">
         <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-center gap-4">
           <span className="font-display-serif text-sm font-bold text-[#D4AF6A]">Menu Plus</span>
-          <span>© {new Date().getFullYear()} menuplus.online</span>
+          <span>© {new Date().getFullYear()} menulp.online</span>
           <a
             href="/privacy"
             onClick={(e) => {

@@ -93,28 +93,23 @@ export function LegalPoliciesModal({
               <ul className="space-y-2.5 list-disc list-inside text-[#D6CCB9]">
                 <li>
                   {isAr
-                    ? 'تقدّم منصة Menu Plus (ومقرها الرئيسي دبي، الإمارات العربية المتحدة) نظاماً سحابياً متكاملاً لإنشاء القوائم الرقمية (QR)، وإدارة الطلبات المباشرة في لوحة التحكم، وحجوزات الطاولات المؤقتة، والربط مع الطابعات الحرارية عبر IP وجسر الطباعة المحلي.'
-                    : 'Menu Plus (headquartered in Dubai, UAE) provides a cloud hospitality platform for digital QR menus, direct dashboard order routing, timed table reservations, and LAN IP / Local Print Bridge thermal POS integration.'}
+                    ? 'تقدّم منصة Menu Plus (https://menulp.online — ومقرها الرئيسي دبي، الإمارات العربية المتحدة) نظاماً سحابياً متكاملاً للقوائم الرقمية (QR)، والطلبات المباشرة، وحجوزات الطاولات، والطابعات الحرارية، ومركز الربط المفتوح مع أنظمة نقاط البيع (POS).'
+                    : 'Menu Plus (https://menulp.online — HQ Dubai, UAE) provides a cloud hospitality platform for digital QR menus, direct dashboard order routing, timed reservations, thermal POS printing, and an open POS Integration Hub.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'تصل طلبات الزبائن (طاولة، استلام، أو توصيل) مباشرة إلى لوحة تحكم المطعم وفواتيره الحرارية دون اعتماد على واتساب؛ ويبقى رقم الهاتف وواتساب المطعم اختياريين للتواصل المباشر مع الضيف عند رغبته.'
-                    : 'All customer orders (dine-in, pickup, and delivery) arrive directly in your restaurant dashboard and thermal printers; WhatsApp and phone numbers are optional direct contact channels.'}
+                    ? 'يتحمّل مالك المطعم كامل المسؤولية القانونية والضريبية عن دقة الأسعار والعملة والضرائب والفواتير ومسببات الحساسية والبيانات التجارية المقدمة في قسم التوثيق (KYC).'
+                    : 'Restaurant owners are solely responsible for menu pricing, currencies, tax/VAT calculations, invoices, allergen notices, and accurate business verification (KYC) records.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'يتحمّل مالك المطعم كامل المسؤولية عن دقة الأسعار، العملة، السعرات الحرارية، مسببات الحساسية، ومواعيد حجز الطاولات (من الساعة إلى الساعة) وتحديث إتاحتها عند المغادرة المبكرة.'
-                    : 'Restaurant owners are solely responsible for menu prices, currencies, calorie disclosures, allergens, and managing timed table reservation windows and early releases.'}
+                    ? 'بمجرد اكتمال الطلب («مكتمل») أو إلغائه («ملغى»)، يُقفل الطلب نهائياً على الخادم ولا يمكن تعديله من لوحة التحكم أو عبر الـ POS لمنع التلاعب، كما تنحصر صلاحية المشرفين وكود الإلغاء بالمالك فقط.'
+                    : 'Completed and Cancelled orders are permanently locked server-side to preserve audit integrity. Supervisor control and Order Cancellation PINs are strictly reserved for the Restaurant Owner.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'صلاحية دعوة أو إزالة المشرفين محصورة بالمالك الأصلي للحساب فقط، ويُشترط إدخال رمز إلغاء الطلبات المعتمد لإلغاء أي طلب لضمان الحوكمة ومنع التلاعب.'
-                    : 'Only the primary restaurant owner may invite or remove supervisors, and cancelling any order enforces the platform Order Cancellation PIN.'}
-                </li>
-                <li>
-                  {isAr
-                    ? 'يُمنح كل حساب مطعم جديد تجربة مجانية 7 أيام (حتى 15 صنفاً مع قفل الطابعات حتى الاشتراك)، وعند الاشتراك تسري حدود الباقة المختارة (30 صنفاً وطابعة واحدة للأساسية، 75 صنفاً للاحترافية، وغير محدود لباقة الأعمال).'
-                    : 'Every new account includes a 7-day free trial (15 dishes max, printers locked until subscribing); upon subscribing, tier quotas apply (30 dishes + 1 printer on Starter, 75 dishes on Pro, unlimited on Enterprise).'}
+                    ? 'يُمنح كل حساب مطعم جديد تجربة مجانية 7 أيام (حتى 15 صنفاً)، وعند الاشتراك تتفعل حدود الباقة فوراً لمدة 30 يوماً (شهري) أو 365 يوماً (سنوي).'
+                    : 'Every new account includes a 7-day free trial (15 dishes max); paid subscriptions activate immediately upon payment for 30 days (monthly) or 365 days (annual).'}
                 </li>
               </ul>
             </>
@@ -123,33 +118,28 @@ export function LegalPoliciesModal({
           {activeTab === 'privacy' && (
             <>
               <h3 className="text-base font-bold text-[#D4AF6A]">
-                {isAr ? 'ثانياً: سياسة الخصوصية وحماية البيانات' : '2. Privacy & Data Protection Policy'}
+                {isAr ? 'ثانياً: سياسة الخصوصية وحماية البيانات وأنظمة POS' : '2. Privacy, Data Protection & POS Security'}
               </h3>
               <ul className="space-y-2.5 list-disc list-inside text-[#D6CCB9]">
                 <li>
                   {isAr
-                    ? 'نجمع فقط البيانات التشغيلية الضرورية لتشغيل حساب مطعمك وطلبات ضيوفك (الاسم، البريد الإلكتروني، رقم الهاتف، تفاصيل المنيو، الطلبات، وإحداثيات التوصيل).'
-                    : 'We collect only operational data strictly needed to run your restaurant and orders (name, email, phone, menu catalog, orders, and delivery coordinates).'}
+                    ? 'نجمع فقط البيانات التشغيلية الضرورية (الحساب، التوثيق التجاري KYC، المنيو، الطلبات، وإحداثيات التوصيل) ولا نبيع أو نؤجّر أي بيانات لأطراف إعلانية مطلقاً.'
+                    : 'We collect only essential operational data (account, KYC details, menu catalog, orders, and delivery coordinates) and never sell or share data with advertisers.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'لا تبيع منصة Menu Plus بيانات أصحاب المطاعم أو عملائهم ولا تشاركها مع أي جهات إعلانية، وتبقى بيانات كل مطعم معزولة بالكامل عن بقية الحسابات.'
-                    : 'Menu Plus never sells or shares restaurant or guest data with advertisers; every restaurant workspace is strictly isolated.'}
+                    ? 'كل مطعم معزول تقنياً: مفاتيح ربط أنظمة الـ POS (API Key / Secret Key) وتوقيع HMAC-SHA256 خاصة بكل مطعم، وتُحذف كافة المفاتيح السرية من صفحات المنيو العامة.'
+                    : 'Strict tenant isolation: POS API & Secret keys and HMAC-SHA256 webhooks are scoped strictly per restaurant and stripped from all public menu endpoints.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'تُحمى كلمات المرور بتشفير أحادي الاتجاه (scrypt) على الخادم، كما يعمل المساعد الذكي ضمن نطاق إرشاد مطعمك فقط دون أي وصول لبيانات المطاعم الأخرى أو المفاتيح السرية.'
-                    : 'Passwords use salted server-side scrypt hashing, and the Smart Assistant operates strictly within your own restaurant guidance scope.'}
+                    ? 'تُحمى كلمات المرور بتشفير scrypt على الخادم وتُستخدم خرائط التوصيل (OpenStreetMap / Google Maps) لتحديد موقع التوصيل وتتبعه فقط.'
+                    : 'Passwords use salted scrypt hashing, and map pinning is used strictly for delivery fulfillment and live order tracking.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'عند اختيار العميل التوصيل، تُستخدم خرائط التحديد التفاعلية (Leaflet / OpenStreetMap أو Google Maps عند تفعيلها) وخدمات تحديد الموقع فقط لإيصال الطلب بدقة وعرض مسار المندوب للعميل.'
-                    : 'Delivery map pinning (via interactive Leaflet / OpenStreetMap or optional Google Maps) and geolocation are used solely for accurate drop-off and live courier tracking.'}
-                </li>
-                <li>
-                  {isAr
-                    ? 'أداة جسر الطباعة المحلية (Windows .bat / Mac & Linux .sh) تعمل محلياً على شبكة مطعمك الداخلية فقط لتمرير أوامر الطابعة ولا ترفع أي بيانات شخصية لأطراف خارجية.'
-                    : 'The optional Local Print Bridge runs strictly inside your cashier network to forward ESC/POS print bytes without transmitting external telemetry.'}
+                    ? 'أدوات الجسر المحلي على Windows تعمل محلياً لتمرير الطباعة أو مزامنة طلبات مطعمك المصادق عليها عبر HTTPS دون أي تتبع إعلاني.'
+                    : 'Optional Windows print and POS bridge scripts communicate strictly over HTTPS for your authenticated restaurant orders without external tracking.'}
                 </li>
               </ul>
             </>
@@ -163,23 +153,23 @@ export function LegalPoliciesModal({
               <ul className="space-y-2.5 list-disc list-inside text-[#D6CCB9]">
                 <li>
                   {isAr
-                    ? 'تتم جميع مدفوعات الاشتراكات إلكترونياً بأمان تام عبر بوابة PayPal الرسمية (بحساب PayPal أو مباشرة بالبطاقة البنكية Visa / Mastercard دون الحاجة لحساب).'
-                    : 'All subscription payments are processed securely via official PayPal checkout (PayPal balance or Visa/Mastercard guest checkout).'}
+                    ? 'تتم جميع مدفوعات الاشتراكات إلكترونياً عبر بوابة PayPal الرسمية (بحساب PayPal أو البطاقة البنكية Visa / Mastercard) مع التحقق الخادمي والـ Webhook الفوري.'
+                    : 'All subscription payments are processed securely via PayPal (PayPal account or Visa/Mastercard) with server-side capture and webhook verification.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'لا تقوم منصة Menu Plus بتخزين أو قراءة أرقام البطاقات البنكية أو رموز الأمان (CVV) على خوادمها مطلقاً، وتُوثّق كل عملية دفع عبر مطابقة خادم PayPal (Capture Verification) قبل التفعيل.'
-                    : 'Menu Plus never stores card numbers or CVV codes, and performs server-side PayPal capture verification before activating any plan.'}
+                    ? 'لا تقوم منصة Menu Plus بتخزين أرقام البطاقات البنكية أو رموز الأمان (CVV) على خوادمها مطلقاً، وتتفعل الباقة وتُحسب أيامها وساعاتها المتبقية تلقائياً فور نجاح الدفع.'
+                    : 'Menu Plus never stores card numbers or CVV codes, and activates plan entitlements and countdown timers automatically upon verified payment.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'باقات الاشتراك واضحة ومفصولة الصلاحيات: الأساسية ($9.99/شهر أو $99.99/سنة)، الاحترافية ($14.99/شهر أو $149.99/سنة)، والأعمال ($19.99/شهر أو $199.99/سنة)؛ ويزال شعار «طُوّر بواسطة Menu Plus» تلقائياً عند التفعيل.'
-                    : 'Transparent tier entitlements: Starter ($9.99/mo), Pro ($14.99/mo), and Enterprise ($19.99/mo). Paid subscriptions automatically remove Menu Plus footer branding.'}
+                    ? 'باقات الاشتراك: الأساسية ($9.99/شهر أو $99.99/سنة)، الاحترافية ($14.99/شهر أو $149.99/سنة)، والأعمال ($19.99/شهر أو $199.99/سنة)؛ ويمكن تطبيق أكواد الخصم قبل الدفع فقط.'
+                    : 'Tiers: Starter ($9.99/mo or $99.99/yr), Pro ($14.99/mo or $149.99/yr), and Enterprise ($19.99/mo or $199.99/yr); promo codes apply prior to checkout.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'عند العودة من نافذة PayPal الخارجية يمكنك استخدام زر «تحقق وتفعيل الاشتراك الآن» لإتمام المطابقة الفورية من الخادم واستلام رقم العملية المرجعي في سجل الفواتير.'
-                    : 'When returning from hosted PayPal checkout, click "Verify & Activate Plan" for immediate server verification and billing receipt logging.'}
+                    ? 'تتوفر فترة تجربة مجانية 7 أيام للتقييم المسبق، وفي حال وجود خطأ تقني أو خصم مكرر تتم معالجة طلبات الاسترجاع خلال 7 أيام عبر الدعم الرسمي.'
+                    : 'A 7-day free trial precedes paid plans; verified duplicate charges or technical billing errors reported within 7 days are refunded via PayPal.'}
                 </li>
               </ul>
             </>

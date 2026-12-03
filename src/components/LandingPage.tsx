@@ -1686,30 +1686,62 @@ export function LandingPage({
                 : 'Headquartered in Dubai, UAE. Create your restaurant account to unlock your built-in Smart Assistant directly inside your dashboard.'}
             </p>
             <div className="space-y-2 pt-2">
-              <a
-                href={config.whatsappChannelUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#090807] border border-[#29231B] hover:border-[#D4AF6A] transition-colors text-xs"
-              >
-                <span className="flex items-center gap-2 font-semibold text-[#F5EFE6]">
-                  <MessageCircle className="w-4 h-4 text-emerald-400" />
-                  <span>{isAr ? 'قناة التحديثات الرسمية' : 'Official Updates Channel'}</span>
-                </span>
-                <ArrowUpRight className="w-3.5 h-3.5 text-[#A89D8D]" />
-              </a>
-              <a
-                href={config.instagramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#090807] border border-[#29231B] hover:border-[#D4AF6A] transition-colors text-xs"
-              >
-                <span className="flex items-center gap-2 font-semibold text-[#F5EFE6]">
-                  <Instagram className="w-4 h-4 text-[#D4AF6A]" />
-                  <span>{isAr ? 'إنستغرام Menu Plus' : 'Official Instagram'}</span>
-                </span>
-                <ArrowUpRight className="w-3.5 h-3.5 text-[#A89D8D]" />
-              </a>
+              {config.whatsappChannelUrl?.trim() && (
+                <a
+                  href={config.whatsappChannelUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#090807] border border-[#29231B] hover:border-[#D4AF6A] transition-colors text-xs"
+                >
+                  <span className="flex items-center gap-2 font-semibold text-[#F5EFE6]">
+                    <MessageCircle className="w-4 h-4 text-emerald-400" />
+                    <span>{isAr ? 'قناة التحديثات الرسمية' : 'Official Updates Channel'}</span>
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#A89D8D]" />
+                </a>
+              )}
+              {config.instagramUrl?.trim() && (
+                <a
+                  href={config.instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#090807] border border-[#29231B] hover:border-[#D4AF6A] transition-colors text-xs"
+                >
+                  <span className="flex items-center gap-2 font-semibold text-[#F5EFE6]">
+                    <Instagram className="w-4 h-4 text-[#D4AF6A]" />
+                    <span>{isAr ? 'إنستغرام Menu Plus' : 'Official Instagram'}</span>
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#A89D8D]" />
+                </a>
+              )}
+              {config.facebookUrl?.trim() && (
+                <a
+                  href={config.facebookUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#090807] border border-[#29231B] hover:border-[#D4AF6A] transition-colors text-xs"
+                >
+                  <span className="flex items-center gap-2 font-semibold text-[#F5EFE6]">
+                    <Globe2 className="w-4 h-4 text-sky-400" />
+                    <span>{isAr ? 'صفحة فيسبوك الرسمية' : 'Official Facebook'}</span>
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#A89D8D]" />
+                </a>
+              )}
+              {config.tiktokUrl?.trim() && (
+                <a
+                  href={config.tiktokUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#090807] border border-[#29231B] hover:border-[#D4AF6A] transition-colors text-xs"
+                >
+                  <span className="flex items-center gap-2 font-semibold text-[#F5EFE6]">
+                    <Globe2 className="w-4 h-4 text-rose-400" />
+                    <span>{isAr ? 'حساب تيك توك الرسمي' : 'Official TikTok'}</span>
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#A89D8D]" />
+                </a>
+              )}
             </div>
           </div>
         </div>
@@ -1828,22 +1860,46 @@ export function LandingPage({
                 </button>
               </>
             )}
-            <a
-              href={config.whatsappChannelUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#D4AF6A] transition-colors"
-            >
-              {isAr ? 'قناة التحديثات' : 'Updates'}
-            </a>
-            <a
-              href={config.instagramUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#D4AF6A] transition-colors"
-            >
-              {isAr ? 'إنستغرام' : 'Instagram'}
-            </a>
+            {config.whatsappChannelUrl?.trim() && (
+              <a
+                href={config.whatsappChannelUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-[#D4AF6A] transition-colors"
+              >
+                {isAr ? 'قناة التحديثات' : 'Updates'}
+              </a>
+            )}
+            {config.instagramUrl?.trim() && (
+              <a
+                href={config.instagramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-[#D4AF6A] transition-colors"
+              >
+                {isAr ? 'إنستغرام' : 'Instagram'}
+              </a>
+            )}
+            {config.facebookUrl?.trim() && (
+              <a
+                href={config.facebookUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-[#D4AF6A] transition-colors"
+              >
+                {isAr ? 'فيسبوك' : 'Facebook'}
+              </a>
+            )}
+            {config.tiktokUrl?.trim() && (
+              <a
+                href={config.tiktokUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-[#D4AF6A] transition-colors"
+              >
+                {isAr ? 'تيك توك' : 'TikTok'}
+              </a>
+            )}
           </div>
         </div>
       </footer>

@@ -3,13 +3,11 @@ import {
   BellRing,
   Check,
   CheckCircle2,
-  Circle,
   Copy,
   DollarSign,
   Eye,
   EyeOff,
   FileDown,
-  Globe,
   KeyRound,
   Link2,
   Loader2,
@@ -20,6 +18,7 @@ import {
   Search,
   Share2,
   Shield,
+  ShieldCheck,
   Tag,
   Trash2,
   Users,
@@ -35,13 +34,20 @@ import {
   adminLogin,
   adminUpdatePromoCode,
   adminUpdateRestaurant,
-  checkPayPalStatus,
+  adminUpdateRestaurantKyc,
   fetchAdminOverview,
   updateAdminSettings,
 } from '../lib/api';
 import { downloadAdminReportPdf } from '../lib/pdfExport';
 import { playSubscriptionAlertSound } from '../lib/soundAlerts';
-import type { AdminOverviewResponse, Language, PlanId, PromoCode, PublicPlatformConfig } from '../types';
+import type {
+  AdminOverviewResponse,
+  KycVerificationStatus,
+  Language,
+  PlanId,
+  PromoCode,
+  PublicPlatformConfig,
+} from '../types';
 
 interface AdminIntegrationsModalProps {
   open: boolean;
@@ -92,12 +98,10 @@ export function AdminIntegrationsModal({
     config.supportWhatsAppNumber || '971551608801'
   );
   const [instagramUrl, setInstagramUrl] = useState(config.instagramUrl);
+  const [facebookUrl, setFacebookUrl] = useState(config.facebookUrl || '');
+  const [tiktokUrl, setTiktokUrl] = useState(config.tiktokUrl || '');
   const [copiedReminderId, setCopiedReminderId] = useState<string | null>(null);
-  const [paypalMode, setPaypalMode] = useState<'sandbox' | 'live'>(config.paypalMode);
-  const [paypalDetached, setPaypalDetached] = useState<boolean>(Boolean(config.paypalDetached));
-  const [mapsDetached, setMapsDetached] = useState<boolean>(Boolean(config.mapsDetached));
   const [paypalRefFilter, setPaypalRefFilter] = useState<string>('');
-  const [paypalLiveStatus, setPaypalLiveStatus] = useState<string>('');
 
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
@@ -107,7 +111,6 @@ export function AdminIntegrationsModal({
     text: string;
   }>({ type: 'idle', text: '' });
   const [copiedExternalUrl, setCopiedExternalUrl] = useState(false);
-  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
 
   const [promoList, setPromoList] = useState<PromoCode[]>([]);
   const [newPromoCode, setNewPromoCode] = useState('');
@@ -129,9 +132,8 @@ export function AdminIntegrationsModal({
     setWhatsappChannelUrl(config.whatsappChannelUrl);
     setSupportWhatsAppNumber(config.supportWhatsAppNumber || '971551608801');
     setInstagramUrl(config.instagramUrl);
-    setPaypalMode(config.paypalMode);
-    setPaypalDetached(Boolean(config.paypalDetached));
-    setMapsDetached(Boolean(config.mapsDetached));
+    setFacebookUrl(config.facebookUrl || '');
+    setTiktokUrl(config.tiktokUrl || '');
     setSaveError('');
     setSaveMessage('');
     setAuthError('');
@@ -162,10 +164,6 @@ export function AdminIntegrationsModal({
         setOverview(data);
         if (Array.isArray(data.promoCodes)) {
           setPromoList(data.promoCodes);
-        }
-        if (data.settings) {
-          setPaypalDetached(Boolean(data.settings.paypalDetached));
-          setMapsDetached(Boolean(data.settings.mapsDetached));
         }
         return data;
       } catch (err) {
@@ -243,15 +241,10 @@ export function AdminIntegrationsModal({
   if (!open) return null;
 
   const isAr = lang === 'ar';
-  const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'menuplus.online';
   const externalAdminUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/platform-admin`
-      : 'https://menuplus.online/platform-admin';
-  const paypalWebhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/paypal/webhook`
-      : 'https://menuplus.online/api/paypal/webhook';
+      : 'https://menulp.online/platform-admin';
 
   const handleManualRefresh = async () => {
     if (!adminToken || overviewLoading) return;
@@ -366,16 +359,15 @@ export function AdminIntegrationsModal({
     setSaveMessage('');
     try {
       await updateAdminSettings(adminToken, {
-        whatsappChannelUrl,
-        supportWhatsAppNumber,
-        instagramUrl,
-        paypalMode,
-        paypalDetached,
-        mapsDetached,
+        whatsappChannelUrl: whatsappChannelUrl.trim(),
+        supportWhatsAppNumber: supportWhatsAppNumber.trim(),
+        instagramUrl: instagramUrl.trim(),
+        facebookUrl: facebookUrl.trim(),
+        tiktokUrl: tiktokUrl.trim(),
       });
       await onConfigUpdated();
       await loadOverview(adminToken, false);
-      setSaveMessage(isAr ? 'تم حفظ إعدادات المنصة بنجاح.' : 'Platform settings saved.');
+      setSaveMessage(isAr ? 'تم حفظ روابط المنصة بنجاح.' : 'Official channels saved.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
     } finally {
@@ -394,6 +386,19 @@ export function AdminIntegrationsModal({
       await loadOverview(adminToken, false);
     } catch (err) {
       setOverviewError(err instanceof Error ? err.message : 'تعذر تحديث الاشتراك.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleAdminKycAction = async (restaurantId: string, status: KycVerificationStatus) => {
+    if (!adminToken) return;
+    setActionBusyId(restaurantId);
+    try {
+      await adminUpdateRestaurantKyc(adminToken, restaurantId, { verificationStatus: status });
+      await loadOverview(adminToken, false);
+    } catch (err) {
+      setOverviewError(err instanceof Error ? err.message : 'تعذر تحديث حالة التوثيق.');
     } finally {
       setActionBusyId(null);
     }
@@ -479,59 +484,7 @@ export function AdminIntegrationsModal({
     }
   };
 
-  const handleVerifyPayPal = async () => {
-    setPaypalLiveStatus(isAr ? 'جاري الفحص...' : 'Checking...');
-    try {
-      const st = await checkPayPalStatus();
-      setPaypalLiveStatus(
-        st.verified
-          ? isAr
-            ? `متصل بنجاح (${st.mode.toUpperCase()})`
-            : `Connected (${st.mode.toUpperCase()})`
-          : isAr
-          ? 'غير مكتمل الربط'
-          : 'Not verified'
-      );
-    } catch {
-      setPaypalLiveStatus(isAr ? 'تعذر الفحص' : 'Check failed');
-    }
-  };
 
-  const readinessItems = [
-    {
-      done: config.firebaseConfigured,
-      labelAr: 'ربط Firebase Auth (مضبوط عبر الخادم)',
-      labelEn: 'Firebase Auth (Server Secrets)',
-    },
-    {
-      done: config.paypalSecretConfigured && !paypalDetached,
-      labelAr: paypalDetached
-        ? 'بوابة PayPal API (مفصولة مؤقتاً — جاهزة للربط على Render)'
-        : 'بوابة PayPal API (Client ID & Secret محفوظة بأمان على الخادم)',
-      labelEn: paypalDetached
-        ? 'PayPal REST API (Detached for Render setup)'
-        : 'PayPal REST API (Secured server-side)',
-    },
-    {
-      done: Boolean(config.googleMapsApiKey) && !mapsDetached,
-      labelAr: mapsDetached
-        ? 'خرائط التوصيل Google Maps (مفصولة — تعمل عبر خرائط OpenStreetMap + GPS مجاناً)'
-        : 'خرائط التوصيل Google Maps API (مربوطة)',
-      labelEn: mapsDetached
-        ? 'Google Maps API (Detached — Interactive OSM + GPS active)'
-        : 'Google Maps API (Connected)',
-    },
-    {
-      done: true,
-      labelAr: 'المساعد الذكي لإرشاد العملاء (مفعّل ومجاني بالكامل دون الحاجة لمفاتيح مدفوعة)',
-      labelEn: 'Smart Assistant Guide (Active & 100% Free — no paid API key required)',
-    },
-    {
-      done: Boolean(whatsappChannelUrl.trim() && instagramUrl.trim()),
-      labelAr: 'قنوات التحديث الرسمية (واتساب + إنستغرام)',
-      labelEn: 'Official WhatsApp & Instagram Channels',
-    },
-  ];
 
   return (
     <div
@@ -1073,6 +1026,30 @@ export function AdminIntegrationsModal({
                                   <div className="text-[11px] text-[#A89D8D]">
                                     {sub.ownerName} · <span dir="ltr">{sub.ownerEmail}</span>
                                   </div>
+                                  {sub.kycStatus && sub.kycStatus !== 'unsubmitted' && (
+                                    <div className="mt-1 inline-flex items-center gap-1 text-[10px]">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-bold ${
+                                          sub.kycStatus === 'verified'
+                                            ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-700/40'
+                                            : 'bg-sky-950/70 text-sky-300 border border-sky-700/40'
+                                        }`}
+                                      >
+                                        {sub.kycStatus === 'verified'
+                                          ? isAr
+                                            ? 'نشاط موثق KYC'
+                                            : 'KYC Verified'
+                                          : isAr
+                                          ? 'طلب توثيق KYC'
+                                          : 'KYC Pending'}
+                                      </span>
+                                      {sub.kycBusinessName && (
+                                        <span className="text-[#A89D8D] truncate max-w-[140px]">
+                                          ({sub.kycBusinessName})
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-3 px-3 font-mono-tabular" dir="ltr">
                                   {contactPhone || <span className="text-[#6B7280]">—</span>}
@@ -1144,6 +1121,32 @@ export function AdminIntegrationsModal({
                                         </span>
                                       </button>
                                     )}
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleAdminKycAction(
+                                          sub.restaurantId,
+                                          sub.kycStatus === 'verified' ? 'pending' : 'verified'
+                                        )
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold whitespace-nowrap disabled:opacity-50 ${
+                                        sub.kycStatus === 'verified'
+                                          ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                                          : 'bg-[#191612] border-[#2D261E] text-sky-300 hover:border-sky-500'
+                                      }`}
+                                    >
+                                      <ShieldCheck className="w-3 h-3" />
+                                      <span>
+                                        {sub.kycStatus === 'verified'
+                                          ? isAr
+                                            ? 'موثق'
+                                            : 'Verified'
+                                          : isAr
+                                          ? 'توثيق KYC'
+                                          : 'Verify KYC'}
+                                      </span>
+                                    </button>
                                     <button
                                       type="button"
                                       disabled={isBusy}
@@ -1492,220 +1495,16 @@ export function AdminIntegrationsModal({
 
             {tab === 'channels' && (
               <form onSubmit={handleSave} className="space-y-5 max-w-2xl">
-                <section className="p-5 rounded-xl bg-[#090807] border border-[#D4AF6A]/35 space-y-3">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
-                      <Globe className="w-4 h-4" />
-                      <span>{isAr ? 'حالة متغيرات الخادم وبوابة PayPal' : 'Server & PayPal Status'}</span>
-                    </div>
-                    <span className="text-[11px] font-mono-tabular text-[#A89D8D]" dir="ltr">
-                      {currentHost}
-                    </span>
-                  </div>
-                  <div className="space-y-2 text-xs">
-                    {readinessItems.map((item) => (
-                      <div key={item.labelEn} className="flex items-center gap-2 text-[#E6DCCB]">
-                        {item.done ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                        ) : (
-                          <Circle className="w-4 h-4 text-[#A89D8D] shrink-0" />
-                        )}
-                        <span>{isAr ? item.labelAr : item.labelEn}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="pt-2 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleVerifyPayPal}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#191612] border border-[#D4AF6A]/45 text-xs font-bold text-[#D4AF6A] hover:bg-[#231E18]"
-                    >
-                      {isAr ? 'اختبار اتصال PayPal الفوري' : 'Test PayPal Connection'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaypalDetached((prev) => !prev)}
-                      className={`px-3.5 py-1.5 rounded-lg border text-xs font-bold transition-colors ${
-                        paypalDetached
-                          ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
-                          : 'bg-rose-950/60 border-rose-600/50 text-rose-300'
-                      }`}
-                    >
-                      {paypalDetached
-                        ? isAr
-                          ? 'إعادة ربط بوابة PayPal'
-                          : 'Re-attach PayPal Gateway'
-                        : isAr
-                        ? 'فصل مفاتيح PayPal الآن (وضع التطوير)'
-                        : 'Detach PayPal Keys (Dev Mode)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMapsDetached((prev) => !prev)}
-                      className={`px-3.5 py-1.5 rounded-lg border text-xs font-bold transition-colors ${
-                        mapsDetached
-                          ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
-                          : 'bg-amber-950/60 border-amber-600/50 text-amber-300'
-                      }`}
-                    >
-                      {mapsDetached
-                        ? isAr
-                          ? 'إعادة ربط مفتاح Google Maps'
-                          : 'Re-attach Google Maps Key'
-                        : isAr
-                        ? 'فصل مفتاح Google Maps (تشغيل الخريطة الحرة لـ Render)'
-                        : 'Detach Google Maps Key (Render Mode)'}
-                    </button>
-                    {paypalLiveStatus && (
-                      <span className="text-xs text-emerald-400 font-semibold">{paypalLiveStatus}</span>
-                    )}
-                  </div>
-                  {(paypalDetached || mapsDetached) && (
-                    <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-600/40 text-[11px] text-amber-200 space-y-1">
-                      {paypalDetached && (
-                        <div>
-                          {isAr
-                            ? '• مفاتيح PayPal مفصولة حالياً (لا يتم قبول دفعات أو تفعيل باقات مجانية حتى تضغط «حفظ التغييرات» بعد إعادة الربط أو إضافة المفاتيح على Render).'
-                            : '• PayPal is currently detached. Save changes to persist.'}
-                        </div>
-                      )}
-                      {mapsDetached && (
-                        <div>
-                          {isAr
-                            ? '• مفتاح Google Maps مفصول حالياً: خريطة التوصيل التفاعلية وزر «تحديد موقعي الحالي» يعملان مجاناً عبر Leaflet + GPS.'
-                            : '• Google Maps key detached: interactive Leaflet + GPS delivery picker stays active.'}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="p-3.5 rounded-xl bg-[#12100E] border border-[#2D261E] space-y-2">
-                    <div className="text-xs font-bold text-[#D4AF6A]">
-                      {isAr
-                        ? 'متغيرات البيئة المطلوب إضافتها في لوحة Render عند النشر مع نطاقك الخاص'
-                        : 'Render Environment Variables Checklist'}
-                    </div>
-                    <p className="text-[11px] text-[#A89D8D]">
-                      {isAr
-                        ? 'انسخ أسماء المتغيرات التالية وضع قيمك السرية مباشرة داخل Environment Variables في Render:'
-                        : 'Set these exact keys inside your Render Web Service Environment panel:'}
-                    </p>
-                    <div
-                      dir="ltr"
-                      className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono-tabular text-[#E6DCCB]"
-                    >
-                      {[
-                        'PAYPAL_CLIENT_ID',
-                        'PAYPAL_CLIENT_SECRET',
-                        'PAYPAL_MODE=live',
-                        'VITE_GOOGLE_MAPS_API_KEY',
-                        'GOOGLE_MAPS_API_KEY',
-                        'SESSION_SECRET',
-                        'ADMIN_PASSCODE',
-                      ].map((keyName) => (
-                        <code
-                          key={keyName}
-                          className="px-2.5 py-1 rounded bg-[#090807] border border-[#29231B]"
-                        >
-                          {keyName}
-                        </code>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-
-                <section className="p-4 rounded-xl bg-[#090807] border border-[#D4AF6A]/35 space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#D4AF6A]">
-                    <Link2 className="w-4 h-4" />
-                    <span>
-                      {isAr
-                        ? 'الرابط الخارجي الخاص بإدارة المنصة (احفظه لديك — مخفي تماماً عن العملاء)'
-                        : 'Private External Admin URL (Bookmark this — hidden from customers)'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <code
-                      dir="ltr"
-                      className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] text-xs font-mono-tabular text-[#F5EFE6] break-all select-all"
-                    >
-                      {externalAdminUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(externalAdminUrl).catch(() => undefined);
-                        setCopiedExternalUrl(true);
-                        setTimeout(() => setCopiedExternalUrl(false), 2200);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]"
-                    >
-                      {copiedExternalUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>
-                        {copiedExternalUrl
-                          ? isAr
-                            ? 'تم النسخ'
-                            : 'Copied'
-                          : isAr
-                          ? 'نسخ الرابط'
-                          : 'Copy Link'}
-                      </span>
-                    </button>
-                  </div>
-                </section>
-
-                <section className="p-4 rounded-xl bg-[#090807] border border-emerald-700/40 space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
-                    <Link2 className="w-4 h-4" />
-                    <span>
-                      {isAr
-                        ? 'رابط PayPal Webhook لإتمام وتفعيل الاشتراكات تلقائياً'
-                        : 'PayPal Webhook URL for Automatic Subscription Activation'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <code
-                      dir="ltr"
-                      className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] text-xs font-mono-tabular text-[#F5EFE6] break-all select-all"
-                    >
-                      {paypalWebhookUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(paypalWebhookUrl).catch(() => undefined);
-                        setCopiedWebhookUrl(true);
-                        setTimeout(() => setCopiedWebhookUrl(false), 2200);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500"
-                    >
-                      {copiedWebhookUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>
-                        {copiedWebhookUrl
-                          ? isAr
-                            ? 'تم النسخ'
-                            : 'Copied'
-                          : isAr
-                          ? 'نسخ رابط Webhook'
-                          : 'Copy Webhook URL'}
-                      </span>
-                    </button>
-                  </div>
-                </section>
-
-                <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-[11px] text-[#A89D8D] flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-[#D4AF6A] shrink-0" />
-                  <span>
-                    {isAr
-                      ? 'ملاحظة: كود إلغاء الطلبات أصبح مستقلاً لكل مطعم، ويتم تعيينه وتغييره حصرياً من مالك المطعم داخل لوحة تحكم المنيو الخاصة به.'
-                      : 'Note: Order cancellation PIN is managed per restaurant exclusively by each restaurant owner inside their dashboard.'}
-                  </span>
-                </div>
-
                 <section className="p-5 rounded-xl bg-[#090807] border border-[#29231B] space-y-4">
                   <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
                     <Share2 className="w-4 h-4" />
                     <span>{isAr ? 'روابط القنوات الرسمية لمنصة Menu Plus' : 'Official Social Channels'}</span>
                   </div>
+                  <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                    {isAr
+                      ? 'أي رابط تضيفه وتحفظه هنا (واتساب، إنستغرام، فيسبوك، تيك توك) سيظهر تلقائياً للعملاء في الصفحة الرئيسية وصفحات الخصوصية والشروط، وعند تركه فارغاً يختفي تلقائياً.'
+                      : 'Any link saved here automatically appears in the homepage footer and legal pages; leave optional links blank to hide them.'}
+                  </p>
                   <div className="grid grid-cols-1 gap-4">
                     <div>
                       <label className="block text-xs text-[#E6DCCB] mb-1">
@@ -1748,17 +1547,69 @@ export function AdminIntegrationsModal({
                     </div>
                     <div>
                       <label className="block text-xs text-[#E6DCCB] mb-1">
-                        {isAr ? 'وضع تشغيل PayPal' : 'PayPal Mode'}
+                        {isAr ? 'رابط فيسبوك (Facebook) — اختياري' : 'Facebook URL — Optional'}
                       </label>
-                      <select
-                        value={paypalMode}
-                        onChange={(e) => setPaypalMode(e.target.value === 'live' ? 'live' : 'sandbox')}
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={facebookUrl}
+                        onChange={(e) => setFacebookUrl(e.target.value)}
+                        placeholder="https://www.facebook.com/..."
                         className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                      >
-                        <option value="sandbox">Sandbox (تجريبي)</option>
-                        <option value="live">Live (حقيقي)</option>
-                      </select>
+                      />
                     </div>
+                    <div>
+                      <label className="block text-xs text-[#E6DCCB] mb-1">
+                        {isAr ? 'رابط تيك توك (TikTok) — اختياري' : 'TikTok URL — Optional'}
+                      </label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={tiktokUrl}
+                        onChange={(e) => setTiktokUrl(e.target.value)}
+                        placeholder="https://www.tiktok.com/@..."
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                <section className="p-4 rounded-xl bg-[#090807] border border-[#D4AF6A]/35 space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#D4AF6A]">
+                    <Link2 className="w-4 h-4" />
+                    <span>
+                      {isAr
+                        ? 'الرابط الخارجي الخاص بإدارة المنصة (احفظه لديك — مخفي تماماً عن العملاء)'
+                        : 'Private External Admin URL (Bookmark this — hidden from customers)'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code
+                      dir="ltr"
+                      className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] text-xs font-mono-tabular text-[#F5EFE6] break-all select-all"
+                    >
+                      {externalAdminUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(externalAdminUrl).catch(() => undefined);
+                        setCopiedExternalUrl(true);
+                        setTimeout(() => setCopiedExternalUrl(false), 2200);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]"
+                    >
+                      {copiedExternalUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>
+                        {copiedExternalUrl
+                          ? isAr
+                            ? 'تم النسخ'
+                            : 'Copied'
+                          : isAr
+                          ? 'نسخ الرابط'
+                          : 'Copy Link'}
+                      </span>
+                    </button>
                   </div>
                 </section>
 

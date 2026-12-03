@@ -8,12 +8,18 @@ import type {
   CustomerReview,
   FoodFaqItem,
   FulfillmentType,
+  KycVerificationStatus,
   MenuCategory,
   MenuItem,
+  MerchantKycProfile,
   OrderAcceptanceMode,
   OrderStatus,
   PaymentRecord,
   PlanId,
+  PosConfig,
+  PosConnectionMode,
+  PosSyncLog,
+  PosSyncToggles,
   PrinterConfig,
   PrinterPaperWidth,
   PromoCode,
@@ -1102,6 +1108,8 @@ export function updateAdminSettings(
     whatsappChannelUrl?: string;
     supportWhatsAppNumber?: string;
     instagramUrl?: string;
+    facebookUrl?: string;
+    tiktokUrl?: string;
     paypalMode?: 'sandbox' | 'live';
     paypalDetached?: boolean;
     mapsDetached?: boolean;
@@ -1110,6 +1118,8 @@ export function updateAdminSettings(
 ): Promise<{
   updatedAt: string;
   supportWhatsAppNumber?: string;
+  facebookUrl?: string;
+  tiktokUrl?: string;
   orderCancellationCode?: string;
   paypalDetached?: boolean;
   mapsDetached?: boolean;
@@ -1318,4 +1328,199 @@ export async function askMinePlusAssistant(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function updateRestaurantKyc(
+  token: string,
+  restaurantId: string,
+  payload: MerchantKycProfile
+): Promise<{ restaurant: Restaurant; kycProfile: MerchantKycProfile }> {
+  return apiRequest(
+    `/api/restaurant/${encodeURIComponent(restaurantId)}/kyc`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function adminUpdateRestaurantKyc(
+  adminToken: string,
+  restaurantId: string,
+  payload: { verificationStatus: KycVerificationStatus; adminNote?: string }
+): Promise<{ restaurant: Restaurant; kycProfile: MerchantKycProfile }> {
+  return apiRequest(
+    `/api/admin/restaurants/${encodeURIComponent(restaurantId)}/kyc`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+}
+
+export interface PosOverviewResponse {
+  posConfig: PosConfig;
+  inboundWebhookUrl: string;
+  baseApiUrl: string;
+  capabilities: {
+    canUsePosHub: boolean;
+    canUseWebhookApi: boolean;
+    canUseLocalBridge: boolean;
+    canUseFileSync: boolean;
+  };
+  logs: PosSyncLog[];
+}
+
+export function fetchPosOverview(
+  token: string,
+  restaurantId: string
+): Promise<PosOverviewResponse> {
+  return apiRequest(
+    `/api/pos/overview?restaurantId=${encodeURIComponent(restaurantId)}`,
+    {},
+    token
+  );
+}
+
+export function updatePosConfig(
+  token: string,
+  payload: {
+    restaurantId: string;
+    posEnabled?: boolean;
+    mode?: PosConnectionMode;
+    webhookUrl?: string;
+    syncToggles?: Partial<PosSyncToggles>;
+  }
+): Promise<{ posConfig: PosConfig }> {
+  return apiRequest(
+    '/api/pos/config',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function regeneratePosKeys(
+  token: string,
+  restaurantId: string
+): Promise<{ posConfig: PosConfig }> {
+  return apiRequest(
+    '/api/pos/keys/regenerate',
+    {
+      method: 'POST',
+      body: JSON.stringify({ restaurantId }),
+    },
+    token
+  );
+}
+
+export function testPosWebhook(
+  token: string,
+  restaurantId: string,
+  webhookUrl?: string
+): Promise<{ log: PosSyncLog; ok: boolean }> {
+  return apiRequest(
+    '/api/pos/test-webhook',
+    {
+      method: 'POST',
+      body: JSON.stringify({ restaurantId, webhookUrl }),
+    },
+    token
+  );
+}
+
+export function pushPosMenu(
+  token: string,
+  restaurantId: string
+): Promise<{ log: PosSyncLog | null; count: number }> {
+  return apiRequest(
+    '/api/pos/menu/push',
+    {
+      method: 'POST',
+      body: JSON.stringify({ restaurantId }),
+    },
+    token
+  );
+}
+
+export function retryPosSyncLog(
+  token: string,
+  logId: string
+): Promise<{ log: PosSyncLog; ok: boolean }> {
+  return apiRequest(
+    `/api/pos/logs/${encodeURIComponent(logId)}/retry`,
+    {
+      method: 'POST',
+    },
+    token
+  );
+}
+
+export function importPosData(
+  token: string,
+  payload: {
+    restaurantId: string;
+    type: 'menu' | 'orders';
+    csvText?: string;
+    items?: Array<Record<string, unknown>>;
+  }
+): Promise<{ ok: boolean; updatedCount: number; skippedLocked: number }> {
+  return apiRequest(
+    '/api/pos/import',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+async function authenticatedDownload(token: string, url: string, fallbackName: string): Promise<void> {
+  const headers = new Headers();
+  headers.set('Authorization', `Bearer ${token}`);
+  if (firebaseTokenGetter) {
+    const fbToken = await firebaseTokenGetter().catch(() => '');
+    if (fbToken) headers.set('X-Firebase-Id-Token', fbToken);
+  }
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'تعذر تنزيل الملف.');
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('Content-Disposition') || '';
+  const match = /filename="([^"]+)"/i.exec(disp);
+  const filename = match?.[1] || fallbackName;
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+}
+
+export function downloadPosExport(
+  token: string,
+  restaurantId: string,
+  type: 'menu' | 'orders' | 'invoices' | 'cancellations',
+  format: 'csv' | 'json'
+): Promise<void> {
+  const url = `/api/pos/export?restaurantId=${encodeURIComponent(
+    restaurantId
+  )}&type=${encodeURIComponent(type)}&format=${encodeURIComponent(format)}`;
+  return authenticatedDownload(token, url, `menuplus-${type}.${format}`);
+}
+
+export function downloadPosBridgeScript(
+  token: string,
+  restaurantId: string
+): Promise<void> {
+  const url = `/api/pos/bridge-script?restaurantId=${encodeURIComponent(restaurantId)}`;
+  return authenticatedDownload(token, url, 'MenuPlus-POS-Bridge.bat');
 }

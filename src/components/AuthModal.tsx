@@ -1514,6 +1514,28 @@ export function AuthModal({
               ? 'تسجيل الدخول'
               : 'Sign In'}
           </button>
+
+          <p className="text-[11px] text-center text-[#A89D8D] leading-relaxed pt-1">
+            {isAr ? 'بالمتابعة فإنك توافق على ' : 'By continuing, you agree to our '}
+            <a
+              href="/terms"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#D4AF6A] underline hover:text-[#E2C285]"
+            >
+              {isAr ? 'الشروط والأحكام' : 'Terms of Service'}
+            </a>
+            {isAr ? ' و' : ' and '}
+            <a
+              href="/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#D4AF6A] underline hover:text-[#E2C285]"
+            >
+              {isAr ? 'سياسة الخصوصية' : 'Privacy Policy'}
+            </a>
+            .
+          </p>
         </form>
       </div>
     </div>

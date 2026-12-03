@@ -192,6 +192,7 @@ export interface PrinterConfig {
   showCustomerPhone?: boolean;
   showOrderBarcode?: boolean;
   showItemPrices?: boolean;
+  showRestaurantLogo?: boolean;
   ticketMode?: PrinterTicketMode;
   ipAddress?: string;
   port?: number;
@@ -200,6 +201,69 @@ export interface PrinterConfig {
   usbVendorId?: number;
   usbProductId?: number;
   serialBaudRate?: number;
+}
+
+export type PosConnectionMode = 'webhook_api' | 'local_bridge' | 'file_sync';
+export type PosSyncStatus = 'success' | 'failed' | 'pending';
+export type PosSyncEventType =
+  | 'order.created'
+  | 'order.confirmed'
+  | 'order.status'
+  | 'order.cancelled'
+  | 'invoice.issued'
+  | 'menu.sync'
+  | 'test.ping';
+
+export interface PosSyncToggles {
+  syncMenu: boolean;
+  syncNewOrders: boolean;
+  syncOrderStatusAndCancel: boolean;
+  syncInvoicesAndPayments: boolean;
+}
+
+export interface PosConfig {
+  posEnabled: boolean;
+  mode: PosConnectionMode;
+  webhookUrl?: string;
+  apiKey: string;
+  secretKey: string;
+  syncToggles: PosSyncToggles;
+  lastSyncAt?: string;
+  updatedAt?: string;
+}
+
+export interface PosSyncLog {
+  id: string;
+  restaurantId: string;
+  eventType: PosSyncEventType;
+  direction: 'outbound' | 'inbound' | 'export' | 'import';
+  refId?: string;
+  refNumber?: string;
+  status: PosSyncStatus;
+  httpStatus?: number;
+  errorMessage?: string;
+  payloadSnapshot?: string;
+  attempts: number;
+  createdAt: string;
+  lastAttemptAt: string;
+  acknowledgedAt?: string;
+}
+
+export type KycVerificationStatus = 'unsubmitted' | 'pending' | 'verified';
+
+export interface MerchantKycProfile {
+  legalBusinessName?: string;
+  registrationNumber?: string;
+  taxNumber?: string;
+  country?: string;
+  city?: string;
+  address?: string;
+  ownerFullName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  verificationStatus?: KycVerificationStatus;
+  submittedAt?: string;
+  adminNote?: string;
 }
 
 export interface CloudPrintJob {
@@ -267,6 +331,8 @@ export interface Restaurant {
   taxNumber?: string;
   orderCancellationCode?: string;
   nextOrderSeq?: number;
+  posConfig?: PosConfig;
+  kycProfile?: MerchantKycProfile;
   planId: PlanId;
   billingCycle: BillingCycle;
   subscriptionStatus: 'active' | 'trial' | 'expired';
@@ -303,6 +369,8 @@ export interface MenuItem {
   isNew: boolean;
   calories?: number | null;
   cookingMethod?: string;
+  posExternalId?: string;
+  posUpdatedAt?: string;
   createdAt: string;
 }
 
@@ -339,6 +407,8 @@ export interface PublicPlatformConfig {
   whatsappChannelUrl: string;
   supportWhatsAppNumber?: string;
   instagramUrl: string;
+  facebookUrl?: string;
+  tiktokUrl?: string;
   paypalClientId: string;
   paypalMode: 'sandbox' | 'live';
   paypalSecretConfigured: boolean;
@@ -434,7 +504,10 @@ export interface CustomerOrder {
   completedAt?: string;
   cancelledAt?: string;
   cancelledByName?: string;
-  cancelledByRole?: 'owner' | 'supervisor';
+  cancelledByRole?: 'owner' | 'supervisor' | 'customer' | 'pos_cashier';
+  invoiceNumber?: string;
+  posExternalOrderId?: string;
+  posSyncStatus?: 'synced' | 'pending' | 'failed' | 'not_configured';
   remindedAt?: string;
   reminderCount?: number;
   driverName?: string;
@@ -597,6 +670,8 @@ export interface AdminSubscriberRow {
   ordersCount: number;
   itemsCount: number;
   viewsCount: number;
+  kycStatus?: KycVerificationStatus;
+  kycBusinessName?: string;
   createdAt: string;
 }
 

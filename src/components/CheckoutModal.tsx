@@ -756,6 +756,28 @@ export function CheckoutModal({
               )}
             </div>
           )}
+
+          <div className="pt-2 border-t border-[#29231B] text-[11px] text-center text-[#A89D8D]">
+            {isAr ? 'بإتمام الدفع فإنك توافق على ' : 'By completing payment, you agree to our '}
+            <a
+              href="/terms"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#D4AF6A] underline hover:text-[#E2C285]"
+            >
+              {isAr ? 'الشروط والأحكام وسياسة الاسترجاع' : 'Terms, Subscriptions & Refund Policy'}
+            </a>
+            {isAr ? ' و' : ' & '}
+            <a
+              href="/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#D4AF6A] underline hover:text-[#E2C285]"
+            >
+              {isAr ? 'سياسة الخصوصية' : 'Privacy Policy'}
+            </a>
+            .
+          </div>
         </div>
       </div>
     </div>

@@ -3,12 +3,14 @@ import {
   Activity,
   AlertCircle,
   ArrowUpRight,
+  Award,
   Banknote,
   BarChart3,
   Bell,
   BellRing,
   Bot,
   Building2,
+  Cable,
   Calendar,
   Check,
   CheckCircle2,
@@ -100,6 +102,7 @@ import {
   updateReservationStatus,
   updateRestaurant,
   updateRestaurantFaq,
+  updateRestaurantKyc,
   updateRestaurantReview,
   updateSupervisor,
   updateTable,
@@ -146,6 +149,7 @@ import {
   type Language,
   type MenuCategory,
   type MenuItem,
+  type MerchantKycProfile,
   type OrderAcceptanceMode,
   type OrderStatus,
   type PaymentRecord,
@@ -171,6 +175,7 @@ import {
 import { QrStudioPanel } from './QrStudioPanel';
 import { CheckoutModal } from './CheckoutModal';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
+import { PosIntegrationTab } from './PosIntegrationTab';
 import { MinePlusAssistant, openMinePlusAssistantDrawer } from './MinePlusAssistant';
 import { DeliveryMapPicker } from './DeliveryMapPicker';
 import { formatElapsedArabic } from './DeliveryTrackingView';
@@ -220,6 +225,7 @@ type DashTab =
   | 'tables'
   | 'reviews'
   | 'settings'
+  | 'pos'
   | 'team'
   | 'billing'
   | 'store'
@@ -408,6 +414,8 @@ export function RestaurantDashboard({
         return memberPerms.manageOrders || memberPerms.manageMenu || memberPerms.manageSettings;
       case 'settings':
         return memberPerms.manageSettings || memberPerms.managePrinters;
+      case 'pos':
+        return memberPerms.manageSettings;
       case 'team':
         return memberPerms.manageWaiters;
       case 'billing':
@@ -431,9 +439,12 @@ export function RestaurantDashboard({
         'tables',
         'menu',
         'qr',
+        'reviews',
         'settings',
+        'pos',
         'team',
         'billing',
+        'store',
         'help',
       ];
       if (saved && validTabs.includes(saved)) return saved;
@@ -456,6 +467,7 @@ export function RestaurantDashboard({
   const [optimisticReadAt, setOptimisticReadAt] = useState<number>(0);
   const [deletedNotifIds, setDeletedNotifIds] = useState<Set<string>>(() => new Set());
   const [nowOrderTickMs, setNowOrderTickMs] = useState<number>(() => Date.now());
+  const [nowSubTickMs, setNowSubTickMs] = useState<number>(() => Date.now());
   const [driverDrafts, setDriverDrafts] = useState<
     Record<string, { driverName: string; driverPhone: string; estimatedMinutes: string }>
   >({});
@@ -647,7 +659,32 @@ export function RestaurantDashboard({
   const [paperShowItemPrices, setPaperShowItemPrices] = useState<boolean>(
     restaurant.printerConfig?.showItemPrices !== false
   );
+  const [paperShowRestLogo, setPaperShowRestLogo] = useState<boolean>(
+    restaurant.printerConfig?.showRestaurantLogo !== false
+  );
   const [previewCancelledMode, setPreviewCancelledMode] = useState<boolean>(false);
+
+  // Merchant KYC Verification Profile state
+  const [kycLegalName, setKycLegalName] = useState(restaurant.kycProfile?.legalBusinessName || restaurant.name || '');
+  const [kycRegNum, setKycRegNum] = useState(restaurant.kycProfile?.registrationNumber || '');
+  const [kycTaxNum, setKycTaxNum] = useState(restaurant.kycProfile?.taxNumber || restaurant.taxNumber || '');
+  const [kycCountry, setKycCountry] = useState(restaurant.kycProfile?.country || '');
+  const [kycCity, setKycCity] = useState(restaurant.kycProfile?.city || '');
+  const [kycAddress, setKycAddress] = useState(restaurant.kycProfile?.address || restaurant.address || '');
+  const [kycOwnerName, setKycOwnerName] = useState(restaurant.kycProfile?.ownerFullName || user.name || '');
+  const [kycEmail, setKycEmail] = useState(restaurant.kycProfile?.contactEmail || restaurant.email || user.email || '');
+  const [kycPhone, setKycPhone] = useState(restaurant.kycProfile?.contactPhone || restaurant.phone || '');
+  const [kycBusy, setKycBusy] = useState(false);
+  const [kycStatusMsg, setKycStatusMsg] = useState('');
+  const [kycErrorMsg, setKycErrorMsg] = useState('');
+
+  // Subscription Celebratory Activation Modal state
+  const [subscriptionCelebration, setSubscriptionCelebration] = useState<{
+    plan: (typeof SUBSCRIPTION_PLANS)[number];
+    cycle: BillingCycle;
+    daysRemaining: number;
+    hoursRemaining: number;
+  } | null>(null);
   const [printerVendorId, setPrinterVendorId] = useState<number | undefined>(
     restaurant.printerConfig?.usbVendorId
   );
@@ -736,6 +773,7 @@ export function RestaurantDashboard({
   const [modalShowCustPhone, setModalShowCustPhone] = useState(true);
   const [modalShowOrderBarcode, setModalShowOrderBarcode] = useState(true);
   const [modalShowItemPrices, setModalShowItemPrices] = useState(true);
+  const [modalShowRestLogo, setModalShowRestLogo] = useState(true);
   const [modalTicketMode, setModalTicketMode] = useState<PrinterTicketMode>('customer');
   const [modalVendorId, setModalVendorId] = useState<number | undefined>(undefined);
   const [modalProductId, setModalProductId] = useState<number | undefined>(undefined);
@@ -833,6 +871,11 @@ export function RestaurantDashboard({
     return () => window.clearInterval(t);
   }, [tab]);
 
+  useEffect(() => {
+    const t = window.setInterval(() => setNowSubTickMs(Date.now()), 60000);
+    return () => window.clearInterval(t);
+  }, []);
+
   // Generate scannable QR code whenever pairingToken updates
   useEffect(() => {
     if (!pairingToken) {
@@ -922,6 +965,18 @@ export function RestaurantDashboard({
     setPaperShowCustPhone(restaurant.printerConfig?.showCustomerPhone !== false);
     setPaperShowOrderBarcode(restaurant.printerConfig?.showOrderBarcode !== false);
     setPaperShowItemPrices(restaurant.printerConfig?.showItemPrices !== false);
+    setPaperShowRestLogo(restaurant.printerConfig?.showRestaurantLogo !== false);
+    setKycLegalName(restaurant.kycProfile?.legalBusinessName || restaurant.name || '');
+    setKycRegNum(restaurant.kycProfile?.registrationNumber || '');
+    setKycTaxNum(restaurant.kycProfile?.taxNumber || restaurant.taxNumber || '');
+    setKycCountry(restaurant.kycProfile?.country || '');
+    setKycCity(restaurant.kycProfile?.city || '');
+    setKycAddress(restaurant.kycProfile?.address || restaurant.address || '');
+    setKycOwnerName(restaurant.kycProfile?.ownerFullName || user.name || '');
+    setKycEmail(restaurant.kycProfile?.contactEmail || restaurant.email || user.email || '');
+    setKycPhone(restaurant.kycProfile?.contactPhone || restaurant.phone || '');
+    setKycStatusMsg('');
+    setKycErrorMsg('');
     setBrandCancellationCode(restaurant.orderCancellationCode || '0000');
     setPrinterVendorId(restaurant.printerConfig?.usbVendorId);
     setPrinterProductId(restaurant.printerConfig?.usbProductId);
@@ -1751,6 +1806,14 @@ export function RestaurantDashboard({
       );
       return;
     }
+    if (targetOrder?.status === 'completed') {
+      setStatusError(
+        isAr
+          ? 'هذا الطلب مكتمل نهائياً ومقفل ولا يمكن تغيير حالته.'
+          : 'This order is completed and locked; its status cannot be changed.'
+      );
+      return;
+    }
     if (status === 'cancelled') {
       if (!canCancelOrders) {
         setStatusError(isAr ? 'ليست لديك صلاحية إلغاء الطلبات.' : 'You do not have permission to cancel orders.');
@@ -1880,9 +1943,15 @@ export function RestaurantDashboard({
 
   const handleSaveOrderDriver = async (order: CustomerOrder) => {
     if (guardExpired()) return;
-    if (order.status === 'cancelled') {
+    if (order.status === 'cancelled' || order.status === 'completed') {
       setStatusError(
-        isAr ? 'لا يمكن تعديل بيانات التوصيل لطلب ملغى نهائياً.' : 'Cannot update driver on a cancelled order.'
+        order.status === 'completed'
+          ? isAr
+            ? 'لا يمكن تعديل طلب مكتمل نهائياً ومقفل.'
+            : 'Cannot modify a completed locked order.'
+          : isAr
+          ? 'لا يمكن تعديل بيانات التوصيل لطلب ملغى نهائياً.'
+          : 'Cannot update driver on a cancelled order.'
       );
       return;
     }
@@ -2444,6 +2513,7 @@ export function RestaurantDashboard({
               showCustomerPhone: paperShowCustPhone,
               showOrderBarcode: paperShowOrderBarcode,
               showItemPrices: paperShowItemPrices,
+              showRestaurantLogo: paperShowRestLogo,
             }
           : p
       );
@@ -2559,6 +2629,7 @@ export function RestaurantDashboard({
     setModalShowCustPhone(paperShowCustPhone);
     setModalShowOrderBarcode(paperShowOrderBarcode);
     setModalShowItemPrices(paperShowItemPrices);
+    setModalShowRestLogo(paperShowRestLogo);
     setModalTicketMode(paperShowItemPrices === false ? 'kitchen' : 'customer');
     setModalVendorId(undefined);
     setModalProductId(undefined);
@@ -2597,6 +2668,7 @@ export function RestaurantDashboard({
     setModalShowCustPhone(p.showCustomerPhone !== false);
     setModalShowOrderBarcode(p.showOrderBarcode !== false);
     setModalShowItemPrices(p.showItemPrices !== false);
+    setModalShowRestLogo(p.showRestaurantLogo !== false);
     setModalTicketMode(
       p.ticketMode === 'kitchen' || p.showItemPrices === false ? 'kitchen' : 'customer'
     );
@@ -2681,6 +2753,7 @@ export function RestaurantDashboard({
       showCustomerPhone: modalShowCustPhone,
       showOrderBarcode: modalShowOrderBarcode,
       showItemPrices: modalTicketMode === 'kitchen' ? false : modalShowItemPrices,
+      showRestaurantLogo: modalShowRestLogo,
       ticketMode: modalTicketMode,
       ipAddress: useIp ? modalIpAddress.trim() : '',
       port: parsedPort,
@@ -2747,6 +2820,7 @@ export function RestaurantDashboard({
       setPaperShowCustPhone(primaryPrinter.showCustomerPhone !== false);
       setPaperShowOrderBarcode(primaryPrinter.showOrderBarcode !== false);
       setPaperShowItemPrices(primaryPrinter.showItemPrices !== false);
+      setPaperShowRestLogo(primaryPrinter.showRestaurantLogo !== false);
       setPrinterIpAddress(primaryPrinter.ipAddress || '192.168.1.100');
       setPrinterPort(primaryPrinter.port || 9100);
       setPrinterModalOpen(false);
@@ -3012,12 +3086,84 @@ export function RestaurantDashboard({
   };
 
   const directMenuUrl = `${window.location.origin}/${encodeURIComponent(restaurant.slug)}`;
-  const subscriptionDaysLeft = useMemo(() => {
-    if (isExpired) return 0;
-    const ms = new Date(restaurant.subscriptionExpiresAt).getTime() - Date.now();
-    if (!Number.isFinite(ms) || ms <= 0) return trialDaysRemaining;
-    return Math.max(1, Math.ceil(ms / (24 * 60 * 60 * 1000)));
-  }, [isExpired, restaurant.subscriptionExpiresAt, trialDaysRemaining]);
+  const subscriptionCountdown = useMemo(() => {
+    if (isExpired) {
+      return {
+        days: 0,
+        hours: 0,
+        totalHours: 0,
+        textAr: '0 أيام و 0 ساعة',
+        textEn: '0d 0h',
+      };
+    }
+    const expiresMs = new Date(restaurant.subscriptionExpiresAt).getTime();
+    const diffMs = Number.isFinite(expiresMs) ? expiresMs - nowSubTickMs : NaN;
+    if (!Number.isFinite(diffMs) || diffMs <= 0) {
+      const fallbackDays = Math.max(0, trialDaysRemaining || 0);
+      return {
+        days: fallbackDays,
+        hours: 0,
+        totalHours: fallbackDays * 24,
+        textAr: `${fallbackDays} ${fallbackDays === 1 ? 'يوم' : 'أيام'} و 0 ساعة`,
+        textEn: `${fallbackDays}d 0h`,
+      };
+    }
+    const totalHours = Math.max(0, Math.floor(diffMs / (60 * 60 * 1000)));
+    const days = Math.floor(totalHours / 24);
+    const hours = totalHours % 24;
+    const dayWord = days === 1 ? 'يوم' : days >= 2 && days <= 10 ? 'أيام' : 'يوماً';
+    const hourWord = hours === 1 ? 'ساعة' : hours >= 2 && hours <= 10 ? 'ساعات' : 'ساعة';
+    return {
+      days,
+      hours,
+      totalHours,
+      textAr: `${days} ${dayWord} و ${hours} ${hourWord}`,
+      textEn: `${days}d ${hours}h`,
+    };
+  }, [isExpired, restaurant.subscriptionExpiresAt, nowSubTickMs, trialDaysRemaining]);
+  const subscriptionDaysLeft = subscriptionCountdown.days;
+
+  const handleSaveKyc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) return;
+    if (!kycLegalName.trim() || !kycRegNum.trim() || !kycOwnerName.trim()) {
+      setKycErrorMsg(
+        isAr
+          ? 'يرجى إدخال الاسم التجاري، رقم السجل/الرخصة، واسم المالك بالكامل.'
+          : 'Please enter legal business name, registration number, and owner full name.'
+      );
+      return;
+    }
+    setKycBusy(true);
+    setKycErrorMsg('');
+    setKycStatusMsg('');
+    try {
+      const payload: MerchantKycProfile = {
+        legalBusinessName: kycLegalName.trim(),
+        registrationNumber: kycRegNum.trim(),
+        taxNumber: kycTaxNum.trim(),
+        country: kycCountry.trim(),
+        city: kycCity.trim(),
+        address: kycAddress.trim(),
+        ownerFullName: kycOwnerName.trim(),
+        contactEmail: kycEmail.trim(),
+        contactPhone: kycPhone.trim(),
+      };
+      await updateRestaurantKyc(token, restaurant.id, payload);
+      await onRefresh(restaurant.id);
+      setKycStatusMsg(
+        isAr
+          ? 'تم حفظ بيانات التوثيق (KYC) وإرسالها للمراجعة بنجاح.'
+          : 'Business verification (KYC) profile submitted successfully.'
+      );
+    } catch (err) {
+      setKycErrorMsg(
+        err instanceof Error ? err.message : isAr ? 'تعذر حفظ بيانات التوثيق.' : 'Failed to save KYC profile.'
+      );
+    } finally {
+      setKycBusy(false);
+    }
+  };
 
   const handleCopyDirectUrl = async () => {
     try {
@@ -3092,6 +3238,7 @@ export function RestaurantDashboard({
       groupEn: 'Administration',
       items: [
         { id: 'settings', labelAr: 'الإعدادات', labelEn: 'Settings', icon: Settings },
+        { id: 'pos', labelAr: 'ربط أنظمة POS', labelEn: 'POS Integration', icon: Cable, isNew: true },
         { id: 'team', labelAr: 'المشرفون وسجل النشاط', labelEn: 'Admins & Activity', icon: ShieldCheck },
         { id: 'billing', labelAr: 'الباقات والاشتراك', labelEn: 'Subscription', icon: CreditCard },
         { id: 'store', labelAr: 'المتجر والتكاملات', labelEn: 'App Store & APIs', icon: Store, isNew: true },
@@ -3492,11 +3639,11 @@ export function RestaurantDashboard({
                     : 'Trial Expired'
                   : isTrial
                   ? isAr
-                    ? `مجاني · باقي ${subscriptionDaysLeft} ${subscriptionDaysLeft === 1 ? 'يوم' : 'أيام'}`
-                    : `Free Trial · ${subscriptionDaysLeft}d left`
+                    ? `مجاني · متبقي ${subscriptionCountdown.textAr}`
+                    : `Free Trial · ${subscriptionCountdown.textEn} left`
                   : isAr
-                  ? `${currentPlan.nameAr} · باقي ${subscriptionDaysLeft} يوم`
-                  : `${currentPlan.nameEn} · ${subscriptionDaysLeft}d left`}
+                  ? `${currentPlan.nameAr} (${restaurant.billingCycle === 'annual' ? 'سنوي' : 'شهري'}) · متبقي ${subscriptionCountdown.textAr}`
+                  : `${currentPlan.nameEn} · ${subscriptionCountdown.textEn} left`}
               </span>
             </button>
           </div>
@@ -3815,11 +3962,9 @@ export function RestaurantDashboard({
                       <span className="text-amber-200 font-semibold">
                         {isAr
                           ? subscriptionDaysLeft <= 3
-                            ? `تنبيه عاجل: باقي ${subscriptionDaysLeft} ${
-                                subscriptionDaysLeft === 1 ? 'يوم واحد' : 'أيام'
-                              } فقط في الخطة المجانية — أسرع واشترك الآن قبل إيقاف الصلاحيات واختفِ عبارة «طُوّر بواسطة Menu Plus»!`
-                            : `الخطة المجانية (7 أيام) نشطة · باقي ${subscriptionDaysLeft} أيام — أسرع واشترك لإخفاء عبارة «طُوّر بواسطة Menu Plus» وتثبيت مزايا مطعمك.`
-                          : `Free trial active (${subscriptionDaysLeft} days left) — Hurry and subscribe to unlock uninterrupted access & remove "Powered by Menu Plus".`}
+                            ? `تنبيه عاجل: متبقي ${subscriptionCountdown.textAr} فقط في الخطة المجانية — أسرع واشترك الآن قبل إيقاف الصلاحيات واختفِ عبارة «طُوّر بواسطة Menu Plus»!`
+                            : `الخطة المجانية (7 أيام) نشطة · متبقي ${subscriptionCountdown.textAr} — أسرع واشترك لإخفاء عبارة «طُوّر بواسطة Menu Plus» وتثبيت مزايا مطعمك.`
+                          : `Free trial active (${subscriptionCountdown.textEn} left) — Hurry and subscribe to unlock uninterrupted access & remove "Powered by Menu Plus".`}
                       </span>
                       <button
                         type="button"
@@ -3960,8 +4105,8 @@ export function RestaurantDashboard({
                               ? 'باقي 0 أيام — أسرع واشترك!'
                               : '0 days left — Subscribe now!'
                             : isAr
-                            ? `متبقي ${subscriptionDaysLeft} ${subscriptionDaysLeft === 1 ? 'يوم' : 'أيام'}`
-                            : `${subscriptionDaysLeft} days remaining`}
+                            ? `متبقي ${subscriptionCountdown.textAr}`
+                            : `${subscriptionCountdown.textEn} remaining`}
                         </div>
                       </div>
                       {(isTrial ||
@@ -5171,6 +5316,8 @@ export function RestaurantDashboard({
                 <div className="space-y-4">
                   {filteredOrders.map((order) => {
                     const isCancelled = order.status === 'cancelled';
+                    const isCompleted = order.status === 'completed';
+                    const isOrderLocked = isCancelled || isCompleted;
                     const statusMeta = ORDER_STATUS_LABELS[order.status];
                     const fulfillmentText =
                       order.fulfillmentType === 'delivery'
@@ -5191,6 +5338,8 @@ export function RestaurantDashboard({
                         className={`p-5 rounded-2xl border space-y-4 ${
                           isCancelled
                             ? 'bg-rose-950/15 border-rose-500/50'
+                            : isCompleted
+                            ? 'bg-emerald-950/15 border-emerald-500/40'
                             : 'bg-[#12100E] border-[#2D261E]'
                         }`}
                       >
@@ -5222,6 +5371,23 @@ export function RestaurantDashboard({
                                 </span>
                               )}
                             </div>
+                          </div>
+                        )}
+                        {isCompleted && (
+                          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/70 border border-emerald-500/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2 font-extrabold text-emerald-200">
+                              <Lock className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                              <span>
+                                {isAr
+                                  ? 'طلب مكتمل نهائياً — مقفل ولا يمكن تغيير حالته'
+                                  : 'COMPLETED — LOCKED (FINAL STATUS)'}
+                              </span>
+                            </div>
+                            {order.completedAt && (
+                              <span className="font-mono-tabular text-[11px] text-emerald-300 font-semibold" dir="ltr">
+                                {new Date(order.completedAt).toLocaleString()}
+                              </span>
+                            )}
                           </div>
                         )}
                         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#2D261E] pb-4">
@@ -5327,7 +5493,7 @@ export function RestaurantDashboard({
                                 )}
 
                                 {/* Inline Driver / Courier Assignment for Customer Live Tracking */}
-                                {!isCancelled && (
+                                {!isOrderLocked && (
                                   <div className="p-2.5 rounded-xl bg-[#181410] border border-[#2D261E] flex flex-wrap items-center gap-2 text-[11px]">
                                     <Truck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                                     <input
@@ -5435,7 +5601,7 @@ export function RestaurantDashboard({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {!isCancelled && (order.status === 'pending' || order.status === 'new') && (
+                            {!isOrderLocked && (order.status === 'pending' || order.status === 'new') && (
                               <button
                                 type="button"
                                 disabled={isExpired}
@@ -5446,7 +5612,7 @@ export function RestaurantDashboard({
                                 <span>{isAr ? 'قبول الطلب' : 'Accept'}</span>
                               </button>
                             )}
-                            {!isCancelled &&
+                            {!isOrderLocked &&
                               (order.status === 'pending' ||
                                 order.status === 'accepted' ||
                                 order.status === 'new') && (
@@ -5462,8 +5628,7 @@ export function RestaurantDashboard({
                               )}
                             {order.fulfillmentType === 'delivery' &&
                               order.status !== 'out_for_delivery' &&
-                              order.status !== 'completed' &&
-                              !isCancelled && (
+                              !isOrderLocked && (
                                 <button
                                   type="button"
                                   disabled={isExpired}
@@ -5474,7 +5639,7 @@ export function RestaurantDashboard({
                                   <span>{isAr ? 'جاري التوصيل' : 'Out for Delivery'}</span>
                                 </button>
                               )}
-                            {canCancelOrders && !isCancelled && order.status !== 'completed' && (
+                            {canCancelOrders && !isOrderLocked && (
                               <button
                                 type="button"
                                 disabled={isExpired}
@@ -5490,6 +5655,11 @@ export function RestaurantDashboard({
                               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/80 border border-rose-500/50 text-rose-200 text-xs font-extrabold">
                                 <Lock className="w-3.5 h-3.5 text-rose-300" />
                                 <span>{isAr ? 'ملغى نهائياً — مقفل' : 'Cancelled — Locked'}</span>
+                              </span>
+                            ) : isCompleted ? (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 text-emerald-200 text-xs font-extrabold">
+                                <Lock className="w-3.5 h-3.5 text-emerald-300" />
+                                <span>{isAr ? 'مكتمل نهائياً — مقفل' : 'Completed — Locked'}</span>
                               </span>
                             ) : (
                               <select
@@ -6596,6 +6766,7 @@ export function RestaurantDashboard({
 
               {/* Settings Sub-form: BASICS & SOCIALS */}
               {settingsSection === 'basics' && (
+                <>
                 <form
                   onSubmit={handleSaveSettings}
                   className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 space-y-6"
@@ -7033,6 +7204,199 @@ export function RestaurantDashboard({
                       : 'Save Details, Location & Links'}
                   </button>
                 </form>
+
+                {/* Merchant Identity & Business Verification (KYC) Card */}
+                {isOwner && (
+                  <form
+                    onSubmit={handleSaveKyc}
+                    className="mt-6 bg-[#12100E] border border-[#D4AF6A]/35 rounded-2xl p-6 space-y-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2D261E] pb-4">
+                      <div>
+                        <h3 className="text-base font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                          <ShieldCheck className="w-5 h-5 text-[#D4AF6A]" />
+                          <span>
+                            {isAr
+                              ? 'التحقق من الهوية والنشاط التجاري (KYC)'
+                              : 'Merchant Identity & Business Verification (KYC)'}
+                          </span>
+                        </h3>
+                        <p className="text-xs text-[#A89D8D] mt-1">
+                          {isAr
+                            ? 'وثّق بيانات السجل التجاري والنشاط لحماية حسابك وتعزيز موثوقية المدفوعات وربط POS.'
+                            : 'Verify your legal business identity to safeguard payouts and POS integrations.'}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-3 py-1 rounded-lg text-xs font-extrabold border ${
+                          restaurant.kycProfile?.verificationStatus === 'verified'
+                            ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-300'
+                            : restaurant.kycProfile?.verificationStatus === 'pending'
+                            ? 'bg-amber-950/60 border-amber-500/45 text-amber-300'
+                            : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                        }`}
+                      >
+                        {restaurant.kycProfile?.verificationStatus === 'verified'
+                          ? isAr
+                            ? '✓ نشاط موثق ومعتمد'
+                            : '✓ Verified Merchant'
+                          : restaurant.kycProfile?.verificationStatus === 'pending'
+                          ? isAr
+                            ? '⏳ قيد مراجعة الإدارة'
+                            : '⏳ Pending Review'
+                          : isAr
+                          ? 'غير مقدم بعد'
+                          : 'Not Submitted'}
+                      </span>
+                    </div>
+
+                    {restaurant.kycProfile?.adminNote && (
+                      <div className="p-3 rounded-xl bg-[#191612] border border-[#D4AF6A]/40 text-xs text-[#E6DCCB]">
+                        <strong className="text-[#D4AF6A]">
+                          {isAr ? 'ملاحظة الإدارة: ' : 'Admin Note: '}
+                        </strong>
+                        {restaurant.kycProfile.adminNote}
+                      </div>
+                    )}
+
+                    {kycErrorMsg && (
+                      <div className="p-3 rounded-xl bg-red-950/50 border border-red-500/40 text-xs text-red-300">
+                        {kycErrorMsg}
+                      </div>
+                    )}
+                    {kycStatusMsg && (
+                      <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-xs text-emerald-300 font-semibold">
+                        {kycStatusMsg}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'الاسم التجاري / القانوني للنشاط *' : 'Legal Business Name *'}
+                        </label>
+                        <input
+                          type="text"
+                          value={kycLegalName}
+                          onChange={(e) => setKycLegalName(e.target.value)}
+                          placeholder={isAr ? 'مثال: شركة النخبة للمطاعم ذ.م.م' : 'Legal entity name'}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'رقم السجل التجاري أو الرخصة التجارية *' : 'Commercial Reg / License # *'}
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={kycRegNum}
+                          onChange={(e) => setKycRegNum(e.target.value)}
+                          placeholder="CR-1010456789"
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'الرقم الضريبي (اختياري)' : 'Tax ID / TRN (Optional)'}
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={kycTaxNum}
+                          onChange={(e) => setKycTaxNum(e.target.value)}
+                          placeholder="TRN-3000123456"
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'الاسم الكامل للمالك / المفوض *' : 'Owner / Signatory Full Name *'}
+                        </label>
+                        <input
+                          type="text"
+                          value={kycOwnerName}
+                          onChange={(e) => setKycOwnerName(e.target.value)}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'الدولة' : 'Country'}
+                        </label>
+                        <input
+                          type="text"
+                          value={kycCountry}
+                          onChange={(e) => setKycCountry(e.target.value)}
+                          placeholder={isAr ? 'مثال: السعودية / الإمارات' : 'Country'}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'المدينة' : 'City'}
+                        </label>
+                        <input
+                          type="text"
+                          value={kycCity}
+                          onChange={(e) => setKycCity(e.target.value)}
+                          placeholder={isAr ? 'الرياض / دبي' : 'City'}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'العنوان الرسمي للنشاط التجاري' : 'Official Business Address'}
+                        </label>
+                        <input
+                          type="text"
+                          value={kycAddress}
+                          onChange={(e) => setKycAddress(e.target.value)}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'البريد الإلكتروني الرسمي' : 'Contact Email'}
+                        </label>
+                        <input
+                          type="email"
+                          dir="ltr"
+                          value={kycEmail}
+                          onChange={(e) => setKycEmail(e.target.value)}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#E6DCCB] mb-1">
+                          {isAr ? 'رقم الجوال الرسمي' : 'Official Phone'}
+                        </label>
+                        <input
+                          type="tel"
+                          dir="ltr"
+                          value={kycPhone}
+                          onChange={(e) => setKycPhone(e.target.value)}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={kycBusy || isExpired}
+                      className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold disabled:opacity-50"
+                    >
+                      {kycBusy
+                        ? isAr
+                          ? 'جاري الإرسال...'
+                          : 'Submitting...'
+                        : isAr
+                        ? 'حفظ وإرسال بيانات التوثيق (KYC)'
+                        : 'Save & Submit KYC Verification'}
+                    </button>
+                  </form>
+                )}
+              </>
               )}
 
               {/* Settings Sub-form: APPEARANCE, COVER BANNER & 4 FULL COLOR WHEEL PICKERS */}
@@ -8352,6 +8716,17 @@ export function RestaurantDashboard({
                             </label>
                             <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
                               <span className="text-[#E6DCCB] font-semibold">
+                                {isAr ? 'إظهار لوغو المطعم على الفاتورة' : 'Show Restaurant Logo'}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={paperShowRestLogo}
+                                onChange={(e) => setPaperShowRestLogo(e.target.checked)}
+                                className="accent-[#D4AF6A] w-4 h-4"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
+                              <span className="text-[#E6DCCB] font-semibold">
                                 {isAr ? 'إظهار عبارة أسفل الفاتورة' : 'Show Footer Text'}
                               </span>
                               <input
@@ -8424,6 +8799,14 @@ export function RestaurantDashboard({
                               </div>
                             )}
                             <div className="text-center border-b border-dashed border-neutral-400 pb-2 space-y-0.5">
+                              {paperShowRestLogo && restaurant.logoUrl && (
+                                <img
+                                  src={restaurant.logoUrl}
+                                  alt={restaurant.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-11 h-11 rounded-full object-cover mx-auto mb-1 border border-neutral-300 grayscale"
+                                />
+                              )}
                               <div className="text-sm font-black">{restaurant.name}</div>
                               {paperShowItemPrices && brandTaxNumber.trim() && (
                                 <div className="font-mono-tabular text-[10px] text-neutral-700 font-bold" dir="ltr">
@@ -9484,6 +9867,15 @@ export function RestaurantDashboard({
                                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                   <input
                                     type="checkbox"
+                                    checked={modalShowRestLogo}
+                                    onChange={(e) => setModalShowRestLogo(e.target.checked)}
+                                    className="accent-[#D4AF6A]"
+                                  />
+                                  <span>{isAr ? 'إظهار لوغو المطعم' : 'Restaurant Logo'}</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
                                     checked={modalShowFooterNote}
                                     onChange={(e) => setModalShowFooterNote(e.target.checked)}
                                     className="accent-[#D4AF6A]"
@@ -10398,6 +10790,18 @@ export function RestaurantDashboard({
             </div>
           )}
 
+          {/* POS INTEGRATION HUB TAB */}
+          {tab === 'pos' && (
+            <PosIntegrationTab
+              token={token}
+              restaurant={restaurant}
+              lang={lang}
+              isOwner={Boolean(isOwner)}
+              onOpenBilling={() => switchTab('billing')}
+              onRefresh={() => onRefresh(restaurant.id)}
+            />
+          )}
+
           {/* TAB 8: STORE & INTEGRATIONS */}
           {tab === 'store' && (
             <div className="space-y-6">
@@ -10605,15 +11009,13 @@ export function RestaurantDashboard({
                       : 'Trial Expired (0 days left) — Subscribe now'
                     : isTrial
                     ? isAr
-                      ? `الخطة المجانية: باقي ${subscriptionDaysLeft} ${
-                          subscriptionDaysLeft === 1 ? 'يوم واحد' : 'أيام'
-                        } — أسرع واشترك لتختفي عبارة «طُوّر بواسطة Menu Plus»`
-                      : `Free Trial: ${subscriptionDaysLeft} days left — Subscribe to remove branding`
+                      ? `الخطة المجانية: متبقي ${subscriptionCountdown.textAr} — أسرع واشترك لتختفي عبارة «طُوّر بواسطة Menu Plus»`
+                      : `Free Trial: ${subscriptionCountdown.textEn} left — Subscribe to remove branding`
                     : isAr
-                    ? `باقتك النشطة (${currentPlan.nameAr}): متبقي ${subscriptionDaysLeft} يوم · تنتهي في ${new Date(
+                    ? `باقتك النشطة (${currentPlan.nameAr} · ${restaurant.billingCycle === 'annual' ? 'سنوي' : 'شهري'}): متبقي ${subscriptionCountdown.textAr} · تنتهي في ${new Date(
                         restaurant.subscriptionExpiresAt
                       ).toLocaleDateString('ar-EG')}`
-                    : `Active (${currentPlan.nameEn}): ${subscriptionDaysLeft} days remaining · Ends ${new Date(
+                    : `Active (${currentPlan.nameEn} · ${restaurant.billingCycle === 'annual' ? 'Annual' : 'Monthly'}): ${subscriptionCountdown.textEn} remaining · Ends ${new Date(
                         restaurant.subscriptionExpiresAt
                       ).toLocaleDateString()}`}
                 </div>
@@ -11973,10 +12375,100 @@ export function RestaurantDashboard({
             setCheckoutPlan(null);
             onClearInitialPlan?.();
           }}
-          onSuccess={async () => {
+          onSuccess={async (updatedRest) => {
+            const subscribedPlan =
+              SUBSCRIPTION_PLANS.find((p) => p.id === (updatedRest?.planId || checkoutPlan)) ||
+              SUBSCRIPTION_PLANS[0];
+            const subscribedCycle: BillingCycle = updatedRest?.billingCycle || billingCycle;
+            const expMs = new Date(
+              updatedRest?.subscriptionExpiresAt ||
+                Date.now() + (subscribedCycle === 'annual' ? 365 : 30) * 86400000
+            ).getTime();
+            const totalHrs = Math.max(24, Math.floor((expMs - Date.now()) / 3600000));
+            setSubscriptionCelebration({
+              plan: subscribedPlan,
+              cycle: subscribedCycle,
+              daysRemaining: Math.floor(totalHrs / 24),
+              hoursRemaining: totalHrs % 24,
+            });
             await onRefresh(restaurant.id);
           }}
         />
+      )}
+
+      {/* Celebratory Subscription Activation Modal */}
+      {subscriptionCelebration && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 no-print">
+          <div className="w-full max-w-lg bg-[#12100E] border-2 border-[#D4AF6A] rounded-3xl p-6 sm:p-8 space-y-5 shadow-2xl relative overflow-hidden">
+            <div className="text-center space-y-3">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-[#D4AF6A] to-emerald-500 text-[#090807] flex items-center justify-center shadow-lg">
+                <Award className="w-8 h-8" />
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 text-xs font-extrabold">
+                <Sparkles className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                <span>
+                  {isAr ? 'مبروك! تم تفعيل الاشتراك بنجاح' : 'Congratulations! Subscription Activated'}
+                </span>
+              </div>
+              <h3 className="text-xl sm:text-2xl font-black text-[#F5EFE6]">
+                {isAr
+                  ? 'سوف تستمتع الآن بجميع مزايا الباقة!'
+                  : 'Enjoy All Features of Your Plan!'}
+              </h3>
+              <p className="text-xs text-[#A89D8D]">
+                {isAr
+                  ? `تمت ترقية مطعم «${restaurant.name}» إلى ${subscriptionCelebration.plan.nameAr} (${
+                      subscriptionCelebration.cycle === 'annual' ? 'اشتراك سنوي — 365 يوماً' : 'اشتراك شهري — 30 يوماً'
+                    }) مع إزالة حقوق المنصة فوراً.`
+                  : `"${restaurant.nameEn}" is now active on ${subscriptionCelebration.plan.nameEn} (${subscriptionCelebration.cycle}). Branding removed immediately.`}
+              </p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#191612] border border-[#D4AF6A]/40 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] text-[#A89D8D]">
+                  {isAr ? 'مدة الاشتراك النشطة الآن:' : 'Active Countdown:'}
+                </div>
+                <div className="text-base font-black text-[#D4AF6A] font-mono-tabular">
+                  {isAr
+                    ? `${subscriptionCelebration.daysRemaining} يوماً و ${subscriptionCelebration.hoursRemaining} ساعة`
+                    : `${subscriptionCelebration.daysRemaining}d ${subscriptionCelebration.hoursRemaining}h remaining`}
+                </div>
+              </div>
+              <span className="px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold">
+                {isAr ? '✓ مفعّل وفوري' : '✓ Instant Active'}
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-[#E6DCCB]">
+                {isAr ? 'المزايا المفتوحة لك الآن:' : 'Unlocked Features:'}
+              </div>
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#E6DCCB]">
+                {(isAr
+                  ? subscriptionCelebration.plan.featuresAr
+                  : subscriptionCelebration.plan.featuresEn
+                ).map((feat) => (
+                  <li
+                    key={feat}
+                    className="flex items-start gap-1.5 bg-[#191612] border border-[#2D261E] rounded-xl p-2"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                    <span>{feat}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSubscriptionCelebration(null)}
+              className="w-full py-3 rounded-xl bg-[#D4AF6A] text-[#090807] text-sm font-black hover:bg-[#E2C285] transition-colors"
+            >
+              {isAr ? 'ابدأ استخدام جميع المزايا الآن' : 'Start Using All Features'}
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Printable 80mm POS Thermal Receipt Modal */}

@@ -52,6 +52,8 @@ const DEFAULT_CONFIG: PublicPlatformConfig = {
   whatsappChannelUrl: 'https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46',
   supportWhatsAppNumber: '971551608801',
   instagramUrl: 'https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr',
+  facebookUrl: '',
+  tiktokUrl: '',
   paypalClientId: '',
   paypalMode: 'sandbox',
   paypalSecretConfigured: false,
@@ -719,6 +721,8 @@ export default function App() {
           lang={lang}
           whatsappChannelUrl={config.whatsappChannelUrl}
           instagramUrl={config.instagramUrl}
+          facebookUrl={config.facebookUrl}
+          tiktokUrl={config.tiktokUrl}
           onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
           onNavigate={navigateLegalRoute}
         />

@@ -916,6 +916,15 @@ export function printViaSystemThermalFrame(
   const showCustPhone = !isKitchenTicket && cfg?.showCustomerPhone !== false;
   const showBarcode = !isKitchenTicket && cfg?.showOrderBarcode !== false;
   const showPrices = !isKitchenTicket && cfg?.showItemPrices !== false;
+  const rawLogo = (restaurant.logoUrl || '').trim();
+  const safeLogoUrl =
+    rawLogo.startsWith('https://') ||
+    rawLogo.startsWith('http://') ||
+    rawLogo.startsWith('/') ||
+    rawLogo.startsWith('data:image/')
+      ? rawLogo
+      : '';
+  const showLogo = !isKitchenTicket && Boolean(safeLogoUrl) && cfg?.showRestaurantLogo !== false;
   const showHeader = cfg?.showHeaderNote !== false && Boolean(cfg?.headerNote?.trim());
   const showFooter = !isKitchenTicket && cfg?.showFooterNote !== false;
   const taxNum = !isKitchenTicket ? (restaurant.taxNumber || '').trim() : '';
@@ -951,6 +960,7 @@ export function printViaSystemThermalFrame(
           : ''
       }
       <div class="center pb">
+        ${showLogo ? `<img class="logo" src="${escapeHtml(safeLogoUrl)}" alt="" />` : ''}
         <div class="title">${escapeHtml(isAr ? restaurant.name : restaurant.nameEn)}</div>
         ${
           isKitchenTicket
@@ -1090,6 +1100,7 @@ export function printViaSystemThermalFrame(
   .cancel-banner { background: #000; color: #fff; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '13px'}; text-align: center; padding: 5px 4px; margin: 4px 0 6px; border: 2px solid #000; letter-spacing: 0.5px; }
   .dept-title { font-size: 11px; font-weight: 800; background: #eee; padding: 2px 6px; margin: 4px auto; display: inline-block; }
   .dept-band { background: #000; color: #fff; font-weight: 800; font-size: 11px; text-align: center; padding: 3px 4px; margin: 6px 0 5px; }
+  .logo { width: ${paper === '58mm' ? '38px' : '48px'}; height: ${paper === '58mm' ? '38px' : '48px'}; border-radius: 50%; object-fit: cover; margin: 0 auto 5px; display: block; border: 1px solid #bbb; filter: grayscale(100%) contrast(120%); }
   .title { font-size: ${paper === '58mm' ? '13px' : '16px'}; font-weight: 800; }
   .sub { font-size: 10px; color: #222; }
   .mono { font-family: monospace; font-size: 11px; }

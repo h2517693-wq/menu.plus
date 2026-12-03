@@ -138,6 +138,7 @@ export function ThermalReceiptModal({
   const showCustPhone = !isKitchenTicket && printerCfg?.showCustomerPhone !== false;
   const showBarcode = !isKitchenTicket && printerCfg?.showOrderBarcode !== false;
   const showPrices = !isKitchenTicket && (isCustomerConfirmation || printerCfg?.showItemPrices !== false || viewMode === 'customer');
+  const showLogo = !isKitchenTicket && Boolean(restaurant.logoUrl) && (isCustomerConfirmation || printerCfg?.showRestaurantLogo !== false);
   const showHeader = printerCfg?.showHeaderNote !== false && Boolean(printerCfg?.headerNote?.trim());
   const showFooter = !isKitchenTicket && printerCfg?.showFooterNote !== false;
   const taxNum = !isKitchenTicket ? (restaurant.taxNumber || '').trim() : '';
@@ -561,7 +562,7 @@ export function ThermalReceiptModal({
             </div>
           )}
           <div className="text-center pb-3 border-b border-dashed border-neutral-400 space-y-1">
-            {restaurant.logoUrl && (
+            {showLogo && restaurant.logoUrl && (
               <img
                 src={restaurant.logoUrl}
                 alt={restaurant.name}

@@ -17,12 +17,12 @@ export const PRIVACY_POLICY_SECTIONS: LegalSectionItem[] = [
     titleAr: '1. من نحن ونطاق هذه السياسة',
     titleEn: '1. Who We Are & Scope of This Privacy Policy',
     bodyAr: [
-      'توفّر منصة Menu Plus (عبر موقعها الرسمي https://menuplus.online، ومقرها الرئيسي دبي، الإمارات العربية المتحدة) نظاماً سحابياً لإدارة قوائم الطعام الرقمية (QR Menus)، واستقبال طلبات الزبائن المباشرة، وحجوزات الطاولات، وربط الطابعات الحرارية للمطاعم والمقاهي والأنشطة التجارية.',
-      'توضح سياسة الخصوصية هذه أنواع البيانات التي نجمعها، بما في ذلك بيانات حسابات Google عند تسجيل الدخول، وكيفية استخدامها وحمايتها ومشاركتها وحقوقك الكاملة في الوصول إليها أو حذفها.',
+      'توفّر منصة Menu Plus (عبر موقعها الرسمي https://menulp.online، ومقرها الرئيسي دبي، الإمارات العربية المتحدة) نظاماً سحابياً لإدارة قوائم الطعام الرقمية (QR Menus)، واستقبال طلبات الزبائن المباشرة، وحجوزات الطاولات، وربط الطابعات الحرارية وأنظمة نقاط البيع (POS Integration Hub) للمطاعم والمقاهي والأنشطة التجارية.',
+      'توضح سياسة الخصوصية هذه أنواع البيانات التي نجمعها، بما في ذلك بيانات حسابات Google عند تسجيل الدخول، وبيانات التحقق التجاري (KYC)، وبيانات المزامنة عبر بوابة POS، وكيفية استخدامها وحمايتها وحقوقك الكاملة في الوصول إليها أو حذفها.',
     ],
     bodyEn: [
-      'Menu Plus ("we", "our", or "us"), operated at https://menuplus.online (headquartered in Dubai, United Arab Emirates), provides a cloud software platform for restaurants, cafes, and hospitality businesses to publish digital QR menus, manage direct guest orders, handle table reservations, and print receipts via thermal POS printers.',
-      'This Privacy Policy describes how we collect, use, store, share, and protect personal information and Google user data when you visit https://menuplus.online, create a merchant or supervisor account, or place an order through a merchant menu.',
+      'Menu Plus ("we", "our", or "us"), operated at https://menulp.online (headquartered in Dubai, United Arab Emirates), provides a cloud software platform for restaurants, cafes, and hospitality businesses to publish digital QR menus, manage direct guest orders, handle table reservations, integrate thermal printers, and connect external Point-of-Sale (POS) systems.',
+      'This Privacy Policy explains how we collect, process, store, and safeguard merchant account records, Google OAuth user data, business verification (KYC) details, customer order records, and POS synchronization logs when using https://menulp.online.',
     ],
   },
   {
@@ -30,50 +30,46 @@ export const PRIVACY_POLICY_SECTIONS: LegalSectionItem[] = [
     titleAr: '2. البيانات التي نجمعها وبيانات Google OAuth',
     titleEn: '2. Information We Collect & Google User Data Accessed',
     bodyAr: [
-      'بيانات تسجيل الدخول عبر Google (OAuth Scopes): عند اختيار «المتابعة عبر Google»، تطلب Menu Plus فقط الصلاحيات الأساسية غير الحساسة (openid و email و profile) للحصول على اسمك الكامل، وبريدك الإلكتروني المؤكد، وصورة الملف الشخصي، ومعرّف الحساب الفريد. لا تطلب المنصة ولا تصل مطلقاً إلى رسائل Gmail أو ملفات Google Drive أو جهات الاتصال أو التقويم أو الصور.',
-      'بيانات الحساب والنشاط التجاري: عند التسجيل بالبريد الإلكتروني أو إكمال الحساب، نجمع الاسم الكامل، البريد الإلكتروني، كلمة المرور (تُحفظ مشفرة فقط)، نوع النشاط التجاري (مطعم، كافيه، إلخ)، اسم النشاط، ورقم الهاتف مع كود الدولة.',
-      'بيانات المنيو والتشغيل: أسماء الأقسام والأطباق، الأسعار، الوصف، الصور المرفوعة، إعدادات الطابعات الحرارية، وبيانات المشرفين (الاسم، البريد، الهاتف، والصلاحيات المحددة من المالك).',
-      'بيانات طلبات الضيوف والتوصيل: عند إرسال عميل لطلب من القائمة الرقمية، نجمع اسم العميل، رقم الهاتف، تفاصيل الطلب، رقم الطاولة أو عنوان التوصيل وإحداثيات الخريطة (GPS) عند اختيار التوصيل فقط.',
-      'البيانات التقنية والأمنية: عنوان IP وسجلات التحقق من الجلسات والدفع لمنع الاحتيال وحماية الحسابات.',
+      'بيانات تسجيل الدخول عبر Google (OAuth Scopes): عند اختيار «المتابعة عبر Google»، تطلب Menu Plus فقط الصلاحيات الأساسية غير الحساسة (openid و email و profile) للحصول على اسمك الكامل، وبريدك الإلكتروني المؤكد، وصورة الملف الشخصي، ومعرّف الحساب الفريد. لا تطلب المنصة ولا تصل مطلقاً إلى رسائل Gmail أو ملفات Google Drive أو جهات الاتصال أو التقويم.',
+      'بيانات الحساب والتحقق من الهوية والنشاط التجاري (KYC): الاسم الكامل، البريد الإلكتروني، كلمة المرور المشفرة، الاسم القانوني للمطعم، رقم السجل التجاري أو الرخصة، الرقم الضريبي (TRN/VAT)، الدولة والعنوان التجاري، ورقم الهاتف وواتساب مع كود الدولة.',
+      'بيانات المنيو والتشغيل: الأقسام، الأصناف، الأسعار، السعرات، الصور، إعدادات الطابعات الحرارية، وبيانات المشرفين المصرح لهم من المالك.',
+      'بيانات طلبات الضيوف والتوصيل والفواتير: اسم العميل، رقم الهاتف، تفاصيل الطلب، رقم الطاولة أو عنوان التوصيل وإحداثيات GPS عند اختيار التوصيل فقط، بالإضافة إلى رقم الفاتورة وحالة الدفع.',
+      'بيانات ربط أنظمة POS: مفاتيح التكامل المعزولة لكل مطعم (API Key و Secret Key)، روابط الـ Webhook الخارجية التي يحددها المطعم، وسجلات حالة المزامنة وإعادة المحاولة.',
     ],
     bodyEn: [
-      'Google Account Data (OAuth 2.0 Scopes): When you choose "Continue with Google", Menu Plus requests only basic identity scopes: "openid", "email", and "profile". Specifically, we access only your Google unique user ID, full display name, verified email address, and profile avatar URL to authenticate your account. Menu Plus NEVER requests, accesses, reads, or stores Gmail messages, Google Drive files, Google Contacts, Google Calendar events, Google Sheets, or any restricted/sensitive Google Workspace scopes.',
-      'Merchant Account & Onboarding Data: Full name, business email address, hashed password (for email accounts), business activity category (e.g., restaurant, cafe, bakery), restaurant/store name, and phone number with country dial code.',
-      'Menu & Operational Content: Menu categories, dishes, descriptions, prices, uploaded dish/logo images, table layouts, supervisor accounts created by the owner, and local thermal printer configurations.',
-      'Customer Order & Delivery Information: When an end-customer places an order or table reservation on a merchant page, we collect the customer name, phone number, selected items, table number or delivery street address, building details, and map pin coordinates (latitude/longitude) strictly to fulfill that order.',
-      'Security & Diagnostic Metadata: HTTP request metadata, rate-limiting counters, and payment transaction reference IDs solely for service reliability and fraud prevention.',
+      'Google Account Data (OAuth 2.0 Scopes): When you choose "Continue with Google", Menu Plus requests only basic identity scopes: "openid", "email", and "profile". We NEVER request or read Gmail messages, Google Drive files, Google Contacts, Google Calendar events, or Sheets.',
+      'Merchant Account & KYC Verification Data: Full name, business email, salted hashed password, business type, legal entity name, commercial license/registration number, tax registration number (VAT/TRN), business address, and verified contact phone/WhatsApp.',
+      'Menu & Operational Content: Menu categories, dishes, pricing, stock availability, uploaded assets, thermal printer preferences, and owner-authorized supervisor permissions.',
+      'Customer Order, Invoice & Delivery Data: Guest name, phone number, items ordered, generated invoice reference, payment method/status, and delivery address/GPS coordinates used solely for order fulfillment and live courier tracking.',
+      'POS Integration Hub Data: Per-restaurant API credentials (API Key / Secret Key), merchant-configured outbound Webhook URLs, Windows Local Bridge polling acknowledgments, and diagnostic sync/retry logs.',
+    ],
+  },
+  {
+    id: 'pos-privacy',
+    titleAr: '3. خصوصية وأمن ربط أنظمة نقاط البيع (POS Integration Hub)',
+    titleEn: '3. POS Integration Hub Privacy, Credentials & Logs',
+    bodyAr: [
+      'مفاتيح الربط (API Key و Secret Key) خاصة ومعزولة لكل مطعم على حدة؛ لا يمكن لأي مطعم أو نظام خارجي الوصول لبيانات مطعم آخر، وتُوقّع كافة إشعارات الـ Webhook الصادرة بتوقيع رقمي HMAC-SHA256.',
+      'عند استخدام أداة الجسر المحلي على Windows، تقتصر الاتصالات على سحب طلبات وفواتير مطعمك المصادق عليها فقط وتأكيد استلامها عبر HTTPS دون قراءة أي ملفات شخصية من جهاز الكاشير.',
+      'تُخفى المفاتيح السرية تلقائياً في الصفحات العامة ولا تُعرض المعاينة في قوائم الزبائن أو سجلات Cloud العامة مطلقاً، وتحتفظ المنصة بسجلات المزامنة (Logs) لأغراض المتابعة وإعادة المحاولة فقط.',
+    ],
+    bodyEn: [
+      'Strict Tenant Isolation & Cryptographic Signing: Every restaurant receives dedicated API & Secret credentials scoped strictly to that restaurant ID. Outbound webhooks carry HMAC-SHA256 signatures (X-MenuPlus-Signature) and block private/loopback SSRF targets.',
+      'Windows Local Bridge & File Sync: When using the optional Windows Bridge script or structured CSV/JSON export/import, only authenticated menu, order, cancellation, and invoice payloads belonging to your restaurant are exchanged over HTTPS.',
+      'Credential Concealment: API secrets, outbound POS URLs, and KYC profiles are completely stripped from public customer menus and public cloud indexes.',
     ],
   },
   {
     id: 'how-we-use',
-    titleAr: '3. كيفية استخدام البيانات والمعلومات المستلمة من Google',
-    titleEn: '3. How We Use Collected Information (Including Google User Data)',
+    titleAr: '4. كيفية استخدام البيانات وامتثال Google Limited Use',
+    titleEn: '4. How We Use Information & Google Limited Use Compliance',
     bodyAr: [
-      'إنشاء حسابك والمصادقة الآمنة لتسجيل الدخول إلى لوحة تحكم مطعمك على menuplus.online.',
-      'ربط دعوات المشرفين المصرح لهم من قبل المالك وتشغيل إدارة القائمة، الطلبات، الحجوزات، وطباعة الفواتير.',
-      'إيصال طلبات التوصيل والاستلام إلى المطعم المختار وتمكين العميل من متابعة حالة طلبه وموقع المندوب.',
-      'معالجة اشتراكات الباقات المدفوعة والتحقق الخادمي من عمليات الدفع عبر PayPal.',
-      'لا نستخدم بيانات مستخدمي Google نهائياً للإعلانات الموجهة، ولا لبيع البيانات، ولا لتدريب نماذج الذكاء الاصطناعي.',
+      'نستخدم البيانات لتشغيل المصادقة ولوحة التحكم، وتوصيل الطلبات للوحة المطعم ونظام الـ POS المرتبط، والتحقق من اشتراكات PayPal، ومراجعة توثيق الأنشطة التجارية (KYC) لمنع الاحتيال.',
+      'تلتزم منصة Menu Plus التزاماً كاملاً بسياسة Google API Services User Data Policy ومتطلبات الاستخدام المحدود (Limited Use)؛ ولا نبيع بيانات المستخدمين ولا نستخدمها للإعلانات أو تدريب نماذج الذكاء الاصطناعي.',
     ],
     bodyEn: [
-      'Authentication & Workspace Provisioning: Using your verified email and name from Google or email signup to create, identify, and secure your Menu Plus merchant or supervisor account.',
-      'Core Service Delivery: Hosting your digital QR menu, routing customer dine-in/pickup/delivery orders to your dashboard, managing table reservations, and dispatching receipts to your configured printers.',
-      'Order Fulfillment & Live Tracking: Sharing customer order details and delivery coordinates solely with the specific restaurant and delivery driver handling that order.',
-      'Billing & Subscription Verification: Verifying PayPal subscription captures server-side and maintaining billing receipts.',
-      'Strict Prohibition on Secondary Use: We NEVER use Google user data for targeted advertising, user profiling for ad brokers, or training generalized artificial intelligence or machine learning models.',
-    ],
-  },
-  {
-    id: 'limited-use',
-    titleAr: '4. الامتثال لسياسة Google API Services User Data (Limited Use)',
-    titleEn: '4. Google API Services User Data Policy & Limited Use Compliance',
-    bodyAr: [
-      'يلتزم استخدام ونقل منصة Menu Plus لأي معلومات يتم تلقيها من Google APIs بشكل كامل بسياسة بيانات مستخدمي خدمات Google API (Google API Services User Data Policy)، بما في ذلك متطلبات الاستخدام المحدود (Limited Use requirements).',
-      'لا ننقل بيانات مستخدمي Google إلى أي طرف ثالث إلا عندما يكون ذلك ضرورياً لتوفير ميزة يطلبها المستخدم (مثل المصادقة السحابية عبر Firebase)، أو للامتثال للقوانين السارية، أو لحماية أمن المنصة، ولا نبيع هذه البيانات مطلقاً.',
-    ],
-    bodyEn: [
-      'Menu Plus’s use and transfer to any other app of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.',
-      'We do not transfer or disclose Google user data to third parties except as strictly necessary to provide and secure the authentication feature requested by the user, comply with applicable law, or protect against security abuse. Human reading of Google user data is strictly prohibited except with your explicit consent for support debugging or for security/legal compliance.',
+      'We process data strictly to authenticate users, host menus, route orders to merchant dashboards and configured POS systems, verify PayPal billing, and perform anti-fraud KYC checks.',
+      'Menu Plus complies fully with the Google API Services User Data Policy, including Limited Use requirements. We NEVER sell personal data or Google user data, and never use it for targeted advertising or AI model training.',
     ],
   },
   {
@@ -82,57 +78,39 @@ export const PRIVACY_POLICY_SECTIONS: LegalSectionItem[] = [
     titleEn: '5. Data Sharing & Third-Party Service Processors',
     bodyAr: [
       'لا تبيع منصة Menu Plus أو تؤجّر البيانات الشخصية لأصحاب المطاعم أو عملائهم تحت أي ظرف.',
-      'تتم معالجة البيانات فقط عبر مزودي بنية تحتية موثوقين بالقدر اللازم لتشغيل الخدمة: Google Firebase Authentication (للمصادقة)، PayPal (لمعالجة مدفوعات الاشتراكات دون أي حفظ لأرقام البطاقات البنكية أو CVV على خوادمنا)، وخدمات الخرائط (Google Maps API أو OpenStreetMap لتحديد موقع التوصيل).',
-      'كل حساب مطعم معزول تقنياً عن بقية الحسابات؛ فلا يمكن لأي مطعم آخر الاطلاع على بيانات عملائك أو طلباتك أو مبيعاتك.',
+      'نشارك الحد الأدنى الضروري فقط مع: (أ) Google Firebase Authentication/Firestore للمصادقة والحفظ السحابي المعزول؛ (ب) PayPal لمعالجة مدفوعات الاشتراكات دون حفظ أرقام البطاقات أو CVV؛ (ج) خرائط OpenStreetMap / Google Maps لتحديد موقع التوصيل؛ و(د) نظام الـ POS الذي يفعّله المالك بنفسه.',
     ],
     bodyEn: [
-      'Menu Plus does NOT sell, rent, or trade your personal information or customer records to marketers, data brokers, or third parties.',
-      'We share data only with essential infrastructure processors strictly required to deliver the platform: (a) Google Identity / Firebase Authentication for secure sign-in; (b) PayPal for subscription billing (Menu Plus never receives, reads, or stores credit/debit card numbers or CVV codes); and (c) Mapping providers (OpenStreetMap / Google Maps API) strictly to resolve delivery addresses and GPS pins.',
-      'Tenant Isolation: Every merchant workspace is strictly isolated; other restaurants on Menu Plus cannot view your menu analytics, customer records, or order history.',
+      'Menu Plus does NOT sell or rent user or guest data under any circumstances.',
+      'Data is shared only with essential service providers required to operate the service: (a) Google Firebase Authentication & isolated Firestore backups; (b) PayPal for verified subscription billing (no card/CVV numbers are ever stored on Menu Plus servers); (c) OpenStreetMap / Google Maps solely for delivery drop-off coordinates; and (d) the external POS endpoint explicitly enabled by the restaurant owner.',
     ],
   },
   {
     id: 'security-retention',
-    titleAr: '6. أمن البيانات ومدة الاحتفاظ بها',
-    titleEn: '6. Data Storage, Security Measures & Retention',
+    titleAr: '6. أمن البيانات، ملفات الارتباط، ومدة الاحتفاظ',
+    titleEn: '6. Security Controls, Cookies/LocalStorage & Retention',
     bodyAr: [
-      'يتم تشفير كافة الاتصالات بين متصفحك وخوادمنا عبر بروتوكول HTTPS/TLS.',
-      'تُحفظ كلمات المرور بتجزئة أحادية الاتجاه عبر خوارزمية scrypt مع ملح تشفيري فريد (Salt)، وتُوثّق جلسات الدخول بتوقيع رقمي HMAC-SHA256.',
-      'نحتفظ ببيانات حسابك ومطعمك طوال فترة نشاط الحساب لتشغيل الخدمة، وتُحذف كافة البيانات الشخصية وسجلات المطعم نهائياً خلال 7 أيام عمل عند تقديم طلب حذف موثق.',
+      'تُشفّر جميع الاتصالات عبر HTTPS/TLS، وتُجزّأ كلمات المرور عبر scrypt، وتُحمى جلسات الدخول بتوقيع رقمي HMAC-SHA256.',
+      'ملفات الارتباط والتخزين المحلي (Cookies & LocalStorage): نستخدم تخزين المتصفح لوظائف تشغيلية أساسية فقط مثل حفظ الجلسة، اختيار اللغة (AR/EN)، وأرقام تتبع طلبات الضيف دون أي متتبعات إعلانية.',
+      'نحتفظ بالبيانات طوال فترة نشاط الحساب، وتُحذف البيانات الشخصية نهائياً خلال 7 أيام عمل من استلام طلب حذف موثق. المنصة غير موجهة لمن هم دون 16 عاماً.',
     ],
     bodyEn: [
-      'Encryption & Access Controls: All network traffic is encrypted in transit via HTTPS/TLS. Passwords are protected using salted scrypt cryptographic hashing, and authenticated sessions rely on server-signed HMAC-SHA256 tokens with strict owner/supervisor role checks.',
-      'Retention Period: We retain your account and merchant workspace data only for as long as your account remains active or as necessary to fulfill legal/accounting obligations. Upon verified account deletion request, personal profile data and merchant records are permanently erased from active storage within 7 business days.',
+      'Security: All traffic uses HTTPS/TLS, passwords are protected via salted scrypt hashing, and sessions use server-signed HMAC-SHA256 tokens.',
+      'Cookies & Local Storage: We use browser local storage strictly for essential preferences (Arabic/English language selection, active session continuity, and customer order tracking IDs) with zero third-party ad tracking.',
+      'Retention & Children’s Privacy: Account and merchant data is retained while your workspace is active and permanently erased within 7 business days upon verified deletion request. Menu Plus is a B2B service not directed at individuals under 16.',
     ],
   },
   {
     id: 'rights-deletion',
     titleAr: '7. حقوقك وإلغاء صلاحية Google وطلب حذف البيانات',
-    titleEn: '7. Your Privacy Rights, Revoking Google Access & Data Deletion',
+    titleEn: '7. Privacy Rights, Revoking Google Access & Contact',
     bodyAr: [
-      'يحق لك في أي وقت طلب الاطلاع على بياناتك، تصحيحها، الحصول على نسخة منها، أو حذف حسابك ومطعمك بالكامل.',
-      'يمكنك إلغاء صلاحية دخول Menu Plus إلى حسابك في Google في أي وقت عبر صفحة أذونات حساب Google: https://myaccount.google.com/permissions.',
-      `لطلب حذف جميع بياناتك نهائياً أو للدعم الرسمي، تواصل معنا عبر قنواتنا الرسمية المعتمدة: قناة واتساب (${OFFICIAL_WHATSAPP_CHANNEL}) أو حساب إنستغرام الرسمي (${OFFICIAL_INSTAGRAM_URL})، وسيتم تنفيذ الحذف وتأكيده خلال مدة أقصاها 7 أيام عمل.`,
+      'يحق لك في أي وقت الاطلاع على بياناتك وتصحيحها وتصديرها (عبر CSV/JSON) أو طلب حذف حسابك نهائياً، وكذلك إلغاء صلاحية Google عبر: https://myaccount.google.com/permissions.',
+      `للدعم الرسمي وطلبات الخصوصية وحذف البيانات، تواصل معنا عبر قنواتنا الرسمية: قناة واتساب (${OFFICIAL_WHATSAPP_CHANNEL}) أو حساب إنستغرام الرسمي (${OFFICIAL_INSTAGRAM_URL}) أو موقعنا الرسمي https://menulp.online.`,
     ],
     bodyEn: [
-      'Access, Correction & Deletion Rights: You have the right to access, export, update, or permanently delete your personal data and restaurant workspace at any time.',
-      'Revoking Google OAuth Access: You can revoke Menu Plus’s access to your Google account at any time by visiting your Google Account Permissions page at https://myaccount.google.com/permissions.',
-      `Submitting a Deletion Request: To permanently delete your account, Google profile link, and all associated restaurant records, contact us through our official WhatsApp Channel (${OFFICIAL_WHATSAPP_CHANNEL}) or official Instagram (${OFFICIAL_INSTAGRAM_URL}) with your registered account email. All verified requests are completed within 7 business days.`,
-    ],
-  },
-  {
-    id: 'cookies-children',
-    titleAr: '8. ملفات الارتباط، خصوصية الأطفال، والتواصل',
-    titleEn: '8. Browser Storage, Children’s Privacy & Contact Details',
-    bodyAr: [
-      'التخزين المحلي (Local Storage): نستخدم تخزين المتصفح لوظائف تشغيلية بحتة مثل حفظ لغة الواجهة (العربية/الإنجليزية) وأرقام طلبات الضيف لتتبع التوصيل، دون أي ملفات تتبع إعلانية.',
-      'خصوصية الأطفال: منصة Menu Plus مخصصة لأصحاب الأنشطة التجارية والبالغين ولا تستهدف الأطفال دون سن 16 عاماً.',
-      `التواصل الرسمي للخصوصية والدعم: عبر قناة واتساب الرسمية (${OFFICIAL_WHATSAPP_CHANNEL}) أو إنستغرام (${OFFICIAL_INSTAGRAM_URL}) — الموقع الرسمي: https://menuplus.online.`,
-    ],
-    bodyEn: [
-      'Cookies & Local Storage: Menu Plus uses minimal local browser storage solely for essential functionality (remembering your Arabic/English language preference and letting guests track their recent order status). We do not run third-party advertising trackers.',
-      'Children’s Privacy: Menu Plus is a business-to-business hospitality service not directed to individuals under 16 years of age, and we do not knowingly collect data from children.',
-      `Updates & Official Contact: We may update this Privacy Policy periodically and reflect the latest revision date above. For privacy inquiries or support, reach us exclusively via our official WhatsApp Channel (${OFFICIAL_WHATSAPP_CHANNEL}), official Instagram (${OFFICIAL_INSTAGRAM_URL}), or https://menuplus.online.`,
+      'You may access, update, export (via CSV/JSON), or request permanent deletion of your data at any time, and revoke Google access via https://myaccount.google.com/permissions.',
+      `For official privacy inquiries or account deletion requests, contact us via our official WhatsApp Channel (${OFFICIAL_WHATSAPP_CHANNEL}), official Instagram (${OFFICIAL_INSTAGRAM_URL}), or https://menulp.online.`,
     ],
   },
 ];
@@ -143,50 +121,66 @@ export const TERMS_OF_SERVICE_SECTIONS: LegalSectionItem[] = [
     titleAr: '1. القبول ووصف الخدمة',
     titleEn: '1. Acceptance & Description of Service',
     bodyAr: [
-      'باستخدامك لمنصة Menu Plus على النطاق https://menuplus.online فإنك توافق على الالتزام بهذه الشروط والأحكام. توفّر المنصة أدوات إنشاء وإدارة القوائم الرقمية (QR)، استقبال الطلبات المباشرة، حجوزات الطاولات، وإدارة الطابعات الحرارية وفريق العمل.',
+      'باستخدامك لمنصة Menu Plus على النطاق https://menulp.online فإنك توافق على الالتزام بهذه الشروط والأحكام. توفّر المنصة أدوات القوائم الرقمية (QR)، استقبال الطلبات المباشرة، حجوزات الطاولات، الطابعات الحرارية، ومركز الربط المفتوح مع أنظمة نقاط البيع (POS Integration Hub).',
     ],
     bodyEn: [
-      'By accessing or using Menu Plus at https://menuplus.online, you agree to be bound by these Terms of Service. Menu Plus provides cloud digital QR menu hosting, direct order management (dine-in, pickup, delivery), table reservations, thermal POS printer integration, and role-based team supervision.',
+      'By accessing or using Menu Plus at https://menulp.online, you agree to these Terms of Service. Menu Plus provides digital QR menus, direct order management (dine-in, pickup, delivery), table reservations, thermal POS printing, and an open POS Integration Hub.',
     ],
   },
   {
-    id: 'accounts',
-    titleAr: '2. الحسابات والمشرفون وحوكمة الطلبات',
-    titleEn: '2. Merchant Accounts, Supervisors & Order Governance',
+    id: 'merchant-kyc',
+    titleAr: '2. الحسابات والتحقق من الهوية والنشاط التجاري (KYC)',
+    titleEn: '2. Merchant Accounts & Identity/Business Verification (KYC)',
     bodyAr: [
-      'يلتزم صاحب الحساب بتقديم بيانات دقيقة (الاسم، البريد الإلكتروني، نوع النشاط، ورقم الهاتف) والحفاظ على سرية بيانات الدخول.',
-      'صلاحية دعوة أو إزالة المشرفين (حتى 3 مشرفين مع المالك) وتحديد أو تغيير كود إلغاء الطلبات محصورة بمالك المطعم الأصلي فقط.',
-      'يتحمل التاجر كامل المسؤولية القانونية والتجارية والضريبية عن محتوى قائمته ودقة الأسعار ومسببات الحساسية وتنفيذ طلبات عملائه.',
+      'يلتزم التاجر بتقديم بيانات صحيحة عن النشاط التجاري (الاسم القانوني، السجل التجاري أو الرخصة، الرقم الضريبي إن وجد، العنوان، وبيانات المالك) ضمن قسم التوثيق التجاري في لوحة التحكم.',
+      'تحتفظ المنصة بحق تعليق أو تقييد أي حساب يقدّم بيانات مضللة أو يستخدم المنصة في أنشطة مخالفة للقانون، وتنحصر صلاحية إدارة المشرفين وكود إلغاء الطلبات وتوليد مفاتيح الـ POS بمالك الحساب المصرح له فقط.',
     ],
     bodyEn: [
-      'Account holders must provide accurate registration details and safeguard their credentials. Adding or removing up to 3 supervisors and modifying the restaurant Order Cancellation PIN are strictly reserved for the primary Restaurant Owner.',
-      'Merchants are solely responsible for menu accuracy, pricing, taxes, allergen disclosures, food safety, and fulfilling customer orders placed through their digital menu.',
+      'Merchants must provide accurate identity and commercial details (legal business name, registration/license number, tax ID where applicable, address, and owner contact) under Dashboard Verification (KYC).',
+      'Menu Plus reserves the right to pause or restrict accounts submitting fraudulent credentials or unlawful content. Supervisor management, Order Cancellation PIN control, and POS secret key regeneration are strictly reserved for the verified Restaurant Owner.',
+    ],
+  },
+  {
+    id: 'pos-merchant-responsibility',
+    titleAr: '3. مسؤولية التاجر، الأسعار، الضرائب، وقفل الطلبات المكتملة',
+    titleEn: '3. Merchant Responsibilities, Taxes, Invoices & POS Sync',
+    bodyAr: [
+      'يتحمل مالك المطعم كامل المسؤولية القانونية والتجارية والمحاسبية عن دقة الأسعار، العملة، نسب الضرائب (مثل VAT)، مكونات الأطباق ومسببات الحساسية، وصحة الفواتير الصادرة للعملاء أو المزامنة مع نظام الكاشير.',
+      'حوكمة الطلبات ومنع التلاعب: عند انتقال حالة أي طلب إلى «مكتمل» أو «ملغى»، يُقفل الطلب نهائياً على الخادم والمنصة ولا يُسمح بتغيير حالته أو التلاعب به من لوحة التحكم أو عبر الـ POS.',
+      'تُعد المنصة أداة ربط تقنية للـ POS (API / Webhook / الجسر المحلي / ملفات CSV و JSON)، ولا تتحمل مسؤولية أعطال الأجهزة المحلية أو انقطاع شبكة المطعم أو الأخطاء البرمجية في نظام الـ POS الخارجي التابع للتاجر.',
+    ],
+    bodyEn: [
+      'Merchants bear sole responsibility for menu accuracy, item pricing, currencies, tax/VAT calculations, allergen notices, order fulfillment, and statutory compliance of generated receipts and synced POS invoices.',
+      'Order Immutability Governance: Once an order reaches "Completed" or "Cancelled", it is permanently locked on the server and cannot be modified or reversed via dashboard or inbound POS APIs.',
+      'POS Connectivity Disclaimer: Menu Plus provides standard APIs, signed webhooks, a local bridge helper, and CSV/JSON import/export, and is not liable for merchant LAN outages, Windows hardware failures, or bugs inside third-party POS software.',
     ],
   },
   {
     id: 'billing',
-    titleAr: '3. التجربة المجانية والاشتراكات والدفع عبر PayPal',
-    titleEn: '3. Free Trial, Subscription Plans & PayPal Billing',
+    titleAr: '4. الفترة التجريبية المجانية، الاشتراكات، PayPal، وسياسة الإلغاء والاسترجاع',
+    titleEn: '4. Free Trial, PayPal Subscriptions, Renewals & Refunds',
     bodyAr: [
-      'يُمنح كل حساب مطعم جديد فترة تجريبية مجانية لمدة 7 أيام (تشمل حتى 15 صنفاً)، وبعدها تسري حدود الباقة المختارة: الأساسية ($9.99/شهر)، الاحترافية ($14.99/شهر)، والأعمال ($19.99/شهر)، مع خطط سنوية مخفضة.',
-      'تتم جميع المدفوعات إلكترونياً عبر بوابة PayPal (حساب PayPal أو البطاقات البنكية) دون تخزين بيانات البطاقات على خوادم Menu Plus، ويُفعّل الاشتراك فور التحقق الخادمي من الدفع.',
+      'يُمنح كل حساب مطعم جديد فترة تجريبية مجانية لمدة 7 أيام (حتى 15 صنفاً)، وبمجرد الدفع الإلكتروني تتفعل الباقة المختارة تلقائياً: الأساسية ($9.99/شهر أو $99.99/سنة)، الاحترافية ($14.99/شهر أو $149.99/سنة)، والأعمال ($19.99/شهر أو $199.99/سنة) لمدة 30 يوماً (شهري) أو 365 يوماً (سنوي).',
+      'تتم المدفوعات بأمان عبر PayPal (حساب PayPal أو Visa/Mastercard) مع التحقق الخادمي والـ Webhook الفوري دون تخزين أرقام البطاقات على خوادمنا، ويمكن تطبيق أكواد الخصم المعتمدة قبل الدفع فقط.',
+      'الإلغاء والاسترجاع: يتمتع التاجر بفترة تجربة مجانية 7 أيام لتقييم كافة الوظائف الأساسية قبل الاشتراك؛ ولا تُجدد الباقة تلقائياً إلا بموافقة المستخدم/تجديده، وفي حال وجود خطأ تقني مثبت أو تكرار خصم يتم فحص طلبات الاسترجاع خلال 7 أيام من تاريخ العملية عبر الدعم الرسمي.',
     ],
     bodyEn: [
-      'Each new merchant receives a 7-day free trial (up to 15 menu items). Paid plans — Starter ($9.99/mo), Pro ($14.99/mo), and Enterprise ($19.99/mo), plus discounted annual billing — unlock tier quotas and remove Menu Plus branding from the customer menu footer.',
-      'All payments are processed securely through PayPal (PayPal accounts or Visa/Mastercard). Menu Plus never stores payment card numbers and activates subscriptions automatically after server-side PayPal capture verification.',
+      'Each new merchant receives a 7-day free trial (up to 15 items). Upon verified PayPal payment, the selected tier activates immediately: Starter ($9.99/mo or $99.99/yr), Pro ($14.99/mo or $149.99/yr), or Enterprise ($19.99/mo or $199.99/yr) for 30 days (monthly) or 365 days (annual).',
+      'Payments are processed securely via PayPal with server-side Capture and Webhook verification (no card numbers or CVV codes are stored on Menu Plus servers). Valid platform promo codes must be applied prior to checkout.',
+      'Cancellations & Refunds: Merchants receive a full 7-day free evaluation period prior to purchasing a paid cycle. In case of duplicate charges or verified billing errors reported within 7 days via official support, refunds are reviewed and processed back to the original PayPal payment method.',
     ],
   },
   {
     id: 'liability',
-    titleAr: '4. الاستخدام المقبول وحدود المسؤولية والتواصل',
-    titleEn: '4. Acceptable Use, Disclaimers & Contact',
+    titleAr: '5. الاستخدام المقبول والتواصل القانوني الرسمي',
+    titleEn: '5. Acceptable Use, Liability Limits & Official Contact',
     bodyAr: [
-      'يُحظر استخدام المنصة لأي محتوى غير قانوني أو محاولة فحص أو اختراق الخوادم أو تعطيل الخدمة. تُقدّم الخدمة «كما هي» ولا تتحمل المنصة مسؤولية انقطاع الإنترنت المحلي أو أعطال الطابعات المادية داخل المطعم.',
-      `للاستفسارات القانونية أو الدعم الفني الرسمي، تواصل معنا عبر قناة واتساب (${OFFICIAL_WHATSAPP_CHANNEL}) أو حساب إنستغرام (${OFFICIAL_INSTAGRAM_URL}) — الموقع الرسمي: https://menuplus.online.`,
+      'يُحظر محاولة اختراق الخوادم أو استخدام عناوين Webhook داخلية (SSRF) أو إساءة استخدام مفاتيح الـ API. تُقدّم الخدمة «كما هي» ضمن الحدود القانونية المعمول بها في دولة الإمارات العربية المتحدة.',
+      `للاستفسارات القانونية أو الدعم الفني الرسمي، تواصل معنا عبر قناة واتساب (${OFFICIAL_WHATSAPP_CHANNEL}) أو حساب إنستغرام (${OFFICIAL_INSTAGRAM_URL}) — الموقع الرسمي: https://menulp.online.`,
     ],
     bodyEn: [
-      'You agree not to misuse the platform, upload unlawful material, or attempt unauthorized security probing. The service is provided "as is" and "as available"; Menu Plus is not liable for local restaurant internet outages or physical POS hardware failures.',
-      `For legal notices or technical support, reach us via our official WhatsApp Channel (${OFFICIAL_WHATSAPP_CHANNEL}), official Instagram (${OFFICIAL_INSTAGRAM_URL}), or https://menuplus.online.`,
+      'Unauthorized probing, SSRF webhook abuse, or malicious API scraping is strictly prohibited and results in immediate suspension. The service is provided "as is" to the extent permitted under UAE law.',
+      `For legal notices, compliance inquiries, or technical support, contact us via our official WhatsApp Channel (${OFFICIAL_WHATSAPP_CHANNEL}), official Instagram (${OFFICIAL_INSTAGRAM_URL}), or https://menulp.online.`,
     ],
   },
 ];
@@ -202,9 +196,9 @@ export function renderStaticLegalHtmlPage(
     ? 'Privacy Policy — Menu Plus | سياسة الخصوصية'
     : 'Terms of Service — Menu Plus | الشروط والأحكام';
   const description = isPrivacy
-    ? 'Official Menu Plus Privacy Policy detailing Google OAuth user data access (openid, email, profile), Limited Use compliance, data protection, retention, and deletion rights at menuplus.online.'
-    : 'Official Menu Plus Terms of Service for digital QR menus, direct orders, table reservations, thermal printing, and PayPal subscriptions at menuplus.online.';
-  const canonicalUrl = isPrivacy ? 'https://menuplus.online/privacy' : 'https://menuplus.online/terms';
+    ? 'Official Menu Plus Privacy Policy detailing Google OAuth user data access, POS Integration Hub security, KYC verification, retention, and deletion rights at menulp.online.'
+    : 'Official Menu Plus Terms of Service for digital QR menus, direct orders, POS Integration Hub, KYC verification, and PayPal subscriptions at menulp.online.';
+  const canonicalUrl = isPrivacy ? 'https://menulp.online/privacy' : 'https://menulp.online/terms';
 
   const sectionsHtml = sections
     .map(
@@ -236,28 +230,28 @@ export function renderStaticLegalHtmlPage(
     <main style="max-width:860px;margin:0 auto;">
       <header style="background:#12100E;border:1px solid #2D261E;border-radius:16px;padding:24px;margin-bottom:20px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px;">
-          <a href="https://menuplus.online" style="color:#D4AF6A;font-weight:800;font-size:20px;text-decoration:none;">Menu Plus</a>
+          <a href="https://menulp.online" style="color:#D4AF6A;font-weight:800;font-size:20px;text-decoration:none;">Menu Plus</a>
           <nav style="display:flex;gap:14px;font-size:13px;">
-            <a href="https://menuplus.online" style="color:#E6DCCB;text-decoration:underline;">Home</a>
-            <a href="https://menuplus.online/privacy" style="color:#D4AF6A;text-decoration:underline;">Privacy Policy</a>
-            <a href="https://menuplus.online/terms" style="color:#D4AF6A;text-decoration:underline;">Terms of Service</a>
+            <a href="https://menulp.online" style="color:#E6DCCB;text-decoration:underline;">Home</a>
+            <a href="https://menulp.online/privacy" style="color:#D4AF6A;text-decoration:underline;">Privacy Policy</a>
+            <a href="https://menulp.online/terms" style="color:#D4AF6A;text-decoration:underline;">Terms of Service</a>
           </nav>
         </div>
         <h1 style="margin:0 0 8px 0;font-size:26px;font-weight:800;color:#F5EFE6;">${
           isPrivacy ? 'Menu Plus Privacy Policy' : 'Menu Plus Terms of Service'
         }</h1>
         <p style="margin:0;font-size:13px;color:#A89D8D;">
-          Official Website: https://menuplus.online &middot; Headquarters: Dubai, UAE &middot; Official Channels:
+          Official Website: https://menulp.online &middot; Headquarters: Dubai, UAE &middot; Official Channels:
           <a href="${OFFICIAL_WHATSAPP_CHANNEL}" style="color:#D4AF6A;">WhatsApp Channel</a> &middot;
           <a href="${OFFICIAL_INSTAGRAM_URL}" style="color:#D4AF6A;">Instagram</a> &middot;
-          Effective Date: November 30, 2026
+          Effective Date: December 3, 2026
         </p>
       </header>
       ${sectionsHtml}
       <footer style="text-align:center;font-size:12px;color:#A89D8D;padding:20px 0;">
-        &copy; 2026 Menu Plus (menuplus.online) &middot;
-        <a href="https://menuplus.online/privacy" style="color:#D4AF6A;">Privacy Policy</a> &middot;
-        <a href="https://menuplus.online/terms" style="color:#D4AF6A;">Terms of Service</a> &middot;
+        &copy; 2026 Menu Plus (menulp.online) &middot;
+        <a href="https://menulp.online/privacy" style="color:#D4AF6A;">Privacy Policy</a> &middot;
+        <a href="https://menulp.online/terms" style="color:#D4AF6A;">Terms of Service</a> &middot;
         <a href="${OFFICIAL_WHATSAPP_CHANNEL}" style="color:#D4AF6A;">WhatsApp</a> &middot;
         <a href="${OFFICIAL_INSTAGRAM_URL}" style="color:#D4AF6A;">Instagram</a>
       </footer>

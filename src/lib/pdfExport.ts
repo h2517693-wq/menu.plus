@@ -119,12 +119,33 @@ function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
   return lines.length > 0 ? lines : [''];
 }
 
+function loadReceiptLogoImage(url?: string): Promise<HTMLImageElement | null> {
+  const clean = (url || '').trim();
+  if (!clean) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (/^https?:\/\//i.test(clean)) {
+      img.crossOrigin = 'anonymous';
+    }
+    const timer = window.setTimeout(() => resolve(null), 2200);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = clean;
+  });
+}
+
 function renderOrderReceiptCanvas(
   order: CustomerOrder,
   restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'> &
-    Partial<Pick<Restaurant, 'address' | 'printerConfig' | 'taxNumber'>>,
+    Partial<Pick<Restaurant, 'address' | 'printerConfig' | 'taxNumber' | 'logoUrl'>>,
   lang: Language,
-  opts?: { categories?: MenuCategory[]; ticketMode?: 'customer' | 'kitchen' }
+  opts?: { categories?: MenuCategory[]; ticketMode?: 'customer' | 'kitchen'; logoImg?: HTMLImageElement | null }
 ): HTMLCanvasElement {
   const isAr = lang === 'ar';
   const isCancelled = order.status === 'cancelled';
@@ -162,6 +183,7 @@ function renderOrderReceiptCanvas(
   const lineH = 28;
   const estimatedHeight =
     620 +
+    (opts?.logoImg ? 90 : 0) +
     order.items.length * 64 +
     deptBuckets.size * 44 +
     (order.fulfillmentType === 'delivery' ? 115 : 20) +
@@ -204,6 +226,25 @@ function renderOrderReceiptCanvas(
     } else {
       y += 42;
     }
+  }
+
+  if (!isKitchenTicket && cfg?.showRestaurantLogo !== false && opts?.logoImg) {
+    const r = 34;
+    const cx = width / 2;
+    const cy = y + 12;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(opts.logoImg, cx - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+    ctx.strokeStyle = '#D1D5DB';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    y += 72;
   }
 
   ctx.fillStyle = '#111827';
@@ -440,27 +481,31 @@ function renderOrderReceiptCanvas(
   return canvas;
 }
 
-export function downloadOrderReceiptPdf(
+export async function downloadOrderReceiptPdf(
   order: CustomerOrder,
   restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'> &
-    Partial<Pick<Restaurant, 'address' | 'printerConfig' | 'taxNumber'>>,
+    Partial<Pick<Restaurant, 'address' | 'printerConfig' | 'taxNumber' | 'logoUrl'>>,
   lang: Language,
   opts?: { categories?: MenuCategory[]; ticketMode?: 'customer' | 'kitchen' }
-): void {
-  const canvas = renderOrderReceiptCanvas(order, restaurant, lang, opts);
+): Promise<void> {
+  const wantsLogo = opts?.ticketMode !== 'kitchen' && restaurant.printerConfig?.showRestaurantLogo !== false;
+  const logoImg = wantsLogo ? await loadReceiptLogoImage(restaurant.logoUrl) : null;
+  const canvas = renderOrderReceiptCanvas(order, restaurant, lang, { ...opts, logoImg });
   const jpeg = canvas.toDataURL('image/jpeg', 0.94);
   const pdf = buildPdfFromJpegDataUrl(jpeg, canvas.width, canvas.height);
   triggerBlobDownload(pdf, `receipt-${order.orderNumber}.pdf`);
 }
 
-export function downloadOrderReceiptPng(
+export async function downloadOrderReceiptPng(
   order: CustomerOrder,
   restaurant: Pick<Restaurant, 'name' | 'nameEn' | 'phone'> &
-    Partial<Pick<Restaurant, 'address' | 'printerConfig' | 'taxNumber'>>,
+    Partial<Pick<Restaurant, 'address' | 'printerConfig' | 'taxNumber' | 'logoUrl'>>,
   lang: Language,
   opts?: { categories?: MenuCategory[]; ticketMode?: 'customer' | 'kitchen' }
-): void {
-  const canvas = renderOrderReceiptCanvas(order, restaurant, lang, opts);
+): Promise<void> {
+  const wantsLogo = opts?.ticketMode !== 'kitchen' && restaurant.printerConfig?.showRestaurantLogo !== false;
+  const logoImg = wantsLogo ? await loadReceiptLogoImage(restaurant.logoUrl) : null;
+  const canvas = renderOrderReceiptCanvas(order, restaurant, lang, { ...opts, logoImg });
   triggerDataUrlDownload(canvas.toDataURL('image/png'), `receipt-${order.orderNumber}.png`);
 }
 
