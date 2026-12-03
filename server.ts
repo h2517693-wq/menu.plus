@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -283,7 +284,25 @@ function queueAutoPrintJobsForOrder(
   }
 }
 
-const PORT = Number(process.env.PORT || 3000);
+function parseCliArg(names: string[]): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    for (const name of names) {
+      if (arg === name && args[i + 1]) return args[i + 1];
+      if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
+    }
+  }
+  return undefined;
+}
+
+const cliPortRaw = parseCliArg(['--port', '-p']);
+const parsedCliPort = cliPortRaw ? Number(cliPortRaw) : NaN;
+const PORT =
+  Number.isFinite(parsedCliPort) && parsedCliPort > 0
+    ? parsedCliPort
+    : Number(process.env.PORT || 3000);
+const HOST = parseCliArg(['--host']) || process.env.HOST || '0.0.0.0';
 const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
@@ -1224,22 +1243,25 @@ async function getPayPalAccessToken(
 }
 
 async function startServer(): Promise<void> {
-  // Initialize local DB & hydrate from optional cloud platform snapshot BEFORE accepting requests
+  // Initialize local DB immediately so port binding & /api/health never block on slow network I/O
   readDb();
   const bootFbCfg = getEffectiveFirebaseConfig();
-  if (hasFirestoreServiceAccount(bootFbCfg?.projectId)) {
-    try {
-      const cloudDb = await loadFullPlatformFromFirestore(bootFbCfg);
-      if (cloudDb) {
-        hydrateDbFromCloud(cloudDb);
+  const initialHydrationPromise = (async () => {
+    if (hasFirestoreServiceAccount(bootFbCfg?.projectId)) {
+      try {
+        const cloudDb = await loadFullPlatformFromFirestore(bootFbCfg);
+        if (cloudDb) {
+          hydrateDbFromCloud(cloudDb);
+        }
+      } catch {
+        // Fall back safely to local disk store
       }
-    } catch {
-      // Fall back safely to local disk store
     }
-  }
-  serverReady = true;
+    serverReady = true;
+  })();
 
   const app = express();
+  const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
   app.use(
     express.json({
@@ -1249,6 +1271,17 @@ async function startServer(): Promise<void> {
       },
     })
   );
+  app.use('/api', async (req, _res, next) => {
+    if (req.path === '/health' || serverReady) {
+      next();
+      return;
+    }
+    await Promise.race([
+      initialHydrationPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+    ]);
+    next();
+  });
 
   // Health check endpoint for custom domains & Render readiness probes
   app.get('/api/health', (_req, res) => {
@@ -2175,6 +2208,10 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'هذا الطلب ملغى نهائياً ولا يمكن تعديله أو تحويله إلى مكتمل.' });
       return;
     }
+    if (existing.status === 'completed') {
+      res.status(400).json({ error: 'هذا الطلب مكتمل نهائياً ولا يمكن تغيير حالته.' });
+      return;
+    }
 
     const driverName = sanitizeString(req.body?.driverName, 80);
     const driverPhone = sanitizeString(req.body?.driverPhone, 32);
@@ -2193,6 +2230,8 @@ async function startServer(): Promise<void> {
     const now = new Date().toISOString();
     const updated = await mutateDb((draft) => {
       const target = draft.orders.find((o) => o.id === orderId)!;
+      if (target.status === 'cancelled' || target.status === 'completed') return target;
+      if (!target.invoiceNumber) target.invoiceNumber = generateInvoiceNumber(restaurant, target);
       target.status = statusRaw;
       if (!target.acceptedAt) target.acceptedAt = now;
       if (statusRaw === 'out_for_delivery') {
@@ -2211,6 +2250,23 @@ async function startServer(): Promise<void> {
       }
       return target;
     });
+
+    void dispatchPosWebhookForOrder({
+      restaurantId: restaurant.id,
+      order: updated,
+      eventType: 'order.status',
+    })
+      .then(() => {
+        if (statusRaw === 'completed') {
+          return dispatchPosWebhookForOrder({
+            restaurantId: restaurant.id,
+            order: updated,
+            eventType: 'invoice.issued',
+          });
+        }
+        return null;
+      })
+      .catch(() => undefined);
 
     scheduleCloudSyncForUser(restaurant.ownerId);
     res.json({ order: updated });
@@ -6822,13 +6878,28 @@ async function startServer(): Promise<void> {
   }
 
   function resolvePosPublicOrigin(req: Request): string {
-    const envOrigin = (process.env.PUBLIC_APP_URL || '').trim();
-    if (envOrigin) return envOrigin.replace(/\/+$/, '');
-    const protoRaw = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'menulp.online').split(',')[0].trim();
-    if (!host) return 'https://menulp.online';
-    const proto = host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : protoRaw || 'https';
-    return `${proto}://${host}`;
+    const rawEnv = (process.env.PUBLIC_APP_URL || '').trim();
+    if (rawEnv) {
+      const withProto = /^https?:\/\//i.test(rawEnv) ? rawEnv : `https://${rawEnv}`;
+      return withProto.replace(/^(https?:\/\/[^/]+)\1+/i, '$1').replace(/\/+$/, '');
+    }
+    const protoRaw = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hostRaw = String(req.headers['x-forwarded-host'] || req.get('host') || 'menulp.online')
+      .split(',')[0]
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+    if (!hostRaw) return 'https://menulp.online';
+    const proto =
+      hostRaw.startsWith('localhost') || hostRaw.startsWith('127.0.0.1')
+        ? 'http'
+        : protoRaw === 'http' || protoRaw === 'https'
+        ? protoRaw
+        : 'https';
+    return `${proto}://${hostRaw}`;
   }
 
   async function requirePosAuth(req: PosAuthedRequest, res: Response, next: NextFunction): Promise<void> {
@@ -6853,9 +6924,18 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const secretHeader = sanitizeString(req.header('x-pos-secret'), 160);
-    const sigHeader = sanitizeString(req.header('x-pos-signature'), 160);
-    const tsHeader = sanitizeString(req.header('x-pos-timestamp'), 40);
+    const secretHeader = sanitizeString(
+      req.header('x-pos-secret') || req.header('x-pos-secret-key'),
+      160
+    );
+    const sigHeader = sanitizeString(
+      req.header('x-pos-signature') || req.header('x-menuplus-signature'),
+      160
+    );
+    const tsHeader = sanitizeString(
+      req.header('x-pos-timestamp') || req.header('x-menuplus-timestamp'),
+      40
+    );
 
     let authorized = false;
     if (secretHeader && timingSafeEqualStr(secretHeader, rest.posConfig.secretKey)) {
@@ -7582,16 +7662,25 @@ async function startServer(): Promise<void> {
   app.post('/api/pos/inbound/:restaurantId', requirePosAuth, async (req: PosAuthedRequest, res) => {
     const rest = req.posRestaurant!;
     const ev = sanitizeString(req.body?.event, 60).toLowerCase();
-    if (ev === 'menu.update' || ev === 'menu.sync') {
-      const items = Array.isArray(req.body?.items) ? req.body.items : [];
-      if (items.length === 0) {
-        res.status(400).json({ error: 'Missing items array for menu.update event.' });
+    if (ev === 'ping' || ev === 'test.ping') {
+      res.json({ ok: true, event: ev, restaurantId: rest.id, serverTime: new Date().toISOString() });
+      return;
+    }
+
+    if (ev === 'menu.update' || ev === 'menu.sync' || ev === 'menu.availability') {
+      const rawItems = Array.isArray(req.body?.items)
+        ? req.body.items
+        : req.body?.itemId || req.body?.id || req.body?.posExternalId || req.body?.externalId
+        ? [req.body]
+        : [];
+      if (rawItems.length === 0) {
+        res.status(400).json({ error: 'Missing items array or itemId for menu update event.' });
         return;
       }
       const now = new Date().toISOString();
       const updatedCount = await mutateDb((draft) => {
         let count = 0;
-        for (const u of items.slice(0, 250)) {
+        for (const u of rawItems.slice(0, 250)) {
           if (!u || typeof u !== 'object') continue;
           const itemId = sanitizeString(u.itemId || u.id, 60);
           const extId = sanitizeString(u.posExternalId || u.externalId, 60);
@@ -7601,11 +7690,15 @@ async function startServer(): Promise<void> {
               ((itemId && i.id === itemId) || (extId && i.posExternalId === extId))
           );
           if (!item) continue;
-          if (typeof u.price === 'number' && Number.isFinite(u.price) && u.price > 0) {
+          if (typeof u.price === 'number' && Number.isFinite(u.price) && u.price > 0 && u.price <= 100000) {
             item.price = Number(u.price.toFixed(2));
+          }
+          if (typeof u.discountPercent === 'number' && Number.isFinite(u.discountPercent)) {
+            item.discountPercent = Math.min(95, Math.max(0, Math.round(u.discountPercent)));
           }
           item.discountedPrice = Number((item.price * (1 - item.discountPercent / 100)).toFixed(2));
           if (typeof u.available === 'boolean') item.available = u.available;
+          if (extId) item.posExternalId = extId;
           item.posUpdatedAt = now;
           count += 1;
         }
@@ -7904,12 +7997,21 @@ async function startServer(): Promise<void> {
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const vitePromise = createViteServer({
+      server: {
+        middlewareMode: true,
+        ...(process.env.DISABLE_HMR === 'true'
+          ? { hmr: false, ws: false }
+          : { ws: { server: httpServer } }),
+      },
       appType: 'spa',
+    });
+    vitePromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
     });
     app.get(['/privacy', '/privacy/', '/terms', '/terms/'], async (req, res, next) => {
       try {
+        const vite = await vitePromise;
         const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
         const pageType = req.path.toLowerCase().startsWith('/privacy') ? 'privacy' : 'terms';
@@ -7918,7 +8020,14 @@ async function startServer(): Promise<void> {
         next(err);
       }
     });
-    app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -7940,8 +8049,8 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Menu Plus server running on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`Menu Plus server running on http://${HOST}:${PORT}`);
   });
 }
 

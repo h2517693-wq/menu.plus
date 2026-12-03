@@ -390,13 +390,27 @@ export function PosIntegrationTab({
     canUseFileSync: true,
   };
 
-  const fullOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://menulp.online';
-  const inboundFullUrl = overview?.inboundWebhookUrl
-    ? `${fullOrigin}${overview.inboundWebhookUrl}`
-    : `${fullOrigin}/api/pos/inbound/${restaurant.id}`;
-  const baseRestFullUrl = overview?.baseApiUrl
-    ? `${fullOrigin}${overview.baseApiUrl}`
-    : `${fullOrigin}/api/pos/v1`;
+  const fullOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin.replace(/\/+$/, '')
+      : 'https://menulp.online';
+
+  const normalizeEndpointUrl = (rawUrl: string | undefined, fallbackPath: string): string => {
+    const candidate = (rawUrl || '').trim();
+    if (!candidate) return `${fullOrigin}${fallbackPath}`;
+    // Guard against any accidentally duplicated scheme+host prefix
+    const deduped = candidate.replace(/^(https?:\/\/[^/]+)\1+/i, '$1');
+    if (/^https?:\/\//i.test(deduped)) {
+      return deduped;
+    }
+    return `${fullOrigin}${deduped.startsWith('/') ? deduped : `/${deduped}`}`;
+  };
+
+  const inboundFullUrl = normalizeEndpointUrl(
+    overview?.inboundWebhookUrl,
+    `/api/pos/inbound/${restaurant.id}`
+  );
+  const baseRestFullUrl = normalizeEndpointUrl(overview?.baseApiUrl, '/api/pos/v1');
 
   if (loading && !overview) {
     return (
@@ -874,6 +888,23 @@ export function PosIntegrationTab({
                   : 'Download Windows Bridge (.bat)'}
               </span>
             </button>
+            <ol className="text-[11px] text-[#A89D8D] space-y-1 list-decimal list-inside pt-1 border-t border-[#29231B]">
+              <li>
+                {isAr
+                  ? 'فعّل الربط واختر وضع «ربط محلي وسيط» ثم اضغط «حفظ إعدادات POS».'
+                  : 'Enable POS, choose "Local Bridge", and click "Save POS Settings".'}
+              </li>
+              <li>
+                {isAr
+                  ? 'شغّل ملف .bat المحمّل على جهاز الكاشير (Windows 7/10/11) دون الحاجة لتثبيت أي برامج.'
+                  : 'Double-click the downloaded .bat file on your Windows cashier PC (no dependencies needed).'}
+              </li>
+              <li>
+                {isAr
+                  ? 'ستصل الطلبات والفواتير تلقائياً إلى مجلد MenuPlus-POS-Inbox بجانب الملف.'
+                  : 'New orders & invoices arrive automatically inside MenuPlus-POS-Inbox next to the script.'}
+              </li>
+            </ol>
           </div>
         </section>
       </div>
@@ -1010,8 +1041,8 @@ export function PosIntegrationTab({
                 <div className="font-bold text-[#D4AF6A]">1. Cloud POS (REST & Webhook)</div>
                 <p className="text-[#A89D8D]">
                   {isAr
-                    ? 'استخدم API Key و Secret Key في ترويسات X-POS-API-Key و X-POS-Secret-Key للاتصال بمسار REST، وتحقق من التوقيع HMAC-SHA256 عبر ترويسة X-MenuPlus-Signature.'
-                    : 'Authenticate REST requests with X-POS-API-Key & X-POS-Secret-Key, and verify outbound webhooks using HMAC-SHA256 in X-MenuPlus-Signature.'}
+                    ? 'استخدم API Key و Secret Key في ترويسات X-POS-API-Key و X-POS-Secret للاتصال بمسار REST، وتحقق من توقيع الويب هوك الصادر عبر X-MenuPlus-Signature (HMAC-SHA256).'
+                    : 'Authenticate REST & inbound requests with X-POS-API-Key & X-POS-Secret (or HMAC X-POS-Signature + X-POS-Timestamp), and verify outbound webhooks via X-MenuPlus-Signature.'}
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#090807] border border-[#29231B] space-y-1.5">
@@ -1037,12 +1068,22 @@ export function PosIntegrationTab({
               className="p-3.5 rounded-xl bg-[#090807] border border-[#29231B] text-[11px] font-mono-tabular text-[#D6CCB9] overflow-x-auto"
             >{`POST ${inboundFullUrl}
 Headers:
+  Content-Type: application/json
   X-POS-API-Key: ${overview?.posConfig.apiKey || 'mp_pk_...'}
-  X-POS-Secret-Key: <YOUR_SECRET_KEY>
+  X-POS-Secret: <YOUR_SECRET_KEY>
 Body JSON Examples:
   { "event": "menu.availability", "itemId": "item-123", "available": false }
+  { "event": "menu.sync", "items": [{ "itemId": "item-123", "price": 29.5, "available": true }] }
   { "event": "order.status", "orderNumber": 1042, "status": "ready" }
-  { "event": "order.cancel", "orderNumber": 1042, "cancelReason": "Out of stock" }`}</pre>
+  { "event": "order.cancel", "orderNumber": 1042, "cashierName": "Cashier" }
+
+REST Endpoints:
+  GET  ${baseRestFullUrl}/menu
+  POST ${baseRestFullUrl}/menu/sync
+  GET  ${baseRestFullUrl}/orders
+  GET  ${baseRestFullUrl}/invoices
+  POST ${baseRestFullUrl}/orders/:orderId/status
+  POST ${baseRestFullUrl}/orders/:orderId/cancel`}</pre>
           </div>
         )}
       </section>

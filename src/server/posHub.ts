@@ -561,47 +561,59 @@ export function buildWindowsPosBridgeScript(params: {
   secretKey: string;
   restaurantName: string;
 }): string {
-  const safeBase = params.serverUrl.replace(/\/+$/, '');
-  const safeName = params.restaurantName.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'MenuPlus';
-  // Self-contained .bat wrapping PowerShell local POS bridge agent (zero external dependencies required on Windows 7/10/11)
+  const safeBase = params.serverUrl
+    .trim()
+    .replace(/^(https?:\/\/[^/]+)\1+/i, '$1')
+    .replace(/\/+$/, '');
+  const safeName =
+    params.restaurantName.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || params.restaurantId || 'MenuPlus';
+  const safeRestId = params.restaurantId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeApiKey = params.apiKey.replace(/[^\w.-]/g, '');
+  const safeSecretKey = params.secretKey.replace(/[^\w.-]/g, '');
+  // Self-contained .bat wrapping PowerShell local POS bridge agent (zero external dependencies on Windows 7/10/11)
   return `@echo off
+chcp 65001 >nul
 title Menu Plus Universal POS Local Bridge (${safeName})
 setlocal enabledelayedexpansion
-set "SERVER_URL=${safeBase}"
-set "REST_ID=${params.restaurantId}"
-set "API_KEY=${params.apiKey}"
-set "SECRET_KEY=${params.secretKey}"
-set "OUTBOX=%~dp0MenuPlus-POS-Inbox"
-if not exist "%OUTBOX%" mkdir "%OUTBOX%"
+set "MP_SERVER_URL=${safeBase}"
+set "MP_REST_ID=${safeRestId}"
+set "MP_API_KEY=${safeApiKey}"
+set "MP_SECRET_KEY=${safeSecretKey}"
+set "MP_OUTBOX=%~dp0MenuPlus-POS-Inbox"
+if not exist "%MP_OUTBOX%" mkdir "%MP_OUTBOX%"
 
 echo ==============================================================
 echo   MENU PLUS - LOCAL POS BRIDGE AGENT
-echo   Restaurant: ${safeName} (%REST_ID%)
-echo   Server:     %SERVER_URL%
-echo   Inbox Dir:  %OUTBOX%
+echo   Restaurant: ${safeName} (%MP_REST_ID%)
+echo   Server:     %MP_SERVER_URL%
+echo   Inbox Dir:  %MP_OUTBOX%
 echo ==============================================================
 echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$server='%SERVER_URL%'; $apiKey='%API_KEY%'; $secret='%SECRET_KEY%'; $outDir='%OUTBOX%'; " ^
+  "try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}; " ^
+  "$server=$env:MP_SERVER_URL.TrimEnd('/'); $apiKey=$env:MP_API_KEY; $secret=$env:MP_SECRET_KEY; $outDir=$env:MP_OUTBOX; " ^
   "Write-Host '[Bridge] Polling every 5 seconds... Keep this window open on the cashier PC.' -ForegroundColor Green; " ^
   "while ($true) { " ^
   "  try { " ^
   "    $headers = @{ 'X-POS-API-Key' = $apiKey; 'X-POS-Secret' = $secret }; " ^
-  "    $resp = Invoke-RestMethod -Uri ($server + '/api/pos/bridge/poll') -Headers $headers -Method Get -TimeoutSec 10; " ^
+  "    $resp = Invoke-RestMethod -Uri ($server + '/api/pos/bridge/poll') -Headers $headers -Method Get -TimeoutSec 12; " ^
   "    if ($resp.events -and $resp.events.Count -gt 0) { " ^
   "      $ackIds = @(); " ^
   "      foreach ($ev in $resp.events) { " ^
-  "        $file = Join-Path $outDir ($ev.eventType + '_' + $ev.id + '.json'); " ^
-  "        $ev | ConvertTo-Json -Depth 10 | Set-Content -Path $file -Encoding UTF8; " ^
-  "        Write-Host ('[Bridge] Received ' + $ev.eventType + ' #' + $ev.refNumber + ' -> saved to ' + $file) -ForegroundColor Cyan; " ^
+  "        $safeEvType = ($ev.eventType -replace '[^a-zA-Z0-9._-]','_'); " ^
+  "        $file = Join-Path $outDir ($safeEvType + '_' + $ev.id + '.json'); " ^
+  "        $ev | ConvertTo-Json -Depth 12 | Set-Content -Path $file -Encoding UTF8; " ^
+  "        Write-Host ('[Bridge] Received ' + $ev.eventType + ' #' + $ev.refNumber + ' -> ' + $file) -ForegroundColor Cyan; " ^
   "        $ackIds += $ev.id; " ^
   "      } " ^
   "      $ackBody = @{ logIds = $ackIds } | ConvertTo-Json; " ^
-  "      Invoke-RestMethod -Uri ($server + '/api/pos/bridge/ack') -Headers $headers -Method Post -ContentType 'application/json' -Body $ackBody -TimeoutSec 10 | Out-Null; " ^
+  "      Invoke-RestMethod -Uri ($server + '/api/pos/bridge/ack') -Headers $headers -Method Post -ContentType 'application/json' -Body $ackBody -TimeoutSec 12 | Out-Null; " ^
   "    } " ^
   "  } catch { " ^
-  "    Write-Host ('[Bridge] Waiting / retry: ' + $_.Exception.Message) -ForegroundColor Yellow; " ^
+  "    $msg = $_.Exception.Message; " ^
+  "    if ($msg -match '403') { Write-Host '[Bridge] POS is disabled or subscription inactive. Enable POS & save Local Bridge mode in Dashboard.' -ForegroundColor Red; } " ^
+  "    else { Write-Host ('[Bridge] Waiting / retry: ' + $msg) -ForegroundColor Yellow; } " ^
   "  } " ^
   "  Start-Sleep -Seconds 5; " ^
   "}"
