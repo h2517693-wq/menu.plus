@@ -43,16 +43,16 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     maxTables: 0,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
-      'حتى 30 صنفاً في المنيو الرقمي و7 تصنيفات منظمة (إمكانيات محدودة)',
-      'ربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة التلقائي',
+      'فتح تسجيل وربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة التلقائي',
+      'حتى 30 صنفاً في المنيو الرقمي و7 تصنيفات منظمة',
       'باركود QR فوري قابل للطباعة وإدارة الأسعار والخصومات',
       'طلبات التوصيل والاستلام المباشر عبر لوحة التحكم (فرع واحد، بدون طاولات)',
       'المساعد الذكي لإرشاد مطعمك وتخصيص الألوان والخريطة',
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
-      'Up to 30 digital menu dishes & 7 categories (limited starter features)',
-      '1 cashier thermal printer (80mm/58mm) + Print Bridge auto-printing',
+      'Unlock 1 cashier thermal printer (80mm/58mm) + Print Bridge auto-printing',
+      'Up to 30 digital menu dishes & 7 organized categories',
       'Instant printable QR code, dynamic pricing & discounts',
       'Delivery & pickup orders directly in your dashboard (1 branch, no tables)',
       'Built-in Smart Assistant, custom colors & delivery map pin',
@@ -73,19 +73,19 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     featured: true,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
+      'فتح ربط أنظمة نقاط البيع العالمية POS (API / Webhook / الجسر المحلي / CSV-JSON)',
       'حتى 75 صنفاً مع صور متعددة وحتى 9 تصنيفات منظمة',
       'إدارة حتى 20 طاولة مع شبكة الحجز التفاعلي بالصور والمؤقت',
-      'ربط عدة طابعات حرارية 80mm / 58mm وتوجيه الأقسام + محطة أندرويد QR',
-      'خصومات ذكية، تنبيهات أطباق الشيف، وحتى 3 فروع',
-      'المساعد الذكي لإرشاد مطعمك ورابط التتبع المباشر للدلفري',
+      'ربط عدة طابعات حرارية 80mm / 58mm وتوجيه أقسام المطبخ + محطة أندرويد QR',
+      'خصومات ذكية، تنبيهات أطباق الشيف، وحتى 3 فروع + تتبع GPS للدلفري',
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
+      'Unlock Universal POS Hub (Cloud API/Webhook, 2-Way Windows Bridge & CSV/JSON)',
       'Up to 75 dishes with multi-photo galleries & up to 9 categories',
       'Manage up to 20 interactive tables & timed reservations',
-      'Multi-printer POS (80mm/58mm), category routing & Android QR station',
-      'Chef’s Special badges, smart discounts & up to 3 branches',
-      'Smart Assistant + live courier GPS delivery portal',
+      'Multi-printer POS (80mm/58mm), kitchen department routing & Android QR station',
+      'Chef’s Special badges, smart discounts, up to 3 branches & live GPS tracking',
     ],
   },
   {
@@ -102,17 +102,17 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     maxTables: -1,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
+      'ربط مفتوح كامل لأنظمة الكاشير POS (API / Webhook / الجسر المحلي ثنائي الاتجاه)',
       'أصناف، تصنيفات، وطاولات وحجوزات غير محدودة بالكامل',
-      'تعدد الطابعات الحرارية وتوزيع تلقائي حسب كل قسم (مطبخ / مشروبات)',
-      'إضافة وإدارة حتى 15 مطعماً أو فرعاً مع مشرفين وويتر متعددين',
-      'إحصائيات الزيارات، المبيعات اليومية، المساعد الذكي، وأولوية دعم قصوى',
+      'تعدد الطابعات الحرارية وتوزيع تلقائي حسب كل قسم (مشاوي / مقبلات / مشروبات / كاشير)',
+      'إضافة وإدارة حتى 15 مطعماً أو فرعاً مع مشرفين وويتر متعددين وأولوية دعم قصوى',
     ],
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
+      'Full Universal POS Integration Hub (API/Webhook, 2-Way Windows Bridge & CSV/JSON)',
       'Unlimited dishes, categories & interactive tables',
       'Multi-printer routing across kitchen, bar & cashier departments',
-      'Up to 15 branches with multi-admin supervisors & waiter codes',
-      'Full analytics, Smart Assistant & priority onboarding',
+      'Up to 15 branches with multi-admin supervisors, analytics & priority onboarding',
     ],
   },
 ];
@@ -266,11 +266,31 @@ export interface MerchantKycProfile {
   adminNote?: string;
 }
 
+export interface KitchenDepartment {
+  id: string;
+  name: string;
+  nameEn: string;
+  printerName: string;
+  ipAddress?: string;
+  port?: number;
+  paperWidth: PrinterPaperWidth;
+  copies: number;
+  ticketMode: PrinterTicketMode;
+  isCashier?: boolean;
+  autoPrint: boolean;
+  categoryIds: string[];
+  enabled: boolean;
+  sortOrder?: number;
+}
+
 export interface CloudPrintJob {
   id: string;
   restaurantId: string;
   printerId: string;
   printerName: string;
+  departmentId?: string;
+  departmentName?: string;
+  ticketMode?: PrinterTicketMode;
   ipAddress?: string;
   port?: number;
   paperWidth: PrinterPaperWidth;
@@ -327,6 +347,7 @@ export interface Restaurant {
   orderAcceptanceMode?: OrderAcceptanceMode;
   printerConfig?: PrinterConfig;
   printers?: PrinterConfig[];
+  kitchenDepartments?: KitchenDepartment[];
   printerPairingToken?: string;
   taxNumber?: string;
   orderCancellationCode?: string;
@@ -346,6 +367,7 @@ export interface MenuCategory {
   restaurantId: string;
   name: string;
   nameEn: string;
+  kitchenDepartmentId?: string;
   sortOrder: number;
   createdAt: string;
 }
@@ -354,6 +376,7 @@ export interface MenuItem {
   id: string;
   restaurantId: string;
   categoryId: string;
+  kitchenDepartmentId?: string;
   name: string;
   nameEn: string;
   description: string;
@@ -387,7 +410,7 @@ export interface PaymentRecord {
   currency: string;
   provider: 'paypal' | 'preview_sandbox';
   paypalOrderId: string;
-  status: 'completed' | 'pending';
+  status: 'completed' | 'pending' | 'refunded' | 'failed';
   createdAt: string;
 }
 
@@ -463,6 +486,7 @@ export type OrderStatus =
 export interface OrderItemSnapshot {
   itemId: string;
   categoryId?: string;
+  kitchenDepartmentId?: string;
   name: string;
   nameEn: string;
   quantity: number;

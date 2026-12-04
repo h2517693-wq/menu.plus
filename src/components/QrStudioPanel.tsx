@@ -1,15 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, Download, ExternalLink, Printer } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Lock, Printer } from 'lucide-react';
 import type { Language, Restaurant } from '../types';
 
 interface QrStudioPanelProps {
   restaurant: Restaurant;
   lang: Language;
+  isExpired?: boolean;
+  onOpenBilling?: () => void;
   onOpenPublicMenu: (slug: string) => void;
 }
 
-export function QrStudioPanel({ restaurant, lang, onOpenPublicMenu }: QrStudioPanelProps) {
+export function QrStudioPanel({
+  restaurant,
+  lang,
+  isExpired = false,
+  onOpenBilling,
+  onOpenPublicMenu,
+}: QrStudioPanelProps) {
   const [tableNumber, setTableNumber] = useState('01');
   const [cardTheme, setCardTheme] = useState<'obsidian' | 'ivory'>('obsidian');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -88,6 +96,33 @@ export function QrStudioPanel({ restaurant, lang, onOpenPublicMenu }: QrStudioPa
           </p>
         </div>
 
+        {isExpired && (
+          <div className="p-4 rounded-xl bg-amber-950/50 border border-amber-500/40 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                {isAr
+                  ? 'اشتراكك منتهي — تصدير وطباعة بطاقات الـ QR متوقف مؤقتاً لحين التجديد'
+                  : 'Subscription expired — QR export & printing are paused until renewal'}
+              </span>
+            </div>
+            <p className="text-[11px] text-amber-100/80 leading-relaxed">
+              {isAr
+                ? 'تصاميمك ورابط مطعمك محفوظة كما هي ولن تُحذف، وسيعود الاستوديو والمنيو الكامل للعمل تلقائياً فور تجديد اشتراكك.'
+                : 'Your restaurant link and QR setup remain preserved. Renew to unlock PNG downloads, card printing, and your full menu.'}
+            </p>
+            {onOpenBilling && (
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+              >
+                <span>{isAr ? 'تجديد الاشتراك الآن' : 'Renew Subscription'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
@@ -159,16 +194,18 @@ export function QrStudioPanel({ restaurant, lang, onOpenPublicMenu }: QrStudioPa
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <button
             type="button"
+            disabled={isExpired}
             onClick={handleDownload}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Download className="w-4 h-4" />
             <span>{isAr ? 'تحميل الباركود PNG' : 'Download PNG'}</span>
           </button>
           <button
             type="button"
+            disabled={isExpired}
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-[#2D261E] bg-[#191612] text-[#F5EFE6] text-xs font-semibold hover:border-[#D4AF6A] transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-[#2D261E] bg-[#191612] text-[#F5EFE6] text-xs font-semibold hover:border-[#D4AF6A] transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Printer className="w-4 h-4 text-[#D4AF6A]" />
             <span>{isAr ? 'طباعة البطاقة' : 'Print Table Card'}</span>

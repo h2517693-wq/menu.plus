@@ -256,7 +256,11 @@ export function LegalPageView({
       <footer className="border-t border-[#29231B] bg-[#090807] py-5 px-4 text-center text-xs text-[#A89D8D]">
         <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-center gap-4">
           <span className="font-display-serif text-sm font-bold text-[#D4AF6A]">Menu Plus</span>
-          <span>© {new Date().getFullYear()} menulp.online</span>
+          <span>
+            {isAr
+              ? `جميع الحقوق محفوظة © ${new Date().getFullYear()} menulp.online · دبي، الإمارات العربية المتحدة`
+              : `All Rights Reserved © ${new Date().getFullYear()} menulp.online · Dubai, United Arab Emirates`}
+          </span>
           <a
             href="/privacy"
             onClick={(e) => {

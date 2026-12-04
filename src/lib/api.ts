@@ -9,6 +9,8 @@ import type {
   FoodFaqItem,
   FulfillmentType,
   KycVerificationStatus,
+  KitchenDepartment,
+  Language,
   MenuCategory,
   MenuItem,
   MerchantKycProfile,
@@ -486,6 +488,7 @@ export function updateRestaurant(
     orderAcceptanceMode: OrderAcceptanceMode;
     printerConfig: PrinterConfig;
     printers: PrinterConfig[];
+    kitchenDepartments: KitchenDepartment[];
     orderCancellationCode: string;
     socialLinks: {
       telegram?: string;
@@ -596,7 +599,7 @@ export function changeOrderCancellationCode(
 
 export function createCategory(
   token: string,
-  payload: { restaurantId: string; name: string; nameEn?: string }
+  payload: { restaurantId: string; name: string; nameEn?: string; kitchenDepartmentId?: string | null }
 ): Promise<{ category: MenuCategory }> {
   return apiRequest(
     '/api/categories',
@@ -611,7 +614,7 @@ export function createCategory(
 export function updateCategory(
   token: string,
   id: string,
-  payload: { name: string; nameEn?: string }
+  payload: { name: string; nameEn?: string; kitchenDepartmentId?: string | null }
 ): Promise<{ category: MenuCategory }> {
   return apiRequest(
     `/api/categories/${encodeURIComponent(id)}`,
@@ -646,6 +649,7 @@ export function createItem(
     isNew: boolean;
     calories?: number | null;
     cookingMethod?: string;
+    kitchenDepartmentId?: string | null;
   }
 ): Promise<{ item: MenuItem }> {
   return apiRequest(
@@ -677,6 +681,7 @@ export function updateItem(
     isNew: boolean;
     calories: number | null;
     cookingMethod: string;
+    kitchenDepartmentId?: string | null;
   }>
 ): Promise<{ item: MenuItem }> {
   return apiRequest(
@@ -831,6 +836,21 @@ export function ackPrinterBridgeJob(
     method: 'POST',
     body: JSON.stringify({ token: pairingToken, jobId }),
   });
+}
+
+export function queueOrderDepartmentPrint(
+  token: string,
+  orderId: string,
+  payload: { mode: 'all' | 'department' | 'reprint'; departmentId?: string; lang?: Language }
+): Promise<{ ok: boolean; queuedCount: number; jobs: CloudPrintJob[] }> {
+  return apiRequest(
+    `/api/orders/${encodeURIComponent(orderId)}/print-departments`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
 }
 
 export function updateOrderStatus(

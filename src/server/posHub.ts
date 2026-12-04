@@ -32,7 +32,7 @@ export function getRestaurantPosCapabilities(
       canUseFileSync: true,
     };
   }
-  if (isExpired) {
+  if (isExpired || isTrial) {
     return {
       canUsePosHub: false,
       canUseWebhookApi: false,
@@ -40,7 +40,7 @@ export function getRestaurantPosCapabilities(
       canUseFileSync: false,
     };
   }
-  if (isTrial || rest.planId === 'pro' || rest.planId === 'enterprise') {
+  if (rest.planId === 'pro' || rest.planId === 'enterprise') {
     return {
       canUsePosHub: true,
       canUseWebhookApi: true,
@@ -48,12 +48,12 @@ export function getRestaurantPosCapabilities(
       canUseFileSync: true,
     };
   }
-  // Starter plan supports File Sync (CSV/JSON) + Local Windows Bridge
+  // Starter plan & Free Trial: POS Integration Hub is reserved for Pro & Enterprise
   return {
-    canUsePosHub: true,
+    canUsePosHub: false,
     canUseWebhookApi: false,
-    canUseLocalBridge: true,
-    canUseFileSync: true,
+    canUseLocalBridge: false,
+    canUseFileSync: false,
   };
 }
 
@@ -275,6 +275,11 @@ export async function dispatchPosWebhookForOrder(params: {
   const db = readDb();
   const rest = db.restaurants.find((r) => r.id === params.restaurantId);
   if (!rest) return null;
+  const isExpired =
+    rest.subscriptionStatus === 'expired' ||
+    Boolean(rest.subscriptionExpiresAt && Date.now() > new Date(rest.subscriptionExpiresAt).getTime());
+  const isTrial = rest.subscriptionStatus === 'trial';
+  if (!getRestaurantPosCapabilities(rest, isTrial, isExpired).canUsePosHub) return null;
   const pos: PosConfig = rest.posConfig || createDefaultPosConfig(rest.id);
   if (!pos.posEnabled) return null;
 
@@ -359,6 +364,11 @@ export async function dispatchPosWebhookForMenuSync(
   const db = readDb();
   const rest = db.restaurants.find((r) => r.id === restaurantId);
   if (!rest) return null;
+  const isExpired =
+    rest.subscriptionStatus === 'expired' ||
+    Boolean(rest.subscriptionExpiresAt && Date.now() > new Date(rest.subscriptionExpiresAt).getTime());
+  const isTrial = rest.subscriptionStatus === 'trial';
+  if (!getRestaurantPosCapabilities(rest, isTrial, isExpired).canUsePosHub) return null;
   const pos = rest.posConfig || createDefaultPosConfig(rest.id);
   if (!pos.posEnabled || !pos.syncToggles.syncMenu) return null;
 
@@ -570,55 +580,269 @@ export function buildWindowsPosBridgeScript(params: {
   const safeRestId = params.restaurantId.replace(/[^a-zA-Z0-9_-]/g, '');
   const safeApiKey = params.apiKey.replace(/[^\w.-]/g, '');
   const safeSecretKey = params.secretKey.replace(/[^\w.-]/g, '');
-  // Self-contained .bat wrapping PowerShell local POS bridge agent (zero external dependencies on Windows 7/10/11)
+
+  // Self-contained .bat wrapping PowerShell 2-way POS bridge & multi-department Kitchen Print Agent (Windows 7/10/11)
   return `@echo off
 chcp 65001 >nul
-title Menu Plus Universal POS Local Bridge (${safeName})
+title Menu Plus Universal POS & Kitchen Print Bridge (${safeName})
 setlocal enabledelayedexpansion
+set "MP_SELF=%~f0"
 set "MP_SERVER_URL=${safeBase}"
 set "MP_REST_ID=${safeRestId}"
 set "MP_API_KEY=${safeApiKey}"
 set "MP_SECRET_KEY=${safeSecretKey}"
-set "MP_OUTBOX=%~dp0MenuPlus-POS-Inbox"
+set "MP_INBOX=%~dp0MenuPlus-POS-Inbox"
+set "MP_OUTBOX=%~dp0MenuPlus-POS-Outbox"
+set "MP_OUTBOX_DONE=%~dp0MenuPlus-POS-Outbox\\processed"
+set "MP_OUTBOX_FAIL=%~dp0MenuPlus-POS-Outbox\\failed"
+if not exist "%MP_INBOX%" mkdir "%MP_INBOX%"
 if not exist "%MP_OUTBOX%" mkdir "%MP_OUTBOX%"
+if not exist "%MP_OUTBOX_DONE%" mkdir "%MP_OUTBOX_DONE%"
+if not exist "%MP_OUTBOX_FAIL%" mkdir "%MP_OUTBOX_FAIL%"
 
-echo ==============================================================
-echo   MENU PLUS - LOCAL POS BRIDGE AGENT
-echo   Restaurant: ${safeName} (%MP_REST_ID%)
-echo   Server:     %MP_SERVER_URL%
-echo   Inbox Dir:  %MP_OUTBOX%
-echo ==============================================================
+echo ========================================================================
+echo   MENU PLUS - LIVE 2-WAY POS & KITCHEN PRINT BRIDGE AGENT
+echo   Restaurant:  ${safeName} (%MP_REST_ID%)
+echo   Server:      %MP_SERVER_URL%
+echo   Inbox Dir:   %MP_INBOX%   (Cloud -^> Local POS Events)
+echo   Outbox Dir:  %MP_OUTBOX%  (Local POS JSON -^> Cloud Inbound)
+echo ========================================================================
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}; " ^
-  "$server=$env:MP_SERVER_URL.TrimEnd('/'); $apiKey=$env:MP_API_KEY; $secret=$env:MP_SECRET_KEY; $outDir=$env:MP_OUTBOX; " ^
-  "Write-Host '[Bridge] Polling every 5 seconds... Keep this window open on the cashier PC.' -ForegroundColor Green; " ^
-  "while ($true) { " ^
-  "  try { " ^
-  "    $headers = @{ 'X-POS-API-Key' = $apiKey; 'X-POS-Secret' = $secret }; " ^
-  "    $resp = Invoke-RestMethod -Uri ($server + '/api/pos/bridge/poll') -Headers $headers -Method Get -TimeoutSec 12; " ^
-  "    if ($resp.events -and $resp.events.Count -gt 0) { " ^
-  "      $ackIds = @(); " ^
-  "      foreach ($ev in $resp.events) { " ^
-  "        $safeEvType = ($ev.eventType -replace '[^a-zA-Z0-9._-]','_'); " ^
-  "        $file = Join-Path $outDir ($safeEvType + '_' + $ev.id + '.json'); " ^
-  "        $ev | ConvertTo-Json -Depth 12 | Set-Content -Path $file -Encoding UTF8; " ^
-  "        Write-Host ('[Bridge] Received ' + $ev.eventType + ' #' + $ev.refNumber + ' -> ' + $file) -ForegroundColor Cyan; " ^
-  "        $ackIds += $ev.id; " ^
-  "      } " ^
-  "      $ackBody = @{ logIds = $ackIds } | ConvertTo-Json; " ^
-  "      Invoke-RestMethod -Uri ($server + '/api/pos/bridge/ack') -Headers $headers -Method Post -ContentType 'application/json' -Body $ackBody -TimeoutSec 12 | Out-Null; " ^
-  "    } " ^
-  "  } catch { " ^
-  "    $msg = $_.Exception.Message; " ^
-  "    if ($msg -match '403') { Write-Host '[Bridge] POS is disabled or subscription inactive. Enable POS & save Local Bridge mode in Dashboard.' -ForegroundColor Red; } " ^
-  "    else { Write-Host ('[Bridge] Waiting / retry: ' + $msg) -ForegroundColor Yellow; } " ^
-  "  } " ^
-  "  Start-Sleep -Seconds 5; " ^
-  "}"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = Get-Content -LiteralPath $env:MP_SELF -Encoding UTF8 -Raw; $marker = '#__POWERSHELL_START__'; $idx = $raw.IndexOf($marker); if ($idx -ge 0) { $sb = [scriptblock]::Create($raw.Substring($idx + $marker.Length)); & $sb }"
 pause
-`;
+exit /b
+
+#__POWERSHELL_START__
+try {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
+
+Add-Type -ReferencedAssemblies @('System.Drawing') -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Drawing.Printing;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+
+public class RawPrinterHelper {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DOCINFO {
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
+  }
+
+  [DllImport("winspool.Drv", EntryPoint = "OpenPrinterW", SetLastError = true, CharSet = CharSet.Unicode)]
+  public static extern bool OpenPrinter(string src, out IntPtr hPrinter, IntPtr pd);
+  [DllImport("winspool.Drv", EntryPoint = "ClosePrinter", SetLastError = true)]
+  public static extern bool ClosePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint = "StartDocPrinterW", SetLastError = true, CharSet = CharSet.Unicode)]
+  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In] ref DOCINFO di);
+  [DllImport("winspool.Drv", EntryPoint = "EndDocPrinter", SetLastError = true)]
+  public static extern bool EndDocPrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint = "StartPagePrinter", SetLastError = true)]
+  public static extern bool StartPagePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint = "EndPagePrinter", SetLastError = true)]
+  public static extern bool EndPagePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint = "WritePrinter", SetLastError = true)]
+  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
+
+  public static bool SendBytesToPrinter(string printerName, byte[] bytes) {
+    IntPtr hPrinter = IntPtr.Zero;
+    DOCINFO di = new DOCINFO();
+    di.pDocName = "MenuPlus Receipt";
+    di.pDataType = "RAW";
+    if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) return false;
+    bool ok = false;
+    if (StartDocPrinter(hPrinter, 1, ref di)) {
+      if (StartPagePrinter(hPrinter)) {
+        IntPtr pUnmanaged = Marshal.AllocCoTaskMem(bytes.Length);
+        Marshal.Copy(bytes, 0, pUnmanaged, bytes.Length);
+        int written = 0;
+        ok = WritePrinter(hPrinter, pUnmanaged, bytes.Length, out written);
+        Marshal.FreeCoTaskMem(pUnmanaged);
+        EndPagePrinter(hPrinter);
+      }
+      EndDocPrinter(hPrinter);
+    }
+    ClosePrinter(hPrinter);
+    return ok;
+  }
+}
+
+public class MenuPlusPrinter {
+  public static void PrintFormattedReceipt(string printerName, string receiptText, int paperMm, int copies) {
+    string[] lines = (receiptText ?? "").Replace("\\r\\n", "\\n").Split('\\n');
+    int safeCopies = Math.Max(1, Math.Min(5, copies));
+    float widthPx = paperMm <= 60 ? 195f : 280f;
+
+    PrintDocument doc = new PrintDocument();
+    doc.DocumentName = "MenuPlus Kitchen / Cashier Ticket";
+    if (!string.IsNullOrWhiteSpace(printerName)) {
+      doc.PrinterSettings.PrinterName = printerName.Trim();
+      if (!doc.PrinterSettings.IsValid) {
+        doc.PrinterSettings = new PrinterSettings();
+      }
+    }
+    doc.PrinterSettings.Copies = (short)safeCopies;
+    doc.PrintController = new StandardPrintController();
+
+    int lineIndex = 0;
+    Font bodyFont = new Font("Tahoma", paperMm <= 60 ? 8.5f : 9.5f, FontStyle.Regular);
+    Font boldFont = new Font("Tahoma", paperMm <= 60 ? 9f : 10.5f, FontStyle.Bold);
+    Regex rtlRegex = new Regex("[\\u0600-\\u06FF]");
+
+    doc.PrintPage += (sender, e) => {
+      float y = 8f;
+      float maxH = e.MarginBounds.Height > 100 ? (float)e.PageBounds.Height - 24f : 1100f;
+      while (lineIndex < lines.Length) {
+        string ln = lines[lineIndex] ?? "";
+        bool isBold = ln.Contains("===") || ln.Contains("DEPT:") || ln.Contains("ORDER:") || ln.Contains("TOTAL:") || ln.Contains("CANCELLED") || lineIndex <= 2;
+        Font f = isBold ? boldFont : bodyFont;
+        StringFormat sf = new StringFormat();
+        if (rtlRegex.IsMatch(ln)) {
+          sf.FormatFlags = StringFormatFlags.DirectionRightToLeft;
+        }
+        SizeF sz = e.Graphics.MeasureString(ln.Length == 0 ? " " : ln, f, (int)widthPx, sf);
+        if (y + sz.Height > maxH && y > 20f) {
+          e.HasMorePages = true;
+          return;
+        }
+        RectangleF rect = new RectangleF(4f, y, widthPx, sz.Height + 2f);
+        e.Graphics.DrawString(ln, f, Brushes.Black, rect, sf);
+        y += sz.Height + 2f;
+        lineIndex++;
+      }
+      e.HasMorePages = false;
+    };
+
+    try {
+      doc.Print();
+    } finally {
+      bodyFont.Dispose();
+      boldFont.Dispose();
+      doc.Dispose();
+    }
+  }
+}
+"@
+
+function Send-LanTcpPrint([string]$ip, [int]$port, [string]$base64Payload, [int]$copies) {
+  $bytes = [Convert]::FromBase64String($base64Payload)
+  $safePort = if ($port -ge 1 -and $port -le 65535) { $port } else { 9100 }
+  $safeCopies = [Math]::Max(1, [Math]::Min(5, $copies))
+  for ($c = 0; $c -lt $safeCopies; $c++) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+      $iar = $client.BeginConnect($ip, $safePort, $null, $null)
+      if (-not $iar.AsyncWaitHandle.WaitOne(4000, $false)) {
+        throw "TCP timeout connecting to $ip:$safePort"
+      }
+      $client.EndConnect($iar)
+      $stream = $client.GetStream()
+      $stream.Write($bytes, 0, $bytes.Length)
+      $stream.Flush()
+      $stream.Close()
+    } finally {
+      $client.Close()
+    }
+  }
+}
+
+$server = $env:MP_SERVER_URL.TrimEnd('/')
+$restId = $env:MP_REST_ID
+$apiKey = $env:MP_API_KEY
+$secret = $env:MP_SECRET_KEY
+$inDir = $env:MP_INBOX
+$outboxDir = $env:MP_OUTBOX
+$doneDir = $env:MP_OUTBOX_DONE
+$failDir = $env:MP_OUTBOX_FAIL
+
+Write-Host '[Bridge] 2-Way POS Sync & Multi-Department Kitchen Printing running every 4s...' -ForegroundColor Green
+Write-Host '[Bridge] Drop local cashier JSON payloads into MenuPlus-POS-Outbox to push to Menu Plus.' -ForegroundColor Gray
+
+while ($true) {
+  $headers = @{ 'X-POS-API-Key' = $apiKey; 'X-POS-Secret' = $secret }
+
+  # 1. Watch Outbox folder (Local POS JSON -> Menu Plus Inbound)
+  try {
+    $outFiles = Get-ChildItem -Path $outboxDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime
+    foreach ($f in $outFiles) {
+      try {
+        $jsonText = Get-Content -LiteralPath $f.FullName -Encoding UTF8 -Raw
+        if ([string]::IsNullOrWhiteSpace($jsonText)) {
+          throw 'Empty JSON file'
+        }
+        $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonText)
+        $res = Invoke-RestMethod -Uri ($server + '/api/pos/inbound/' + $restId) -Headers $headers -Method Post -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 15
+        $dest = Join-Path $doneDir ((Get-Date -Format 'yyyyMMdd_HHmmss_') + $f.Name)
+        Move-Item -LiteralPath $f.FullName -Destination $dest -Force
+        Write-Host ('[POS -> Cloud] Uploaded ' + $f.Name + ' successfully.') -ForegroundColor Magenta
+      } catch {
+        $errMsg = $_.Exception.Message
+        $failDest = Join-Path $failDir ((Get-Date -Format 'yyyyMMdd_HHmmss_') + $f.Name)
+        Move-Item -LiteralPath $f.FullName -Destination $failDest -Force
+        Set-Content -Path ($failDest + '.err.txt') -Value $errMsg -Encoding UTF8
+        Write-Host ('[POS -> Cloud] Failed ' + $f.Name + ': ' + $errMsg) -ForegroundColor Red
+      }
+    }
+  } catch {}
+
+  # 2. Poll Cloud POS Events & Department Print Jobs
+  try {
+    $resp = Invoke-RestMethod -Uri ($server + '/api/pos/bridge/poll') -Headers $headers -Method Get -TimeoutSec 12
+    $ackLogIds = @()
+    $ackPrintJobIds = @()
+
+    if ($resp.events -and $resp.events.Count -gt 0) {
+      foreach ($ev in $resp.events) {
+        $safeEvType = ($ev.eventType -replace '[^a-zA-Z0-9._-]', '_')
+        $file = Join-Path $inDir ($safeEvType + '_' + $ev.id + '.json')
+        $ev | ConvertTo-Json -Depth 12 | Set-Content -Path $file -Encoding UTF8
+        Write-Host ('[Cloud -> POS] Received ' + $ev.eventType + ' #' + $ev.refNumber + ' -> ' + $file) -ForegroundColor Cyan
+        $ackLogIds += $ev.id
+      }
+    }
+
+    if ($resp.printJobs -and $resp.printJobs.Count -gt 0) {
+      foreach ($job in $resp.printJobs) {
+        try {
+          $paperMm = if ($job.paperWidth -eq '58mm') { 58 } else { 80 }
+          $copies = if ($job.copies) { [int]$job.copies } else { 1 }
+          $deptLabel = if ($job.departmentName) { $job.departmentName } else { 'Printer' }
+          if ($job.ipAddress -and $job.ipAddress.Trim().Length -gt 0) {
+            Send-LanTcpPrint -ip $job.ipAddress.Trim() -port ([int]$job.port) -base64Payload $job.escposBase64 -copies $copies
+            Write-Host ('[Print LAN] Order #' + $job.orderNumber + ' | ' + $deptLabel + ' -> ' + $job.ipAddress + ':' + $job.port) -ForegroundColor Green
+          } else {
+            [MenuPlusPrinter]::PrintFormattedReceipt($job.printerName, $job.receiptText, $paperMm, $copies)
+            Write-Host ('[Print Win] Order #' + $job.orderNumber + ' | ' + $deptLabel + ' -> ' + $job.printerName) -ForegroundColor Green
+          }
+          $ackPrintJobIds += $job.id
+        } catch {
+          Write-Host ('[Print Error] Order #' + $job.orderNumber + ' (' + $job.printerName + '): ' + $_.Exception.Message) -ForegroundColor Red
+        }
+      }
+    }
+
+    if ($ackLogIds.Count -gt 0 -or $ackPrintJobIds.Count -gt 0) {
+      $ackObj = @{ logIds = $ackLogIds; printJobIds = $ackPrintJobIds }
+      $ackJson = $ackObj | ConvertTo-Json -Depth 5
+      $ackBytes = [System.Text.Encoding]::UTF8.GetBytes($ackJson)
+      Invoke-RestMethod -Uri ($server + '/api/pos/bridge/ack') -Headers $headers -Method Post -ContentType 'application/json; charset=utf-8' -Body $ackBytes -TimeoutSec 12 | Out-Null
+    }
+  } catch {
+    $msg = $_.Exception.Message
+    if ($msg -match '403') {
+      Write-Host '[Bridge] POS is disabled or subscription inactive. Enable POS & save Local Bridge mode in Dashboard.' -ForegroundColor Red
+    } else {
+      Write-Host ('[Bridge] Waiting / retry: ' + $msg) -ForegroundColor Yellow
+    }
+  }
+
+  Start-Sleep -Seconds 4
+}
+`.replace(/\r?\n/g, '\r\n');
 }
 
 export function buildMenuCsv(items: MenuItem[], categories: MenuCategory[]): string {

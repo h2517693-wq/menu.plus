@@ -241,7 +241,7 @@ export function renderStaticLegalHtmlPage(
           isPrivacy ? 'Menu Plus Privacy Policy' : 'Menu Plus Terms of Service'
         }</h1>
         <p style="margin:0;font-size:13px;color:#A89D8D;">
-          Official Website: https://menulp.online &middot; Headquarters: Dubai, UAE &middot; Official Channels:
+          Official Website: https://menulp.online &middot; Headquarters: Dubai, United Arab Emirates &middot; Official Channels:
           <a href="${OFFICIAL_WHATSAPP_CHANNEL}" style="color:#D4AF6A;">WhatsApp Channel</a> &middot;
           <a href="${OFFICIAL_INSTAGRAM_URL}" style="color:#D4AF6A;">Instagram</a> &middot;
           Effective Date: December 3, 2026
@@ -249,7 +249,7 @@ export function renderStaticLegalHtmlPage(
       </header>
       ${sectionsHtml}
       <footer style="text-align:center;font-size:12px;color:#A89D8D;padding:20px 0;">
-        &copy; 2026 Menu Plus (menulp.online) &middot;
+        All Rights Reserved &copy; 2026 Menu Plus (menulp.online) &middot; دبي، الإمارات العربية المتحدة &middot;
         <a href="https://menulp.online/privacy" style="color:#D4AF6A;">Privacy Policy</a> &middot;
         <a href="https://menulp.online/terms" style="color:#D4AF6A;">Terms of Service</a> &middot;
         <a href="${OFFICIAL_WHATSAPP_CHANNEL}" style="color:#D4AF6A;">WhatsApp</a> &middot;

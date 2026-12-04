@@ -54,8 +54,8 @@ export function LegalPoliciesModal({
             </h2>
             <p className="text-xs text-[#A89D8D] mt-0.5">
               {isAr
-                ? 'منصة Menu Plus — المقر الرئيسي: دبي، الإمارات العربية المتحدة · محدثة لعام 2026'
-                : 'Menu Plus SaaS Platform — HQ: Dubai, UAE · Updated 2026'}
+                ? 'منصة Menu Plus — المقر الرئيسي: دبي، الإمارات العربية المتحدة · جميع الحقوق محفوظة © 2026'
+                : 'Menu Plus SaaS Platform — HQ: Dubai, United Arab Emirates · All Rights Reserved © 2026'}
             </p>
           </div>
         </div>

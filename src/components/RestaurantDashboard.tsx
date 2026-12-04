@@ -92,6 +92,7 @@ import {
   inviteSupervisor,
   markNotificationsRead,
   queueCloudPrintJob,
+  queueOrderDepartmentPrint,
   releaseTableEarly,
   removeSupervisor,
   testNetworkPrinter,
@@ -146,6 +147,7 @@ import {
   type CustomerOrder,
   type CustomerReview,
   type FoodFaqItem,
+  type KitchenDepartment,
   type Language,
   type MenuCategory,
   type MenuItem,
@@ -389,7 +391,15 @@ export function RestaurantDashboard({
   onClearInitialPlan,
   onOpenLegal,
 }: RestaurantDashboardProps) {
-  const isExpired = Boolean(isSubscriptionExpired || restaurant.subscriptionStatus === 'expired');
+  const [nowSubTickMs, setNowSubTickMs] = useState(() => Date.now());
+  const expiresAtMs = new Date(restaurant.subscriptionExpiresAt).getTime();
+  const clientTimeExpired =
+    restaurant.ownerId !== 'system_showcase' &&
+    Number.isFinite(expiresAtMs) &&
+    nowSubTickMs > expiresAtMs;
+  const isExpired = Boolean(
+    isSubscriptionExpired || restaurant.subscriptionStatus === 'expired' || clientTimeExpired
+  );
   const isTrial = restaurant.subscriptionStatus === 'trial' && !isExpired;
   const isAr = lang === 'ar';
   const memberPerms: SupervisorPermissions = isOwner
@@ -467,7 +477,6 @@ export function RestaurantDashboard({
   const [optimisticReadAt, setOptimisticReadAt] = useState<number>(0);
   const [deletedNotifIds, setDeletedNotifIds] = useState<Set<string>>(() => new Set());
   const [nowOrderTickMs, setNowOrderTickMs] = useState<number>(() => Date.now());
-  const [nowSubTickMs, setNowSubTickMs] = useState<number>(() => Date.now());
   const [driverDrafts, setDriverDrafts] = useState<
     Record<string, { driverName: string; driverPhone: string; estimatedMinutes: string }>
   >({});
@@ -513,10 +522,12 @@ export function RestaurantDashboard({
   // Category creation & editing
   const [newCatName, setNewCatName] = useState('');
   const [newCatNameEn, setNewCatNameEn] = useState('');
+  const [newCatDeptId, setNewCatDeptId] = useState('');
   const [catBusy, setCatBusy] = useState(false);
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [editCatName, setEditCatName] = useState('');
   const [editCatNameEn, setEditCatNameEn] = useState('');
+  const [editCatDeptId, setEditCatDeptId] = useState('');
   const [inlineModalCatName, setInlineModalCatName] = useState('');
   const [inlineModalCatBusy, setInlineModalCatBusy] = useState(false);
 
@@ -534,6 +545,7 @@ export function RestaurantDashboard({
   const [itemName, setItemName] = useState('');
   const [itemNameEn, setItemNameEn] = useState('');
   const [itemCategoryId, setItemCategoryId] = useState('');
+  const [itemKitchenDepartmentId, setItemKitchenDepartmentId] = useState('');
   const [itemDescription, setItemDescription] = useState('');
   const [itemPrice, setItemPrice] = useState('25');
   const [itemDiscount, setItemDiscount] = useState('0');
@@ -781,6 +793,12 @@ export function RestaurantDashboard({
   const [modalTcpTestMsg, setModalTcpTestMsg] = useState('');
   const [printerBusy, setPrinterBusy] = useState(false);
   const [printingOrderId, setPrintingOrderId] = useState<string | null>(null);
+  const [kitchenDepartments, setKitchenDepartments] = useState<KitchenDepartment[]>(() =>
+    Array.isArray(restaurant.kitchenDepartments) ? restaurant.kitchenDepartments : []
+  );
+  const [kitchenDeptBusy, setKitchenDeptBusy] = useState(false);
+  const [deptPrintingKey, setDeptPrintingKey] = useState<string | null>(null);
+  const [orderDeptPrintTarget, setOrderDeptPrintTarget] = useState<Record<string, string>>({});
   const [releasingTableId, setReleasingTableId] = useState<string | null>(null);
   const seenOrderIdsRef = useRef<{ restId: string; ids: Set<string> } | null>(null);
   const syncedRestIdRef = useRef<string | null>(null);
@@ -872,9 +890,24 @@ export function RestaurantDashboard({
   }, [tab]);
 
   useEffect(() => {
-    const t = window.setInterval(() => setNowSubTickMs(Date.now()), 60000);
+    const t = window.setInterval(() => setNowSubTickMs(Date.now()), 15000);
     return () => window.clearInterval(t);
   }, []);
+
+  const prevExpiredStateRef = useRef<{ restId: string; expired: boolean } | null>(null);
+  useEffect(() => {
+    const prev = prevExpiredStateRef.current;
+    if (!prev || prev.restId !== restaurant.id) {
+      prevExpiredStateRef.current = { restId: restaurant.id, expired: isExpired };
+      return;
+    }
+    if (!prev.expired && isExpired) {
+      prevExpiredStateRef.current = { restId: restaurant.id, expired: true };
+      onRefresh(restaurant.id).catch(() => undefined);
+    } else if (prev.expired !== isExpired) {
+      prevExpiredStateRef.current = { restId: restaurant.id, expired: isExpired };
+    }
+  }, [isExpired, restaurant.id, onRefresh]);
 
   // Generate scannable QR code whenever pairingToken updates
   useEffect(() => {
@@ -992,6 +1025,9 @@ export function RestaurantDashboard({
         : restaurant.printerConfig
         ? [{ id: 'prt_1', isPrimary: true, categoryIds: [], ...restaurant.printerConfig }]
         : []
+    );
+    setKitchenDepartments(
+      Array.isArray(restaurant.kitchenDepartments) ? restaurant.kitchenDepartments : []
     );
   }, [restaurant, pairingToken]);
 
@@ -1119,7 +1155,7 @@ export function RestaurantDashboard({
     ? FREE_TRIAL_LIMITS
     : basePlanLimits;
   const canUseTables = !isExpired && (isTrial || restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
-  const canUseThermalPrinter = !isExpired;
+  const canUseThermalPrinter = !isTrial && !isExpired;
   const canUseMultiPrinter =
     !isTrial && !isExpired && (restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
   const canUseChefFeatured =
@@ -1154,6 +1190,7 @@ export function RestaurantDashboard({
   };
 
   const handleOpenAddRestaurant = () => {
+    if (guardExpired()) return;
     if (branchesLimitReached) {
       const nextPlan: PlanId = effectivePlanId === 'starter' ? 'pro' : 'enterprise';
       requestUpgrade(
@@ -1416,8 +1453,8 @@ export function RestaurantDashboard({
     if (!isExpired) return false;
     setStatusError(
       isAr
-        ? 'انتهت الفترة التجريبية المجانية (7 أيام). يرجى الاشتراك في إحدى الباقات لاستعادة الصلاحيات.'
-        : 'Your 7-day free trial has ended. Please subscribe to a plan to unlock editing.'
+        ? 'انتهى اشتراكك — تم قفل التعديلات والطلبات والطابعات وربط POS مؤقتاً مع الحفاظ على جميع بياناتك وإعداداتك كما هي حتى تجدد الاشتراك.'
+        : 'Your subscription has expired — editing, orders, printers, and POS are paused while keeping all your data and setup intact until renewal.'
     );
     setTab('billing');
     return true;
@@ -1442,7 +1479,7 @@ export function RestaurantDashboard({
 
   const handleCreateRestaurant = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newRestName.trim()) return;
+    if (guardExpired() || !newRestName.trim()) return;
     setNewRestBusy(true);
     setStatusError('');
     try {
@@ -1491,6 +1528,7 @@ export function RestaurantDashboard({
     setItemName('');
     setItemNameEn('');
     setItemCategoryId(categories[0]?.id || '');
+    setItemKitchenDepartmentId('');
     setItemDescription('');
     setItemPrice('24');
     setItemDiscount('0');
@@ -1511,6 +1549,7 @@ export function RestaurantDashboard({
     setItemName(item.name);
     setItemNameEn(item.nameEn);
     setItemCategoryId(item.categoryId);
+    setItemKitchenDepartmentId(item.kitchenDepartmentId || '');
     setItemDescription(item.description);
     setItemPrice(String(item.price));
     setItemDiscount(String(item.discountPercent));
@@ -1564,9 +1603,11 @@ export function RestaurantDashboard({
         restaurantId: restaurant.id,
         name: newCatName.trim(),
         nameEn: newCatNameEn.trim() || newCatName.trim(),
+        kitchenDepartmentId: newCatDeptId || null,
       });
       setNewCatName('');
       setNewCatNameEn('');
+      setNewCatDeptId('');
       await onRefresh(restaurant.id);
       showNotice(isAr ? 'تمت إضافة القسم بنجاح.' : 'Category added.');
     } catch (err) {
@@ -1585,10 +1626,12 @@ export function RestaurantDashboard({
       await updateCategory(token, editingCatId, {
         name: editCatName.trim(),
         nameEn: editCatNameEn.trim() || editCatName.trim(),
+        kitchenDepartmentId: editCatDeptId || null,
       });
       setEditingCatId(null);
       setEditCatName('');
       setEditCatNameEn('');
+      setEditCatDeptId('');
       await onRefresh(restaurant.id);
       showNotice(isAr ? 'تم حفظ تعديل القسم.' : 'Category updated.');
     } catch (err) {
@@ -1666,6 +1709,7 @@ export function RestaurantDashboard({
           isNew: itemIsNew,
           calories: parsedCalories,
           cookingMethod: itemCookingMethod.trim(),
+          kitchenDepartmentId: itemKitchenDepartmentId || null,
         });
         showNotice(isAr ? 'تم تحديث الصنف.' : 'Dish updated.');
       } else {
@@ -1686,6 +1730,7 @@ export function RestaurantDashboard({
           isNew: itemIsNew,
           calories: parsedCalories,
           cookingMethod: itemCookingMethod.trim(),
+          kitchenDepartmentId: itemKitchenDepartmentId || null,
         });
         showNotice(isAr ? 'تمت إضافة الصنف إلى المنيو.' : 'Dish added to menu.');
       }
@@ -1843,6 +1888,7 @@ export function RestaurantDashboard({
       );
       await onRefresh(restaurant.id);
       if (
+        canUseThermalPrinter &&
         status === 'accepted' &&
         targetOrder &&
         targetOrder.status === 'pending' &&
@@ -2035,7 +2081,7 @@ export function RestaurantDashboard({
 
   const handleInviteSupervisor = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOwner) return;
+    if (!isOwner || guardExpired()) return;
     if (supervisors.length >= MAX_SUPERVISORS_PER_RESTAURANT) {
       setStatusError(
         isAr
@@ -2097,7 +2143,7 @@ export function RestaurantDashboard({
 
   const handleSaveSupervisorEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOwner || !editingSupId) return;
+    if (!isOwner || !editingSupId || guardExpired()) return;
     if (!editSupName.trim() || !editSupPhone.trim()) {
       setStatusError(isAr ? 'الاسم ورقم الهاتف مطلوبان.' : 'Name and phone are required.');
       return;
@@ -2129,7 +2175,7 @@ export function RestaurantDashboard({
   };
 
   const handleRemoveSupervisor = async (supId: string) => {
-    if (!isOwner) return;
+    if (!isOwner || guardExpired()) return;
     setStatusError('');
     try {
       await removeSupervisor(token, supId);
@@ -2143,7 +2189,7 @@ export function RestaurantDashboard({
 
   const handleAddWaiter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!waiterName.trim() || !waiterPhone.trim()) return;
+    if (guardExpired() || !waiterName.trim() || !waiterPhone.trim()) return;
     setWaiterBusy(true);
     setStatusError('');
     try {
@@ -2168,6 +2214,7 @@ export function RestaurantDashboard({
   };
 
   const handleDeleteWaiter = async (waiterId: string) => {
+    if (guardExpired()) return;
     setStatusError('');
     try {
       await deleteWaiter(token, waiterId);
@@ -2576,10 +2623,10 @@ export function RestaurantDashboard({
     if (!canUseThermalPrinter) {
       requestUpgrade(
         'starter',
-        'انتهت الفترة التجريبية — اشترك لفتح الطابعات',
-        'Trial Ended — Subscribe for Printers',
-        'انتهت فترة التجربة المجانية. اشترك في أي باقة ($9.99 الأساسية لطابعة واحدة، أو $14.99 / $19.99 لتعدد الطابعات) لاستعادة الطابعات فوراً.',
-        'Your free trial ended. Subscribe to any paid plan to restore POS thermal printing.'
+        isTrial ? 'الطابعات مفعّلة للمشتركين فقط' : 'انتهت الفترة التجريبية — اشترك لفتح الطابعات',
+        isTrial ? 'Printers Unlocked on Paid Plans' : 'Trial Ended — Subscribe for Printers',
+        'تسجيل الطابعات والطباعة الحرارية مقفل في التجربة المجانية. اشترك في أي باقة ($9.99 الأساسية لطابعة واحدة، أو $14.99 / $19.99 لتعدد الطابعات وأقسام المطبخ) لتفعيلها فوراً.',
+        'Printer registration & thermal receipts are locked on Free Trial. Subscribe to any paid plan ($9.99 Starter, $14.99 Pro, or $19.99 Enterprise) to unlock immediately.'
       );
       return;
     }
@@ -2916,10 +2963,10 @@ export function RestaurantDashboard({
     if (!canUseThermalPrinter) {
       requestUpgrade(
         'starter',
-        'انتهت الفترة التجريبية المجانية',
-        'Trial Ended — Subscribe for Printing',
-        'انتهت فترة التجربة المجانية. اشترك في أي باقة لاستعادة الطباعة الحرارية والطباعة التلقائية.',
-        'Your free trial ended. Subscribe to any paid plan to restore thermal printing.'
+        isTrial ? 'الطابعات مفعّلة للمشتركين فقط' : 'انتهت الفترة التجريبية المجانية',
+        isTrial ? 'Printers Unlocked on Paid Plans' : 'Trial Ended — Subscribe for Printing',
+        'الطباعة الحرارية والطباعة التلقائية متاحة عند الاشتراك في أي باقة ($9.99 / $14.99 / $19.99).',
+        'Thermal POS & auto-printing unlock as soon as you subscribe to any paid plan.'
       );
       return;
     }
@@ -2970,7 +3017,178 @@ export function RestaurantDashboard({
     }
   };
 
+  const handleAddKitchenDepartment = (preset?: {
+    name: string;
+    nameEn: string;
+    isCashier?: boolean;
+  }) => {
+    if (kitchenDepartments.length >= 20) {
+      setStatusError(isAr ? 'الحد الأقصى هو 20 قسماً للمطبخ.' : 'Maximum 20 kitchen departments allowed.');
+      return;
+    }
+    const id = `kdept_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const isCashier = Boolean(preset?.isCashier);
+    const nextDept: KitchenDepartment = {
+      id,
+      name: preset?.name || (isAr ? `قسم مطبخ ${kitchenDepartments.length + 1}` : `Kitchen Section ${kitchenDepartments.length + 1}`),
+      nameEn: preset?.nameEn || `Kitchen ${kitchenDepartments.length + 1}`,
+      printerName: isCashier ? 'Cashier Printer' : '',
+      ipAddress: '',
+      port: 9100,
+      paperWidth: '80mm',
+      copies: 1,
+      ticketMode: isCashier ? 'customer' : 'kitchen',
+      isCashier,
+      autoPrint: true,
+      categoryIds: [],
+      enabled: true,
+      sortOrder: kitchenDepartments.length + 1,
+    };
+    setKitchenDepartments((prev) => [...prev, nextDept]);
+  };
+
+  const handleUpdateKitchenDepartment = (
+    deptId: string,
+    patch: Partial<KitchenDepartment>
+  ) => {
+    setKitchenDepartments((prev) =>
+      prev.map((d) => (d.id === deptId ? { ...d, ...patch } : d))
+    );
+  };
+
+  const handleToggleKitchenDeptCategory = (deptId: string, catId: string) => {
+    setKitchenDepartments((prev) =>
+      prev.map((d) => {
+        if (d.id !== deptId) return d;
+        const exists = (d.categoryIds || []).includes(catId);
+        return {
+          ...d,
+          categoryIds: exists
+            ? d.categoryIds.filter((id) => id !== catId)
+            : [...(d.categoryIds || []), catId],
+        };
+      })
+    );
+  };
+
+  const handleDeleteKitchenDepartment = (deptId: string) => {
+    setKitchenDepartments((prev) => prev.filter((d) => d.id !== deptId));
+  };
+
+  const handleSaveKitchenDepartments = async () => {
+    if (guardExpired()) return;
+    setKitchenDeptBusy(true);
+    setStatusError('');
+    try {
+      const cleaned = kitchenDepartments
+        .filter((d) => d.name.trim() || d.nameEn.trim())
+        .map((d, idx) => ({
+          ...d,
+          name: (d.name || d.nameEn).trim(),
+          nameEn: (d.nameEn || d.name).trim(),
+          printerName: d.printerName.trim(),
+          ipAddress: d.ipAddress?.trim() || '',
+          port: Math.max(1, Math.min(65535, Number(d.port) || 9100)),
+          copies: Math.max(1, Math.min(5, Number(d.copies) || 1)),
+          sortOrder: idx + 1,
+        }));
+      const res = await updateRestaurant(token, restaurant.id, {
+        kitchenDepartments: cleaned,
+      });
+      setKitchenDepartments(res.restaurant.kitchenDepartments || cleaned);
+      await onRefresh(restaurant.id);
+      showNotice(
+        isAr
+          ? 'تم حفظ أقسام المطبخ وطابعاتها بنجاح. سيطبع الجسر المحلي تذاكر كل قسم تلقائياً.'
+          : 'Kitchen departments & printer routing saved.'
+      );
+    } catch (err) {
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر حفظ أقسام المطبخ.'
+          : 'Failed to save kitchen departments.'
+      );
+    } finally {
+      setKitchenDeptBusy(false);
+    }
+  };
+
+  const handleDepartmentPrintOrder = async (
+    order: CustomerOrder,
+    mode: 'all' | 'department' | 'reprint',
+    departmentId?: string
+  ) => {
+    if (!canUseThermalPrinter) {
+      requestUpgrade(
+        'starter',
+        isTrial ? 'طباعة الأقسام للمشتركين فقط' : 'انتهت التجربة — اشترك للطباعة',
+        isTrial ? 'Printers Unlocked on Paid Plans' : 'Trial Ended — Subscribe to Print',
+        'أوامر طباعة أقسام المطبخ متاحة عند الاشتراك في أي باقة مدفوعة.',
+        'Kitchen department printing unlocks when you subscribe to any paid plan.'
+      );
+      return;
+    }
+    if (guardExpired()) return;
+    const key = `${order.id}:${mode}:${departmentId || 'all'}`;
+    setDeptPrintingKey(key);
+    setStatusError('');
+    try {
+      const res = await queueOrderDepartmentPrint(token, order.id, {
+        mode,
+        departmentId,
+        lang,
+      });
+      if (res.queuedCount > 0) {
+        const nowStr = new Date().toLocaleTimeString();
+        setPrintLogs((prev) => [
+          ...res.jobs.map((job) => ({
+            id: job.id,
+            orderNumber: order.orderNumber,
+            printerName: `${job.departmentName ? `${job.departmentName} — ` : ''}${job.printerName}`,
+            method: job.ipAddress ? 'lan_dept' : 'bridge_dept',
+            target: job.ipAddress ? `${job.ipAddress}:${job.port || 9100}` : undefined,
+            at: nowStr,
+          })),
+          ...prev,
+        ].slice(0, 12));
+        showNotice(
+          isAr
+            ? `تم إرسال ${res.queuedCount} أمر طباعة لأقسام الطلب #${order.orderNumber} إلى الجسر المحلي.`
+            : `Queued ${res.queuedCount} department print ticket(s) for order #${order.orderNumber}.`
+        );
+      } else {
+        showNotice(
+          isAr
+            ? 'لا توجد أصناف مطابقة لهذا القسم داخل الطلب، أو لا توجد أقسام مطبخ مفعّلة.'
+            : 'No matching items for the selected department in this order.'
+        );
+      }
+    } catch (err) {
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر إرسال أوامر طباعة الأقسام.'
+          : 'Failed to queue department print jobs.'
+      );
+    } finally {
+      setDeptPrintingKey(null);
+    }
+  };
+
   const handlePrintTestForPrinter = async (cfg: PrinterConfig) => {
+    if (!canUseThermalPrinter) {
+      requestUpgrade(
+        'starter',
+        isTrial ? 'الطابعات مفعّلة للمشتركين فقط' : 'انتهى الاشتراك — خدمة الطابعات متوقفة مؤقتاً',
+        isTrial ? 'Printers Unlocked on Paid Plans' : 'Subscription Expired — Printers Paused',
+        'الطباعة الحرارية متاحة عند الاشتراك في أي باقة ($9.99 / $14.99 / $19.99)، وجميع طابعاتك محفوظة وتعمل تلقائياً فور التجديد.',
+        'Thermal POS printing unlocks on any paid plan; your saved printers stay intact and resume upon renewal.'
+      );
+      return;
+    }
     setPrinterBusy(true);
     setStatusError('');
     try {
@@ -3304,10 +3522,14 @@ export function RestaurantDashboard({
       titleAr: 'الطابعات',
       titleEn: 'Printers & Receipts',
       descAr: canUseThermalPrinter
-        ? 'تسجيل الطابعات وإعداد الطباعة التلقائية لفواتير الطلبات 80mm (متاحة مجاناً خلال التجربة).'
+        ? 'تسجيل الطابعات وإعداد الطباعة التلقائية لفواتير الطلبات 80mm وأقسام المطبخ.'
+        : isTrial
+        ? 'مقفل في التجربة المجانية — اشترك في أي باقة لتسجيل الطابعة فوراً.'
         : 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات.',
       descEn: canUseThermalPrinter
-        ? 'Configure 80mm thermal POS order receipt printing (free during trial).'
+        ? 'Configure 80mm thermal POS order receipts & kitchen department printers.'
+        : isTrial
+        ? 'Locked on Free Trial — subscribe to any paid plan to unlock printers.'
         : 'Trial ended — subscribe to any plan to restore printers.',
       badgeAr: canUseThermalPrinter ? undefined : 'مقفل 🔒',
       badgeEn: canUseThermalPrinter ? undefined : 'Locked 🔒',
@@ -3980,15 +4202,15 @@ export function RestaurantDashboard({
                     <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
                       <span className="text-red-300 font-semibold">
                         {isAr
-                          ? 'انتهت الفترة التجريبية (7 أيام) — توقفت كافة صلاحيات التعديل والطلبات، ولا يظهر في المنيو العام سوى 4 أصناف فقط لحين الاشتراك.'
-                          : '7-day trial expired — editing and ordering are paused and only 4 public items remain active until subscription.'}
+                          ? 'انتهى الاشتراك — تم قفل التعديلات والطلبات والطابعات وربط الـ POS مؤقتاً (جميع بياناتك وطابعاتك وإعدادات الـ POS محفوظة ولن تُحذف) ولا يظهر في المنيو العام سوى 4 أصناف حتى تجديد الاشتراك.'
+                          : 'Subscription expired — editing, ordering, printers, and POS sync are locked while all your dishes, printers, and POS pairing remain safely preserved until renewal.'}
                       </span>
                       <button
                         type="button"
                         onClick={() => switchTab('billing')}
                         className="px-4 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] font-bold hover:bg-[#E2C285] whitespace-nowrap"
                       >
-                        {isAr ? 'اشترك الآن لاستعادة الصلاحيات' : 'Subscribe to Unlock'}
+                        {isAr ? 'تجديد الاشتراك لاستعادة كل شيء' : 'Renew to Restore Everything'}
                       </button>
                     </div>
                   )}
@@ -5200,7 +5422,11 @@ export function RestaurantDashboard({
                     <div>
                       <div className="font-bold text-[#F5EFE6]">
                         {!canUseThermalPrinter
-                          ? isAr
+                          ? isTrial
+                            ? isAr
+                              ? 'الطابعات مقفلة في التجربة المجانية 🔒'
+                              : 'Printers Locked on Free Trial 🔒'
+                            : isAr
                             ? 'انتهت التجربة — الطابعات متوقفة 🔒'
                             : 'Trial Ended — Printers Paused 🔒'
                           : restaurant.printerConfig?.registered
@@ -5214,8 +5440,8 @@ export function RestaurantDashboard({
                       <div className="text-[11px] text-[#A89D8D]">
                         {!canUseThermalPrinter
                           ? isAr
-                            ? 'اشترك في أي باقة ($9.99 / $14.99 / $19.99) لاستعادة الطابعات والطباعة التلقائية.'
-                            : 'Subscribe to any paid plan to restore POS printers & auto-printing.'
+                            ? 'اشترك في أي باقة ($9.99 / $14.99 / $19.99) لتفعيل تسجيل الطابعات والطباعة التلقائية.'
+                            : 'Subscribe to any paid plan to unlock POS printer registration & auto-printing.'
                           : restaurant.printerConfig?.registered
                           ? restaurant.printerConfig.autoPrintNewOrders
                             ? isAr
@@ -5236,10 +5462,10 @@ export function RestaurantDashboard({
                       !canUseThermalPrinter
                         ? requestUpgrade(
                             'starter',
-                            'انتهت التجربة — اشترك لاستعادة الطابعات',
-                            'Trial Ended — Subscribe for Printers',
-                            'انتهت الفترة التجريبية المجانية. اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لإزالة القفل فوراً.',
-                            'Your free trial ended. Subscribe to any paid plan to restore printers.'
+                            isTrial ? 'الطابعات مفعّلة للمشتركين فقط' : 'انتهت التجربة — اشترك لاستعادة الطابعات',
+                            isTrial ? 'Printers Unlocked on Paid Plans' : 'Trial Ended — Subscribe for Printers',
+                            'تسجيل الطابعات والطباعة الحرارية يفتح مباشرة عند الاشتراك في أي باقة ($9.99 أو $14.99 أو $19.99).',
+                            'Subscribe to any paid plan ($9.99, $14.99, or $19.99) to unlock POS printers immediately.'
                           )
                         : openSettingsCard('printers')
                     }
@@ -5249,8 +5475,8 @@ export function RestaurantDashboard({
                     <span>
                       {!canUseThermalPrinter
                         ? isAr
-                          ? 'اشترك لاستعادة الطابعات'
-                          : 'Subscribe to Restore'
+                          ? 'اشترك لفتح الطابعات'
+                          : 'Subscribe to Unlock'
                         : restaurant.printerConfig?.registered
                         ? isAr
                           ? 'إعدادات الطابعة'
@@ -5434,6 +5660,27 @@ export function RestaurantDashboard({
                                   </span>
                                 </span>
                               )}
+                              {order.posExternalOrderId ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-950/70 border border-sky-500/45 text-sky-200 font-bold">
+                                  <Cable className="w-3 h-3" />
+                                  <span>{isAr ? 'وارد من POS' : 'From POS'}</span>
+                                </span>
+                              ) : order.posSyncStatus === 'synced' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 font-semibold">
+                                  <Cable className="w-3 h-3" />
+                                  <span>{isAr ? 'مزامن مع POS' : 'POS Synced'}</span>
+                                </span>
+                              ) : order.posSyncStatus === 'pending' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-500/40 text-amber-200 font-semibold">
+                                  <Cable className="w-3 h-3" />
+                                  <span>{isAr ? 'بانتظار الجسر' : 'POS Queued'}</span>
+                                </span>
+                              ) : order.posSyncStatus === 'failed' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-200 font-semibold">
+                                  <Cable className="w-3 h-3" />
+                                  <span>{isAr ? 'تعثر POS' : 'POS Failed'}</span>
+                                </span>
+                              ) : null}
                               {order.acceptedAt && !isCancelled && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#191612] border border-[#2D261E] text-emerald-300 font-semibold">
                                   <Timer className="w-3 h-3" />
@@ -5718,6 +5965,72 @@ export function RestaurantDashboard({
                               <Receipt className="w-3.5 h-3.5 text-[#D4AF6A]" />
                               <span>{isAr ? 'معاينة / PDF' : 'Preview / PDF'}</span>
                             </button>
+
+                            {(() => {
+                              const activeDepts = kitchenDepartments.filter((d) => d.enabled !== false);
+                              if (activeDepts.length === 0) return null;
+                              const selectedDeptId =
+                                orderDeptPrintTarget[order.id] || activeDepts[0]?.id || '';
+                              return (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={deptPrintingKey !== null}
+                                    onClick={() => handleDepartmentPrintOrder(order, 'all')}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#231D15] text-xs font-bold disabled:opacity-50"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                    <span>
+                                      {deptPrintingKey === `${order.id}:all:all`
+                                        ? '...'
+                                        : isAr
+                                        ? 'طباعة الكل (الأقسام)'
+                                        : 'Print All Depts'}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={deptPrintingKey !== null}
+                                    onClick={() => handleDepartmentPrintOrder(order, 'reprint')}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] text-xs font-semibold disabled:opacity-50"
+                                    title={isAr ? 'إعادة طباعة الأقسام عبر الجسر' : 'Reprint all departments'}
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                                    <span>{isAr ? 'إعادة الطباعة' : 'Reprint'}</span>
+                                  </button>
+
+                                  <div className="inline-flex items-center rounded-xl bg-[#191612] border border-[#2D261E] overflow-hidden">
+                                    <select
+                                      value={selectedDeptId}
+                                      onChange={(e) =>
+                                        setOrderDeptPrintTarget((prev) => ({
+                                          ...prev,
+                                          [order.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="bg-transparent px-2.5 py-1.5 text-[11px] text-[#F5EFE6] focus:outline-none"
+                                    >
+                                      {activeDepts.map((d) => (
+                                        <option key={d.id} value={d.id} className="bg-[#12100E]">
+                                          {isAr ? d.name : d.nameEn}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={deptPrintingKey !== null || !selectedDeptId}
+                                      onClick={() =>
+                                        handleDepartmentPrintOrder(order, 'department', selectedDeptId)
+                                      }
+                                      className="px-2.5 py-1.5 bg-[#D4AF6A]/15 hover:bg-[#D4AF6A]/25 border-s border-[#2D261E] text-[#D4AF6A] text-[11px] font-bold disabled:opacity-50"
+                                    >
+                                      {isAr ? 'طباعة قسم' : 'Print Dept'}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
 
@@ -6253,6 +6566,20 @@ export function RestaurantDashboard({
                   placeholder={isAr ? 'الاسم بالإنجليزية (اختياري)' : 'English name (optional)'}
                   className="flex-1 min-w-[160px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                 />
+                {kitchenDepartments.length > 0 && (
+                  <select
+                    value={newCatDeptId}
+                    onChange={(e) => setNewCatDeptId(e.target.value)}
+                    className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  >
+                    <option value="">{isAr ? 'قسم المطبخ: تلقائي/الكل' : 'Kitchen Dept: Auto'}</option>
+                    {kitchenDepartments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {isAr ? d.name : d.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="submit"
                   disabled={catBusy || isExpired}
@@ -6293,6 +6620,20 @@ export function RestaurantDashboard({
                     placeholder={isAr ? 'الاسم بالإنجليزية' : 'English Name'}
                     className="flex-1 min-w-[150px] bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
                   />
+                  {kitchenDepartments.length > 0 && (
+                    <select
+                      value={editCatDeptId}
+                      onChange={(e) => setEditCatDeptId(e.target.value)}
+                      className="bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                    >
+                      <option value="">{isAr ? 'بدون قسم مطبخ محدد' : 'No specific kitchen dept'}</option>
+                      {kitchenDepartments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {isAr ? d.name : d.nameEn}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <div className="flex items-center gap-2">
                     <button
                       type="submit"
@@ -6350,7 +6691,17 @@ export function RestaurantDashboard({
                           catFilter === cat.id ? 'text-[#D4AF6A] font-bold' : 'text-[#E6DCCB]'
                         }`}
                       >
-                        {isAr ? cat.name : cat.nameEn}
+                        <span>{isAr ? cat.name : cat.nameEn}</span>
+                        {cat.kitchenDepartmentId && (() => {
+                          const linkedDept = kitchenDepartments.find(
+                            (d) => d.id === cat.kitchenDepartmentId
+                          );
+                          return linkedDept ? (
+                            <span className="ms-1.5 px-1.5 py-0.5 rounded bg-[#191612] border border-[#D4AF6A]/35 text-[10px] text-[#D4AF6A]">
+                              {isAr ? linkedDept.name : linkedDept.nameEn}
+                            </span>
+                          ) : null;
+                        })()}
                       </button>
                       <button
                         type="button"
@@ -6359,6 +6710,7 @@ export function RestaurantDashboard({
                           setEditingCatId(cat.id);
                           setEditCatName(cat.name);
                           setEditCatNameEn(cat.nameEn || '');
+                          setEditCatDeptId(cat.kitchenDepartmentId || '');
                         }}
                         title={isAr ? 'تعديل القسم' : 'Edit category'}
                         className="px-2 py-2 text-[#A89D8D] hover:text-[#D4AF6A] border-s border-[#2D261E] disabled:opacity-40"
@@ -6682,6 +7034,8 @@ export function RestaurantDashboard({
             <QrStudioPanel
               restaurant={restaurant}
               lang={lang}
+              isExpired={isExpired}
+              onOpenBilling={() => switchTab('billing')}
               onOpenPublicMenu={onOpenPublicMenu}
             />
           )}
@@ -8080,26 +8434,38 @@ export function RestaurantDashboard({
               {/* Settings Sub-view: PRINTERS & RECEIPTS */}
               {settingsSection === 'printers' && !canUseThermalPrinter && (
                 <div className="bg-[#12100E] border border-[#D4AF6A]/45 rounded-2xl p-6 space-y-4 max-w-2xl">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-md bg-red-950/60 text-red-300 border border-red-500/35">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-md bg-amber-950/60 text-amber-200 border border-amber-500/35">
                     <Lock className="w-3.5 h-3.5" />
                     <span>
-                      {isAr
-                        ? 'مقفل في الخطة المجانية — يتطلب الاشتراك في أي باقة'
-                        : 'Locked on Free Trial — Paid Plan Required'}
+                      {isTrial
+                        ? isAr
+                          ? 'مقفل في الفترة التجريبية — يُفتح عند الاشتراك في أي باقة'
+                          : 'Locked on Free Trial — Paid Plan Required'
+                        : isAr
+                        ? 'منتهي الصلاحية — يتطلب تجديد الاشتراك'
+                        : 'Expired — Subscription Required'}
                     </span>
                   </div>
                   <h3 className="text-lg font-extrabold text-[#F5EFE6] flex items-center gap-2">
                     <Lock className="w-5 h-5 text-[#D4AF6A]" />
                     <span>
-                      {isAr
-                        ? 'انتهت التجربة المجانية — اشترك لاستعادة الطابعات'
-                        : 'Trial Ended — Subscribe to Restore POS Printers'}
+                      {isTrial
+                        ? isAr
+                          ? 'تسجيل الطابعات مفعّل للمشتركين فقط — اشترك لفتحه فوراً'
+                          : 'Thermal Printers Unlock Upon Subscribing to Any Plan'
+                        : isAr
+                        ? 'انتهى الاشتراك — طابعاتك محفوظة وتم إيقافها مؤقتاً حتى التجديد'
+                        : 'Subscription Expired — Saved Printers Paused Until Renewal'}
                     </span>
                   </h3>
                   <p className="text-xs text-[#A89D8D] leading-relaxed">
-                    {isAr
-                      ? 'طابعة الكاشير متاحة مجاناً خلال فترة التجربة (7 أيام). بعد انتهاء التجربة، اشترك الآن في أي باقة — الأساسية ($9.99: طابعة كاشير واحدة وحتى 30 صنفاً) أو الاحترافية ($14.99: عدة طابعات وحتى 75 صنفاً) أو الأعمال ($19.99: غير محدود) — لاستعادة الطابعات والطباعة التلقائية فوراً.'
-                      : '1 POS printer is free during your 7-day trial. Subscribe to Starter ($9.99: 1 printer, 30 dishes), Pro ($14.99: multi-printer, 75 dishes), or Enterprise ($19.99: unlimited) to restore printers immediately.'}
+                    {isTrial
+                      ? isAr
+                        ? 'تسجيل طابعات الكاشير وأقسام المطبخ والطباعة التلقائية متاح فور الاشتراك في أي باقة — الأساسية ($9.99: طابعة كاشير واحدة وحتى 30 صنفاً) أو الاحترافية ($14.99: عدة طابعات وأقسام مطبخ + POS) أو الأعمال ($19.99: غير محدود + 15 فرعاً).'
+                        : 'Thermal POS printer registration & auto-printing unlock immediately upon subscribing to Starter ($9.99: 1 printer, 30 dishes), Pro ($14.99: multi-printer + kitchen routing + POS), or Enterprise ($19.99: unlimited).'
+                      : isAr
+                      ? 'كل الطابعات وأقسام المطبخ ورمز الربط السحابي التي قمت بإعدادها محفوظة بالكامل ولن تُحذف. فور تجديد اشتراكك ستعود الطابعات للعمل تلقائياً دون أي إعادة ربط.'
+                      : 'All printers, kitchen departments, and cloud bridge tokens you configured remain completely intact. Renew your subscription to resume auto-printing immediately without re-pairing.'}
                   </p>
                   <div className="flex flex-wrap items-center gap-2.5 pt-1">
                     {canShowUpgrade && (
@@ -8217,6 +8583,321 @@ export function RestaurantDashboard({
                           <span>{isAr ? 'إضافة طابعة' : 'Add Printer'}</span>
                         </button>
                       </div>
+                    </div>
+
+                    {/* Kitchen Departments & Per-Section Printer Routing */}
+                    <div className="bg-[#12100E] border border-[#D4AF6A]/35 rounded-2xl p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="text-base font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                            <UtensilsCrossed className="w-4 h-4 text-[#D4AF6A]" />
+                            <span>
+                              {isAr
+                                ? 'أقسام المطبخ وطابعاتها التلقائية (توجيه الأوردرات حسب القسم)'
+                                : 'Kitchen Departments & Automated Ticket Routing'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#A89D8D]">
+                            {isAr
+                              ? 'عرّف أقسام المطبخ (المشاوي، المقبلات، العصائر، الكاشير) واربط كل قسم بطابعة ويندوز أو شبكة IP، ليقوم الجسر المحلي بتوجيه كل صنف لطابعته تلقائياً.'
+                              : 'Define kitchen stations (Grill, Appetizers, Drinks, Cashier) mapped to local Windows printers or LAN IPs so the Bridge auto-prints routed tickets.'}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleAddKitchenDepartment()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#231D15] text-xs font-bold"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'إضافة قسم مطبخ' : 'Add Kitchen Dept'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={kitchenDeptBusy || isExpired}
+                            onClick={handleSaveKitchenDepartments}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] hover:bg-[#E2C285] text-xs font-extrabold disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{kitchenDeptBusy ? '...' : isAr ? 'حفظ أقسام المطبخ' : 'Save Departments'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Quick Presets */}
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="text-[#A89D8D] font-semibold">
+                          {isAr ? 'إضافة سريعة:' : 'Quick Add:'}
+                        </span>
+                        {[
+                          { name: 'المشاوي', nameEn: 'Grill' },
+                          { name: 'المقبلات', nameEn: 'Appetizers' },
+                          { name: 'العصائر والمشروبات', nameEn: 'Drinks & Juices' },
+                          { name: 'الكاشير', nameEn: 'Cashier', isCashier: true },
+                        ].map((preset) => (
+                          <button
+                            key={preset.nameEn}
+                            type="button"
+                            onClick={() => handleAddKitchenDepartment(preset)}
+                            className="px-2.5 py-1 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] font-semibold"
+                          >
+                            + {isAr ? preset.name : preset.nameEn}
+                          </button>
+                        ))}
+                      </div>
+
+                      {kitchenDepartments.length === 0 ? (
+                        <div className="p-4 rounded-xl bg-[#090807] border border-dashed border-[#2D261E] text-xs text-[#A89D8D] text-center">
+                          {isAr
+                            ? 'لم يتم تعريف أقسام مطبخ مخصصة بعد. استخدم أزرار «الإضافة السريعة» أعلاه ثم اربط فئات المنيو أو الأصناف واضغط «حفظ أقسام المطبخ».'
+                            : 'No kitchen departments defined yet. Use Quick Add above, link categories or dishes, and click Save Departments.'}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {kitchenDepartments.map((dept) => (
+                            <div
+                              key={dept.id}
+                              className={`p-4 rounded-2xl bg-[#090807] border space-y-3 text-xs ${
+                                dept.enabled === false ? 'border-[#2D261E] opacity-70' : 'border-[#2D261E]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#2D261E]">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-extrabold text-sm text-[#D4AF6A]">
+                                    {isAr ? dept.name || dept.nameEn : dept.nameEn || dept.name}
+                                  </span>
+                                  {dept.isCashier && (
+                                    <span className="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                                      {isAr ? 'كل الأصناف (كاشير)' : 'Full Order (Cashier)'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] text-[#E6DCCB]">
+                                    <input
+                                      type="checkbox"
+                                      checked={dept.enabled !== false}
+                                      onChange={(e) =>
+                                        handleUpdateKitchenDepartment(dept.id, {
+                                          enabled: e.target.checked,
+                                        })
+                                      }
+                                      className="accent-emerald-500"
+                                    />
+                                    <span>{isAr ? 'مفعل' : 'Active'}</span>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteKitchenDepartment(dept.id)}
+                                    className="p-1.5 rounded-lg bg-red-950/50 border border-red-500/35 text-red-300 hover:bg-red-900/60"
+                                    title={isAr ? 'حذف القسم' : 'Delete department'}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">
+                                    {isAr ? 'اسم القسم (عربي)' : 'Section Name (AR)'}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={dept.name}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, { name: e.target.value })
+                                    }
+                                    placeholder="المشاوي"
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">
+                                    {isAr ? 'الاسم بالإنجليزية' : 'Section Name (EN)'}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    dir="ltr"
+                                    value={dept.nameEn}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, { nameEn: e.target.value })
+                                    }
+                                    placeholder="Grill"
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                                <div className="sm:col-span-6">
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">
+                                    {isAr ? 'اسم الطابعة في Windows' : 'Windows Printer Name'}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    dir="ltr"
+                                    value={dept.printerName}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, {
+                                        printerName: e.target.value,
+                                      })
+                                    }
+                                    placeholder="EPSON TM-T20III / Xprinter-80"
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                  />
+                                </div>
+                                <div className="sm:col-span-4">
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">
+                                    {isAr ? 'IP الشبكة (اختياري)' : 'LAN IP (Optional)'}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    dir="ltr"
+                                    value={dept.ipAddress || ''}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, {
+                                        ipAddress: e.target.value,
+                                      })
+                                    }
+                                    placeholder="192.168.1.120"
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">Port</label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={65535}
+                                    value={dept.port || 9100}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, {
+                                        port: Math.max(1, Math.min(65535, Number(e.target.value) || 9100)),
+                                      })
+                                    }
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-2.5 py-2 text-xs font-mono-tabular text-[#F5EFE6]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                <div>
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">
+                                    {isAr ? 'حجم الورق' : 'Paper'}
+                                  </label>
+                                  <select
+                                    value={dept.paperWidth}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, {
+                                        paperWidth: e.target.value === '58mm' ? '58mm' : '80mm',
+                                      })
+                                    }
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-2.5 py-2 text-xs text-[#F5EFE6]"
+                                  >
+                                    <option value="80mm">80mm</option>
+                                    <option value="58mm">58mm</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">
+                                    {isAr ? 'النسخ' : 'Copies'}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={5}
+                                    value={dept.copies || 1}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, {
+                                        copies: Math.max(1, Math.min(5, Number(e.target.value) || 1)),
+                                      })
+                                    }
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-2.5 py-2 text-xs font-mono-tabular text-[#F5EFE6]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-[#A89D8D] mb-1">
+                                    {isAr ? 'شكل التذكرة' : 'Ticket Mode'}
+                                  </label>
+                                  <select
+                                    value={dept.ticketMode}
+                                    onChange={(e) =>
+                                      handleUpdateKitchenDepartment(dept.id, {
+                                        ticketMode: e.target.value === 'customer' ? 'customer' : 'kitchen',
+                                      })
+                                    }
+                                    className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-2.5 py-2 text-xs text-[#F5EFE6]"
+                                  >
+                                    <option value="kitchen">{isAr ? 'تذكرة مطبخ (بدون أسعار)' : 'Kitchen Ticket'}</option>
+                                    <option value="customer">{isAr ? 'فاتورة كاشير كاملة' : 'Cashier Invoice'}</option>
+                                  </select>
+                                </div>
+                                <div className="flex flex-col justify-end gap-1 pb-1">
+                                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-[#E6DCCB]">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(dept.isCashier)}
+                                      onChange={(e) =>
+                                        handleUpdateKitchenDepartment(dept.id, {
+                                          isCashier: e.target.checked,
+                                        })
+                                      }
+                                      className="accent-[#D4AF6A]"
+                                    />
+                                    <span>{isAr ? 'يطبع كل الطلب (كاشير)' : 'Full order'}</span>
+                                  </label>
+                                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-[#E6DCCB]">
+                                    <input
+                                      type="checkbox"
+                                      checked={dept.autoPrint !== false}
+                                      onChange={(e) =>
+                                        handleUpdateKitchenDepartment(dept.id, {
+                                          autoPrint: e.target.checked,
+                                        })
+                                      }
+                                      className="accent-[#D4AF6A]"
+                                    />
+                                    <span>{isAr ? 'طباعة تلقائية' : 'Auto Print'}</span>
+                                  </label>
+                                </div>
+                              </div>
+
+                              {!dept.isCashier && categories.length > 0 && (
+                                <div className="space-y-1.5 pt-2 border-t border-[#2D261E]">
+                                  <div className="text-[11px] font-semibold text-[#A89D8D]">
+                                    {isAr
+                                      ? 'فئات المنيو الموجهة لهذا القسم:'
+                                      : 'Menu Categories Routed Here:'}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {categories.map((cat) => {
+                                      const checked =
+                                        (dept.categoryIds || []).includes(cat.id) ||
+                                        cat.kitchenDepartmentId === dept.id;
+                                      return (
+                                        <button
+                                          key={cat.id}
+                                          type="button"
+                                          onClick={() => handleToggleKitchenDeptCategory(dept.id, cat.id)}
+                                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                                            checked
+                                              ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#D4AF6A]'
+                                              : 'bg-[#12100E] border-[#2D261E] text-[#A89D8D]'
+                                          }`}
+                                        >
+                                          {isAr ? cat.name : cat.nameEn}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -10797,7 +11478,9 @@ export function RestaurantDashboard({
               restaurant={restaurant}
               lang={lang}
               isOwner={Boolean(isOwner)}
+              isExpired={isExpired}
               onOpenBilling={() => switchTab('billing')}
+              onOpenKitchenDepartments={() => openSettingsCard('printers')}
               onRefresh={() => onRefresh(restaurant.id)}
             />
           )}
@@ -10852,21 +11535,21 @@ export function RestaurantDashboard({
                     icon: Calendar,
                     titleAr: 'طلبات الحجز المسبق للطاولات',
                     titleEn: 'Table Pre-Booking',
-                    priceAr: 'مفعل في التجربة والباقات',
-                    priceEn: 'Active in all plans',
+                    priceAr: 'التجربة + الاحترافية والأعمال',
+                    priceEn: 'Trial, Pro & Enterprise',
                     descAr: 'اسمح لزبائنك باختيار الطاولة حسب عدد الكراسي وحجزها مع إشعار فوري للمطعم.',
                     descEn: 'Let guests pick tables by chair count and reserve ahead with instant alerts.',
                     onClick: () => switchTab('tables'),
                   },
                   {
                     icon: Printer,
-                    titleAr: 'الفواتير الحرارية 80mm',
-                    titleEn: '80mm Thermal Receipts',
-                    priceAr: 'مفعل مجاناً',
-                    priceEn: 'Included free',
-                    descAr: 'طباعة فواتير الطلبات بمقاس الكاشير تتضمن رقم الطلب، الخصم، وموقع التوصيل.',
-                    descEn: 'Print POS-ready 80mm receipts with order number, discounts & address.',
-                    onClick: () => switchTab('orders'),
+                    titleAr: 'الفواتير الحرارية 80mm وتسجيل الطابعات',
+                    titleEn: '80mm Thermal Receipts & Printers',
+                    priceAr: 'متاح عند الاشتراك في أي باقة',
+                    priceEn: 'Unlocked on All Paid Plans',
+                    descAr: 'طباعة فواتير الطلبات بمقاس الكاشير تتضمن الشعار ورقم الطلب، الخصم، وموقع التوصيل.',
+                    descEn: 'Print POS-ready 80mm receipts with logo, order number, discounts & address.',
+                    onClick: () => openSettingsCard('printers'),
                   },
                   {
                     icon: Palette,
@@ -12035,7 +12718,7 @@ export function RestaurantDashboard({
                 </div>
               ) : null}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
                     {isAr ? 'القسم' : 'Category'}
@@ -12051,6 +12734,27 @@ export function RestaurantDashboard({
                         {isAr ? cat.name : cat.nameEn}
                       </option>
                     ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                    {isAr ? 'قسم المطبخ للطباعة (اختياري)' : 'Kitchen Station (Optional)'}
+                  </label>
+                  <select
+                    value={itemKitchenDepartmentId}
+                    onChange={(e) => setItemKitchenDepartmentId(e.target.value)}
+                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  >
+                    <option value="">
+                      {isAr ? 'تلقائي حسب تصنيف المنيو' : 'Auto (inherit from category)'}
+                    </option>
+                    {kitchenDepartments
+                      .filter((d) => !d.isCashier)
+                      .map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {isAr ? d.name : d.nameEn}
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <div>

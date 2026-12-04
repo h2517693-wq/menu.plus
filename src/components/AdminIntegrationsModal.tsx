@@ -5,13 +5,17 @@ import {
   CheckCircle2,
   Copy,
   DollarSign,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileDown,
+  Film,
   KeyRound,
   Link2,
   Loader2,
   MessageCircle,
+  PlayCircle,
   Plus,
   Power,
   RefreshCw,
@@ -124,6 +128,9 @@ export function AdminIntegrationsModal({
   const [copiedPromoId, setCopiedPromoId] = useState<string | null>(null);
   const [promoMsg, setPromoMsg] = useState('');
   const [promoErr, setPromoErr] = useState('');
+  const [promoAdOpen, setPromoAdOpen] = useState(false);
+  const [promoAdDownloading, setPromoAdDownloading] = useState(false);
+  const [copiedPromoUrl, setCopiedPromoUrl] = useState(false);
 
   const prevCountsRef = useRef<{ payments: number; users: number } | null>(null);
 
@@ -245,6 +252,48 @@ export function AdminIntegrationsModal({
     typeof window !== 'undefined'
       ? `${window.location.origin}/platform-admin`
       : 'https://menulp.online/platform-admin';
+  const promoPlayerUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/promo-ad`
+      : 'https://menulp.online/promo-ad';
+  const promoDirectMp4Url =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/promo-ad-video`
+      : 'https://menulp.online/api/promo-ad-video';
+
+  const handleDownloadPromoAdMp4 = async () => {
+    if (promoAdDownloading) return;
+    setPromoAdDownloading(true);
+    setSaveError('');
+    try {
+      const resp = await fetch('/api/promo-ad-video?download=1');
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objUrl;
+      link.download = 'MenuPlus-Promo-Ad-30s.mp4';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      setSaveMessage(
+        isAr
+          ? 'تم تنزيل الفيديو الإعلاني (MenuPlus-Promo-Ad-30s.mp4) بنجاح.'
+          : 'Promo ad video (MenuPlus-Promo-Ad-30s.mp4) downloaded.'
+      );
+    } catch {
+      const fallback = document.createElement('a');
+      fallback.href = '/api/promo-ad-video?download=1';
+      fallback.target = '_blank';
+      fallback.rel = 'noopener noreferrer';
+      fallback.click();
+    } finally {
+      setPromoAdDownloading(false);
+    }
+  };
 
   const handleManualRefresh = async () => {
     if (!adminToken || overviewLoading) return;
@@ -1167,7 +1216,7 @@ export function AdminIntegrationsModal({
                                         handleAdminQuickAction(sub.restaurantId, {
                                           subscriptionStatus:
                                             sub.effectiveStatus === 'expired' ? 'active' : 'expired',
-                                          extendDays: sub.effectiveStatus === 'expired' ? 7 : undefined,
+                                          extendDays: sub.effectiveStatus === 'expired' ? 30 : undefined,
                                         })
                                       }
                                       className="px-2 py-1 rounded-lg bg-[#191612] border border-[#2D261E] text-[#A89D8D] hover:text-white text-[11px] whitespace-nowrap disabled:opacity-50"
@@ -1611,6 +1660,141 @@ export function AdminIntegrationsModal({
                       </span>
                     </button>
                   </div>
+                </section>
+
+                <section className="p-4 sm:p-5 rounded-xl bg-[#090807] border border-[#D4AF6A]/45 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#D4AF6A]">
+                      <Film className="w-4 h-4" />
+                      <span>
+                        {isAr
+                          ? 'الفيديو الإعلاني الترويجي للمنصة (30 ثانية — جاهز للإعلانات الممولة)'
+                          : '30s Promotional Ad Video (Ready for Social Media Campaigns)'}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono-tabular px-2 py-0.5 rounded bg-[#D4AF6A]/15 text-[#D4AF6A]">
+                      MP4 · 1280×720 · 30s
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                    {isAr
+                      ? 'فيديو ترويجي سريع بصوت عربي حماسي مخصص لإعلانات فيسبوك، إنستغرام، X، سناب شات، تيك توك، ويوتيوب — يعرض المنيو QR، التوصيل GPS، الطاولات، الطابعات، والـ POS.'
+                      : 'Fast-paced 30s Arabic promo video ready to publish on Facebook, Instagram, X, Snapchat, TikTok, and YouTube ads.'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPromoAdOpen((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                    >
+                      <PlayCircle className="w-4 h-4" />
+                      <span>
+                        {promoAdOpen
+                          ? isAr
+                            ? 'إخفاء المعاينة'
+                            : 'Hide Preview'
+                          : isAr
+                          ? 'مشاهدة الفيديو الإعلاني'
+                          : 'Watch Promo Ad'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={promoAdDownloading}
+                      onClick={() => void handleDownloadPromoAdMp4()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#12100E] border border-[#D4AF6A]/50 hover:border-[#D4AF6A] text-xs font-bold text-[#D4AF6A] disabled:opacity-60"
+                    >
+                      {promoAdDownloading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                      <span>
+                        {promoAdDownloading
+                          ? isAr
+                            ? 'جاري تجهيز ملف MP4...'
+                            : 'Downloading MP4...'
+                          : isAr
+                          ? 'تنزيل الفيديو جاهز للنشر (MP4)'
+                          : 'Download Ready MP4'}
+                      </span>
+                    </button>
+                    <a
+                      href={promoPlayerUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                      <span>{isAr ? 'فتح رابط صفحة الفيديو' : 'Open Video Page'}</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(promoDirectMp4Url);
+                          setCopiedPromoUrl(true);
+                          setTimeout(() => setCopiedPromoUrl(false), 2200);
+                        } catch {
+                          // ignore clipboard errors
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#A89D8D] hover:text-[#F5EFE6]"
+                    >
+                      {copiedPromoUrl ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                      )}
+                      <span>
+                        {copiedPromoUrl
+                          ? isAr
+                            ? 'تم نسخ رابط MP4'
+                            : 'Copied MP4 Link'
+                          : isAr
+                          ? 'نسخ رابط MP4 المباشر'
+                          : 'Copy Direct MP4 URL'}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#12100E] border border-[#29231B] text-[11px] text-[#A89D8D] space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{isAr ? 'رابط صفحة المشاهدة والتنزيل:' : 'Watch & Download Page:'}</span>
+                      <a
+                        href={promoPlayerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        dir="ltr"
+                        className="font-mono-tabular text-[#D4AF6A] underline break-all"
+                      >
+                        {promoPlayerUrl}
+                      </a>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{isAr ? 'رابط ملف MP4 المباشر:' : 'Direct MP4 File URL:'}</span>
+                      <a
+                        href={promoDirectMp4Url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        dir="ltr"
+                        className="font-mono-tabular text-[#E6DCCB] underline break-all"
+                      >
+                        {promoDirectMp4Url}
+                      </a>
+                    </div>
+                  </div>
+                  {promoAdOpen && (
+                    <div className="mt-2 rounded-xl overflow-hidden border border-[#29231B] bg-black">
+                      <video
+                        src="/api/promo-ad-video"
+                        controls
+                        autoPlay
+                        playsInline
+                        preload="metadata"
+                        className="w-full aspect-video bg-black"
+                      />
+                    </div>
+                  )}
                 </section>
 
                 {saveError && (

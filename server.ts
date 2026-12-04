@@ -70,6 +70,7 @@ import {
   type CustomerReview,
   type FoodFaqItem,
   type FulfillmentType,
+  type KitchenDepartment,
   type KycVerificationStatus,
   type MenuCategory,
   type MenuItem,
@@ -282,6 +283,195 @@ function queueAutoPrintJobsForOrder(
   if (draft.printJobs.length > 250) {
     draft.printJobs = draft.printJobs.slice(-250);
   }
+}
+
+function resolveItemKitchenDepartmentIds(
+  item: OrderItemSnapshot,
+  departments: KitchenDepartment[],
+  catMap: Map<string, MenuCategory>
+): string[] {
+  const deptIds = new Set(departments.map((d) => d.id));
+  if (item.kitchenDepartmentId && deptIds.has(item.kitchenDepartmentId)) {
+    return [item.kitchenDepartmentId];
+  }
+  const cat = item.categoryId ? catMap.get(item.categoryId) : undefined;
+  if (cat?.kitchenDepartmentId && deptIds.has(cat.kitchenDepartmentId)) {
+    return [cat.kitchenDepartmentId];
+  }
+  if (item.categoryId) {
+    const matched = departments
+      .filter((d) => !d.isCashier && Array.isArray(d.categoryIds) && d.categoryIds.includes(item.categoryId!))
+      .map((d) => d.id);
+    if (matched.length > 0) return matched;
+  }
+  return [];
+}
+
+function buildDepartmentReceiptData(
+  restaurant: Restaurant,
+  order: CustomerOrder,
+  dept: KitchenDepartment,
+  deptItems: OrderItemSnapshot[],
+  lang: 'ar' | 'en' = 'ar'
+): { receiptText: string; escposBase64: string } {
+  const cols = dept.paperWidth === '58mm' ? 32 : 46;
+  const line = '-'.repeat(cols);
+  const isCancelled = order.status === 'cancelled';
+  const showPrices = dept.ticketMode === 'customer' || Boolean(dept.isCashier);
+  const deptTitle = lang === 'en' ? dept.nameEn || dept.name : `${dept.name}${dept.nameEn && dept.nameEn !== dept.name ? ` (${dept.nameEn})` : ''}`;
+
+  const itemLines: string[] = [];
+  for (const it of deptItems) {
+    const itemLabel = lang === 'en' ? it.nameEn || it.name : it.name || it.nameEn;
+    if (showPrices) {
+      itemLines.push(`${it.quantity}x ${itemLabel}  —  ${restaurant.currency}${it.lineTotal.toFixed(2)}`);
+    } else {
+      itemLines.push(`${it.quantity}x ${itemLabel}`);
+    }
+  }
+
+  const addrParts = [order.deliveryLocation || '', order.buildingName || ''];
+  if (order.floorNumber) addrParts.push(`Fl ${order.floorNumber}`);
+  if (order.apartmentNumber) addrParts.push(`Apt ${order.apartmentNumber}`);
+  const fullAddr = addrParts.filter(Boolean).join(' - ');
+
+  const fulfillmentLabel =
+    order.fulfillmentType === 'delivery'
+      ? lang === 'en' ? 'DELIVERY' : 'توصيل'
+      : order.fulfillmentType === 'pickup'
+      ? lang === 'en' ? 'PICKUP' : 'استلام من المطعم'
+      : lang === 'en' ? `DINE-IN · TABLE ${order.tableNumber || '01'}` : `طاولة ${order.tableNumber || '01'}`;
+
+  const lines: string[] = [
+    ...(isCancelled
+      ? ['*'.repeat(cols), '*** ORDER CANCELLED / طلب ملغى ***', '*'.repeat(cols)]
+      : []),
+    restaurant.name || restaurant.nameEn || 'Menu Plus POS',
+    dept.isCashier
+      ? `=== الكاشير / CASHIER RECEIPT ===`
+      : `=== قسم: ${deptTitle} ===`,
+    ...(showPrices && restaurant.taxNumber ? [`TRN: ${restaurant.taxNumber}`] : []),
+    ...(showPrices ? [`INVOICE: ${generateInvoiceNumber(restaurant, order)}`] : []),
+    line,
+    `ORDER: #${order.orderNumber} (${fulfillmentLabel})${isCancelled ? ' [CANCELLED]' : ''}`,
+    ...(order.tableNumber ? [`TABLE: ${order.tableNumber}`] : []),
+    `CUSTOMER: ${order.customerName}${showPrices && order.customerPhone ? ` (${order.customerPhone})` : ''}`,
+    ...(showPrices ? [`PAYMENT: ${order.paymentMethod === 'card_pos' ? 'CARD (POS)' : 'CASH'}`] : []),
+    ...(showPrices && order.fulfillmentType === 'delivery' && fullAddr ? [`ADDR: ${fullAddr.slice(0, cols)}`] : []),
+    `TIME: ${new Date(order.createdAt).toLocaleString(lang === 'en' ? 'en-US' : 'en-GB')}`,
+    line,
+    ...itemLines,
+    line,
+    ...(showPrices
+      ? [
+          `SUBTOTAL: ${restaurant.currency}${order.subtotal.toFixed(2)}`,
+          ...(order.totalDiscount > 0 ? [`DISCOUNT: -${restaurant.currency}${order.totalDiscount.toFixed(2)}`] : []),
+          ...(order.fulfillmentType === 'delivery'
+            ? [
+                order.deliveryFee > 0
+                  ? `DELIVERY FEE: ${restaurant.currency}${order.deliveryFee.toFixed(2)}`
+                  : 'DELIVERY FEE: FREE',
+              ]
+            : []),
+          `TOTAL: ${restaurant.currency}${order.grandTotal.toFixed(2)}`,
+        ]
+      : []),
+    ...(order.deliveryNotes ? [`NOTE: ${order.deliveryNotes}`] : []),
+    '',
+  ];
+
+  const receiptText = lines.join('\n');
+  const bytes: number[] = [0x1b, 0x40];
+  const textBytes = Buffer.from(receiptText + '\n\n\n', 'utf8');
+  for (const b of textBytes) bytes.push(b);
+  bytes.push(0x1d, 0x56, 0x42, 0x00);
+
+  return {
+    receiptText,
+    escposBase64: Buffer.from(bytes).toString('base64'),
+  };
+}
+
+function queueKitchenDepartmentPrintJobs(
+  draft: DatabaseSchema,
+  restaurant: Restaurant,
+  order: CustomerOrder,
+  options: {
+    mode: 'auto' | 'all' | 'department' | 'reprint';
+    departmentId?: string;
+    event?: 'on_create' | 'on_accept';
+    lang?: 'ar' | 'en';
+  }
+): CloudPrintJob[] {
+  if (getRestaurantAccessState(restaurant).isExpired) return [];
+  const allDepts = (Array.isArray(restaurant.kitchenDepartments) ? restaurant.kitchenDepartments : [])
+    .filter((d) => d && d.enabled !== false)
+    .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  if (allDepts.length === 0) return [];
+
+  if (!Array.isArray(draft.printJobs)) draft.printJobs = [];
+  const restCats = draft.categories.filter((c) => c.restaurantId === restaurant.id);
+  const catMap = new Map<string, MenuCategory>();
+  for (const c of restCats) catMap.set(c.id, c);
+
+  const targetDepts =
+    options.mode === 'department' && options.departmentId
+      ? allDepts.filter((d) => d.id === options.departmentId)
+      : options.mode === 'reprint' && options.departmentId
+      ? allDepts.filter((d) => d.id === options.departmentId)
+      : options.mode === 'auto'
+      ? allDepts.filter((d) => d.autoPrint !== false)
+      : allDepts;
+
+  const createdJobs: CloudPrintJob[] = [];
+  for (const dept of targetDepts) {
+    if (options.mode === 'auto') {
+      const alreadyAutoQueued = draft.printJobs.some(
+        (j) => j.restaurantId === restaurant.id && j.orderId === order.id && j.departmentId === dept.id
+      );
+      if (alreadyAutoQueued) continue;
+    }
+
+    const matchedItems = dept.isCashier
+      ? order.items
+      : order.items.filter((it) => resolveItemKitchenDepartmentIds(it, allDepts, catMap).includes(dept.id));
+
+    if (matchedItems.length === 0) continue;
+
+    const { receiptText, escposBase64 } = buildDepartmentReceiptData(
+      restaurant,
+      order,
+      dept,
+      matchedItems,
+      options.lang || 'ar'
+    );
+    const job: CloudPrintJob = {
+      id: `job_${crypto.randomUUID().slice(0, 10)}`,
+      restaurantId: restaurant.id,
+      printerId: dept.id,
+      printerName: dept.printerName || dept.name || 'Department Printer',
+      departmentId: dept.id,
+      departmentName: dept.name,
+      ticketMode: dept.ticketMode,
+      ipAddress: dept.ipAddress || undefined,
+      port: dept.port || 9100,
+      paperWidth: dept.paperWidth || '80mm',
+      copies: Math.max(1, Math.min(5, dept.copies || 1)),
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      receiptText,
+      escposBase64,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    draft.printJobs.push(job);
+    createdJobs.push(job);
+  }
+
+  if (draft.printJobs.length > 300) {
+    draft.printJobs = draft.printJobs.slice(-300);
+  }
+  return createdJobs;
 }
 
 function parseCliArg(names: string[]): string | undefined {
@@ -588,7 +778,7 @@ function getRestaurantPlanCapabilities(rest: Restaurant): {
       maxBranches: FREE_TRIAL_LIMITS.maxBranches,
       maxTables: FREE_TRIAL_LIMITS.maxTables,
       canUseTablesAndReservations: true,
-      canUseThermalPrinter: true,
+      canUseThermalPrinter: false,
       canUseMultiPrinter: false,
       canUseChefFeatured: true,
       canUseEnterpriseAnalytics: false,
@@ -1615,6 +1805,7 @@ async function startServer(): Promise<void> {
       ...rawRestaurant,
       orderCancellationCode: undefined,
       printerPairingToken: undefined,
+      kitchenDepartments: undefined,
       posConfig: undefined,
       kycProfile: undefined,
       subscriptionStatus: access.effectiveStatus,
@@ -1687,6 +1878,12 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'المطعم غير موجود.' });
       return;
     }
+    if (getRestaurantAccessState(restaurant).isExpired) {
+      res.status(402).json({
+        error: 'انتهى اشتراك هذا المطعم مؤقتاً، تقييمات العملاء متوقفة لحين التجديد.',
+      });
+      return;
+    }
     if (restaurant.allowCustomerReviews === false) {
       res.status(403).json({ error: 'تقييم العملاء متوقف مؤقتاً لهذا المطعم.' });
       return;
@@ -1746,6 +1943,12 @@ async function startServer(): Promise<void> {
     const restaurant = db.restaurants.find((r) => r.slug === slug);
     if (!restaurant) {
       res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (getRestaurantAccessState(restaurant).isExpired) {
+      res.status(402).json({
+        error: 'انتهى اشتراك هذا المطعم مؤقتاً، استقبال أسئلة العملاء متوقف لحين التجديد.',
+      });
       return;
     }
     if (restaurant.allowFoodQuestions === false) {
@@ -1887,9 +2090,14 @@ async function startServer(): Promise<void> {
       subtotal += lineOriginal;
       totalDiscount += Number((lineOriginal - lineFinal).toFixed(2));
 
+      const menuCat = db.categories.find(
+        (c) => c.id === menuItem.categoryId && c.restaurantId === restaurant.id
+      );
+
       snapshots.push({
         itemId: menuItem.id,
         categoryId: menuItem.categoryId,
+        kitchenDepartmentId: menuItem.kitchenDepartmentId || menuCat?.kitchenDepartmentId || undefined,
         name: menuItem.name,
         nameEn: menuItem.nameEn,
         quantity: qty,
@@ -1991,8 +2199,16 @@ async function startServer(): Promise<void> {
       draft.orders.push(newOrder);
       draft.notifications.push(notification);
       queueAutoPrintJobsForOrder(draft, restaurant, newOrder, 'on_create');
+      queueKitchenDepartmentPrintJobs(draft, restaurant, newOrder, {
+        mode: 'auto',
+        event: 'on_create',
+      });
       if (isAutoAccept) {
         queueAutoPrintJobsForOrder(draft, restaurant, newOrder, 'on_accept');
+        queueKitchenDepartmentPrintJobs(draft, restaurant, newOrder, {
+          mode: 'auto',
+          event: 'on_accept',
+        });
       }
       return newOrder;
     });
@@ -2283,6 +2499,12 @@ async function startServer(): Promise<void> {
     const restaurant = db.restaurants.find((r) => r.slug === slug);
     if (!restaurant) {
       res.status(404).json({ error: 'المطعم غير موجود.' });
+      return;
+    }
+    if (getRestaurantAccessState(restaurant).isExpired) {
+      res.status(402).json({
+        error: 'انتهى اشتراك هذا المطعم مؤقتاً، خدمة متابعة وتذكير الطلبات متوقفة لحين التجديد.',
+      });
       return;
     }
     const existing = db.orders.find((o) => o.id === orderId && o.restaurantId === restaurant.id);
@@ -3379,6 +3601,14 @@ async function startServer(): Promise<void> {
     const db = readDb();
     const ownedRestaurants = db.restaurants.filter((r) => r.ownerId === req.auth!.sub);
     const userOwnedCount = ownedRestaurants.length;
+    if (userOwnedCount > 0 && ownedRestaurants.every((r) => getRestaurantAccessState(r).isExpired)) {
+      res.status(403).json({
+        error: 'انتهى اشتراك مطعمك الحالي. قم بتجديد الاشتراك أولاً قبل إضافة مطعم أو فرع جديد.',
+        upgradeRequired: true,
+        recommendedPlan: 'starter',
+      });
+      return;
+    }
     const allowedBranches =
       userOwnedCount === 0
         ? 15
@@ -3431,7 +3661,10 @@ async function startServer(): Promise<void> {
 
     const bodyKeys = Object.keys(req.body || {});
     const isPrinterOnlyUpdate =
-      bodyKeys.length > 0 && bodyKeys.every((k) => k === 'printerConfig' || k === 'printers');
+      bodyKeys.length > 0 &&
+      bodyKeys.every(
+        (k) => k === 'printerConfig' || k === 'printers' || k === 'kitchenDepartments'
+      );
     if (
       !hasRestaurantPermission(
         db,
@@ -3803,9 +4036,14 @@ async function startServer(): Promise<void> {
       nextPrinterConfig.autoPrintNewOrders ||
       nextPrinters.some((p) => p.registered || p.autoPrintNewOrders);
 
-    if (!caps.canUseThermalPrinter && anyPrinterEnabled) {
+    if (
+      !caps.canUseThermalPrinter &&
+      (anyPrinterEnabled ||
+        (Array.isArray(req.body?.kitchenDepartments) && req.body.kitchenDepartments.length > 0))
+    ) {
       res.status(403).json({
-        error: 'انتهت الفترة التجريبية المجانية — اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لاستعادة الطابعات والطباعة التلقائية.',
+        error:
+          'تسجيل الطابعات وأقسام الطباعة مقفل في الفترة التجريبية — اشترك في أي باقة ($9.99 أو $14.99 أو $19.99) لتفعيل الطابعات فوراً.',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -3830,6 +4068,53 @@ async function startServer(): Promise<void> {
         return;
       }
       nextOrderCancellationCode = rawCode;
+    }
+
+    let nextKitchenDepartments: KitchenDepartment[] = Array.isArray(target.kitchenDepartments)
+      ? target.kitchenDepartments
+      : [];
+    if (Array.isArray(req.body?.kitchenDepartments)) {
+      nextKitchenDepartments = (req.body.kitchenDepartments as Array<Partial<KitchenDepartment>>)
+        .slice(0, 20)
+        .map((rawD, idx) => {
+          const deptName = sanitizeString(rawD?.name, 80) || `قسم ${idx + 1}`;
+          const deptNameEn = sanitizeString(rawD?.nameEn, 80) || deptName;
+          const deptPortRaw = Number(rawD?.port);
+          const deptPort =
+            Number.isFinite(deptPortRaw) && deptPortRaw >= 1 && deptPortRaw <= 65535
+              ? Math.round(deptPortRaw)
+              : 9100;
+          const deptCopiesRaw = Number(rawD?.copies);
+          const deptCopies = Number.isFinite(deptCopiesRaw)
+            ? Math.min(5, Math.max(1, Math.round(deptCopiesRaw)))
+            : 1;
+          const deptIp = sanitizeString(rawD?.ipAddress, 64) || undefined;
+          const cleanCategoryIds = Array.isArray(rawD?.categoryIds)
+            ? Array.from(
+                new Set(
+                  rawD.categoryIds
+                    .map((cid) => sanitizeString(cid, 60))
+                    .filter((cid) => cid.length > 0)
+                )
+              ).slice(0, 50)
+            : [];
+          return {
+            id: sanitizeString(rawD?.id, 60) || `dept_${crypto.randomUUID().slice(0, 8)}`,
+            name: deptName,
+            nameEn: deptNameEn,
+            printerName: sanitizeString(rawD?.printerName, 100) || deptName,
+            ipAddress: deptIp,
+            port: deptPort,
+            paperWidth: rawD?.paperWidth === '58mm' ? '58mm' : '80mm',
+            copies: deptCopies,
+            ticketMode: rawD?.ticketMode === 'customer' || rawD?.isCashier ? 'customer' : 'kitchen',
+            isCashier: Boolean(rawD?.isCashier),
+            autoPrint: rawD?.autoPrint !== false,
+            categoryIds: cleanCategoryIds,
+            enabled: rawD?.enabled !== false,
+            sortOrder: typeof rawD?.sortOrder === 'number' ? rawD.sortOrder : idx + 1,
+          };
+        });
     }
 
     if (!name) {
@@ -3871,6 +4156,7 @@ async function startServer(): Promise<void> {
       r.orderAcceptanceMode = orderAcceptanceMode;
       r.printerConfig = nextPrinterConfig;
       r.printers = nextPrinters;
+      r.kitchenDepartments = nextKitchenDepartments;
       r.orderCancellationCode = nextOrderCancellationCode;
       r.socialLinks = nextSocial;
       r.logoUrl = logoUrl || '/assets/aistudio/1795612252867_04bc7e00.jpg';
@@ -3909,6 +4195,13 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'ليست لديك صلاحية إدارة تقييمات العملاء.' });
       return;
     }
+    if (getRestaurantAccessState(target).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف إدارة تقييمات العملاء حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
 
     const updated = await mutateDb((draft) => {
       const rv = draft.reviews.find((x) => x.id === reviewId && x.restaurantId === id);
@@ -3945,6 +4238,13 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'ليست لديك صلاحية حذف التقييم.' });
       return;
     }
+    if (getRestaurantAccessState(target).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف حذف أو تعديل التقييمات حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
 
     const removed = await mutateDb((draft) => {
       const idx = draft.reviews.findIndex((x) => x.id === reviewId && x.restaurantId === id);
@@ -3972,6 +4272,13 @@ async function startServer(): Promise<void> {
     if (!hasRestaurantPermission(db, target, req.auth!.sub, 'manageMenu') &&
         !hasRestaurantPermission(db, target, req.auth!.sub, 'manageSettings')) {
       res.status(403).json({ error: 'ليست لديك صلاحية إضافة أسئلة شائعة للمنيو.' });
+      return;
+    }
+    if (getRestaurantAccessState(target).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف إضافة الأسئلة الشائعة حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
       return;
     }
 
@@ -4016,6 +4323,13 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'ليست لديك صلاحية تعديل الأسئلة الشائعة.' });
       return;
     }
+    if (getRestaurantAccessState(target).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف تعديل الأسئلة الشائعة حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
 
     const updated = await mutateDb((draft) => {
       const fq = draft.foodFaqs.find((x) => x.id === faqId && x.restaurantId === id);
@@ -4058,6 +4372,13 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'ليست لديك صلاحية حذف هذا السؤال.' });
       return;
     }
+    if (getRestaurantAccessState(target).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف حذف الأسئلة الشائعة حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
 
     const removed = await mutateDb((draft) => {
       const idx = draft.foodFaqs.findIndex((x) => x.id === faqId && x.restaurantId === id);
@@ -4096,6 +4417,13 @@ async function startServer(): Promise<void> {
     }
     if (target.ownerId !== req.auth!.sub) {
       res.status(403).json({ error: 'تغيير كود إلغاء الطلبات متاح لمالك المطعم الأصلي حصراً.' });
+      return;
+    }
+    if (getRestaurantAccessState(target).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف تعديل إعدادات الحماية حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
       return;
     }
 
@@ -4167,11 +4495,18 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const rawDeptId = sanitizeString(req.body?.kitchenDepartmentId, 60);
+    const kitchenDepartmentId =
+      rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
+        ? rawDeptId
+        : undefined;
+
     const category: MenuCategory = {
       id: `cat_${crypto.randomUUID().slice(0, 8)}`,
       restaurantId: rest.id,
       name,
       nameEn,
+      kitchenDepartmentId,
       sortOrder: currentCount + 1,
       createdAt: new Date().toISOString(),
     };
@@ -4215,12 +4550,21 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const hasDeptField = req.body?.kitchenDepartmentId !== undefined;
+    const rawDeptId = hasDeptField ? sanitizeString(req.body.kitchenDepartmentId, 60) : '';
+    const nextDeptId = hasDeptField
+      ? rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
+        ? rawDeptId
+        : undefined
+      : cat.kitchenDepartmentId;
+
     let updated: MenuCategory | null = null;
     await mutateDb((draft) => {
       const target = draft.categories.find((c) => c.id === id);
       if (target) {
         target.name = name;
         target.nameEn = nameEn;
+        if (hasDeptField) target.kitchenDepartmentId = nextDeptId;
         updated = target;
       }
     });
@@ -4340,11 +4684,18 @@ async function startServer(): Promise<void> {
       sanitizedUrls[0] || imageUrl || '/src/assets/images/dish_wagyu_steak_1795615468930.jpg';
     const finalImageUrls = sanitizedUrls.length > 0 ? sanitizedUrls : [primaryImage];
 
+    const rawItemDeptId = sanitizeString(req.body?.kitchenDepartmentId, 60);
+    const itemKitchenDepartmentId =
+      rawItemDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawItemDeptId)
+        ? rawItemDeptId
+        : undefined;
+
     const discountedPrice = Number((price * (1 - discountPercent / 100)).toFixed(2));
     const item: MenuItem = {
       id: `item_${crypto.randomUUID().slice(0, 8)}`,
       restaurantId: rest.id,
       categoryId: cat.id,
+      kitchenDepartmentId: itemKitchenDepartmentId,
       name,
       nameEn,
       description,
@@ -4485,6 +4836,13 @@ async function startServer(): Promise<void> {
       }
       if (req.body?.cookingMethod !== undefined) {
         target.cookingMethod = sanitizeString(req.body.cookingMethod, 120);
+      }
+      if (req.body?.kitchenDepartmentId !== undefined) {
+        const rawDeptId = sanitizeString(req.body.kitchenDepartmentId, 60);
+        target.kitchenDepartmentId =
+          rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
+            ? rawDeptId
+            : undefined;
       }
       target.posUpdatedAt = new Date().toISOString();
       return target;
@@ -4736,7 +5094,7 @@ async function startServer(): Promise<void> {
         );
     if (!canPrintAny) {
       res.status(403).json({
-        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات وفحص الاتصال.',
+        error: 'تسجيل وفحص الطابعات متاح عند الاشتراك في أي باقة ($9.99 أو $14.99 أو $19.99).',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -4797,7 +5155,7 @@ async function startServer(): Promise<void> {
         );
     if (!canPrintAny) {
       res.status(403).json({
-        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات وإرسال الفواتير.',
+        error: 'الطباعة الحرارية متاحة عند الاشتراك في أي باقة ($9.99 أو $14.99 أو $19.99).',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -4864,7 +5222,7 @@ async function startServer(): Promise<void> {
     }
     if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
       res.status(403).json({
-        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لتوليد رمز ربط الطابعة.',
+        error: 'توليد رمز ربط الطابعة متاح عند الاشتراك في أي باقة ($9.99 أو $14.99 أو $19.99).',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -4912,7 +5270,7 @@ async function startServer(): Promise<void> {
     }
     if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
       res.status(403).json({
-        error: 'انتهت الفترة التجريبية — اشترك في أي باقة لإرسال الفواتير للطابعة.',
+        error: 'إرسال الفواتير للطابعة متاح عند الاشتراك في أي باقة ($9.99 أو $14.99 أو $19.99).',
         upgradeRequired: true,
         recommendedPlan: 'starter',
       });
@@ -4949,6 +5307,78 @@ async function startServer(): Promise<void> {
     res.status(201).json({ job });
   });
 
+  // Enqueue department-routed print jobs (Print All, Specific Kitchen Department, or Reprint)
+  app.post('/api/orders/:id/print-departments', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const modeRaw = sanitizeString(req.body?.mode, 24);
+    const mode: 'all' | 'department' | 'reprint' =
+      modeRaw === 'department' || modeRaw === 'reprint' ? modeRaw : 'all';
+    const departmentId = sanitizeString(req.body?.departmentId, 60) || undefined;
+    const lang: 'ar' | 'en' = req.body?.lang === 'en' ? 'en' : 'ar';
+
+    const db = readDb();
+    const order = db.orders.find((o) => o.id === id);
+    if (!order) {
+      res.status(404).json({ error: 'الطلب غير موجود.' });
+      return;
+    }
+    const rest = db.restaurants.find(
+      (r) => r.id === order.restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (
+      !rest ||
+      (!hasRestaurantPermission(db, rest, req.auth!.sub, 'managePrinters') &&
+        !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageOrders'))
+    ) {
+      res.status(403).json({ error: 'غير مصرح لك بطباعة طلبات هذا المطعم.' });
+      return;
+    }
+    if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
+      res.status(403).json({
+        error: 'طباعة أقسام المطبخ متاحة عند الاشتراك في أي باقة ($9.99 أو $14.99 أو $19.99).',
+        upgradeRequired: true,
+        recommendedPlan: 'starter',
+      });
+      return;
+    }
+
+    const enabledDepts = (rest.kitchenDepartments || []).filter((d) => d.enabled !== false);
+    if (enabledDepts.length === 0) {
+      res.status(400).json({
+        error: 'لم يتم تعريف أي قسم مطبخ وطابعته بعد. أضف الأقسام من الإعدادات ← الطابعات.',
+      });
+      return;
+    }
+    if (mode === 'department' && (!departmentId || !enabledDepts.some((d) => d.id === departmentId))) {
+      res.status(400).json({ error: 'قسم المطبخ المحدد غير موجود أو معطّل.' });
+      return;
+    }
+
+    const jobs = await mutateDb((draft) =>
+      queueKitchenDepartmentPrintJobs(draft, rest, order, {
+        mode,
+        departmentId,
+        lang,
+      })
+    );
+
+    if (jobs.length === 0) {
+      res.json({
+        ok: true,
+        queuedCount: 0,
+        jobs: [],
+        message:
+          lang === 'en'
+            ? 'No items in this order matched the selected kitchen department(s).'
+            : 'لا توجد أصناف مطابقة للقسم المحدد ضمن هذا الطلب.',
+      });
+      return;
+    }
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.status(201).json({ ok: true, queuedCount: jobs.length, jobs });
+  });
+
   // Cloud Print Bridge Polling Endpoint (used by Windows .bat, Mac/Linux .sh, & Android QR Station)
   app.get('/api/printers/bridge/poll', (req, res) => {
     const token = sanitizeString(req.query?.token, 120);
@@ -4963,7 +5393,11 @@ async function startServer(): Promise<void> {
       return;
     }
     if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
-      res.status(403).json({ error: 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات.' });
+      res.status(403).json({
+        error: 'خدمة طباعة الكاشير متاحة عند الاشتراك في أي باقة مدفوعة.',
+        upgradeRequired: true,
+        recommendedPlan: 'starter',
+      });
       return;
     }
     const pendingJobs = (db.printJobs || []).filter(
@@ -5000,6 +5434,14 @@ async function startServer(): Promise<void> {
     const rest = db.restaurants.find((r) => r.printerPairingToken === token);
     if (!rest) {
       res.status(404).json({ error: 'رمز الربط غير صالح.' });
+      return;
+    }
+    if (!getRestaurantPlanCapabilities(rest).canUseThermalPrinter) {
+      res.status(403).json({
+        error: 'خدمة طباعة الكاشير متوقفة حالياً — يتطلب تفعيل أو تجديد الاشتراك.',
+        upgradeRequired: true,
+        recommendedPlan: 'starter',
+      });
       return;
     }
 
@@ -5183,6 +5625,10 @@ async function startServer(): Promise<void> {
       }
       if (validStatus === 'accepted') {
         queueAutoPrintJobsForOrder(draft, rest, target, 'on_accept');
+        queueKitchenDepartmentPrintJobs(draft, rest, target, {
+          mode: 'auto',
+          event: 'on_accept',
+        });
       }
       return target;
     });
@@ -5353,6 +5799,13 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'فقط المالك الأصلي للمطعم يمكنه إضافة المشرفين.' });
       return;
     }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف إدارة المشرفين حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
     const existingForRest = db.supervisors.filter((s) => s.restaurantId === rest.id);
     if (existingForRest.length >= MAX_SUPERVISORS_PER_RESTAURANT) {
       res.status(400).json({
@@ -5446,6 +5899,13 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'تعديل صلاحيات المشرفين صلاحية حصرية للمالك الأصلي للمطعم فقط.' });
       return;
     }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف تعديل المشرفين حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
 
     const nextName = req.body?.name !== undefined ? sanitizeString(req.body.name, 80) : existing.name;
     const nextPhone = req.body?.phone !== undefined ? sanitizeString(req.body.phone, 32) : existing.phone || '';
@@ -5503,6 +5963,13 @@ async function startServer(): Promise<void> {
     const rest = db.restaurants.find((r) => r.id === existing.restaurantId && r.ownerId === req.auth!.sub);
     if (!rest) {
       res.status(403).json({ error: 'إزالة المشرفين صلاحية حصرية للمالك الأصلي للمطعم فقط.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف تعديل الفريق حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
       return;
     }
 
@@ -5569,6 +6036,13 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'غير مصرح لك بإضافة ويتر لهذا المطعم.' });
       return;
     }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف إدارة فريق الويتر حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
 
     const existingNums = db.waiters
       .filter((w) => w.restaurantId === rest.id)
@@ -5606,6 +6080,13 @@ async function startServer(): Promise<void> {
     const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
     if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageWaiters')) {
       res.status(403).json({ error: 'غير مصرح لك بحذف هذا الويتر.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف تعديل فريق الويتر حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
       return;
     }
 
@@ -6157,20 +6638,23 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Server-verified PayPal Webhook (fallback when user closes browser before return capture)
+  // Server-verified PayPal Webhook (fallback when user closes browser before return capture, plus refund/reversal revocation)
   app.post('/api/paypal/webhook', async (req, res) => {
     const eventType = sanitizeString(req.body?.event_type, 80);
+    const isRevokeEvent =
+      eventType === 'PAYMENT.CAPTURE.REFUNDED' || eventType === 'PAYMENT.CAPTURE.REVERSED';
     if (
       eventType !== 'CHECKOUT.ORDER.APPROVED' &&
       eventType !== 'CHECKOUT.ORDER.COMPLETED' &&
-      eventType !== 'PAYMENT.CAPTURE.COMPLETED'
+      eventType !== 'PAYMENT.CAPTURE.COMPLETED' &&
+      !isRevokeEvent
     ) {
       res.json({ ok: true, ignored: true });
       return;
     }
 
     const orderId =
-      eventType === 'PAYMENT.CAPTURE.COMPLETED'
+      eventType === 'PAYMENT.CAPTURE.COMPLETED' || isRevokeEvent
         ? sanitizeString(req.body?.resource?.supplementary_data?.related_ids?.order_id, 80)
         : sanitizeString(req.body?.resource?.id, 80);
     if (!orderId) {
@@ -6212,6 +6696,36 @@ async function startServer(): Promise<void> {
           res.status(401).json({ error: 'Invalid PayPal webhook signature.' });
           return;
         }
+      }
+
+      if (isRevokeEvent) {
+        // Re-lock subscription immediately if PayPal capture is refunded or reversed
+        const revoked = await mutateDb((draft) => {
+          const pay = draft.payments.find((p) => p.paypalOrderId === orderId);
+          if (!pay) return null;
+          pay.status = 'failed';
+          const newerCompleted = draft.payments.some(
+            (p) =>
+              p.restaurantId === pay.restaurantId &&
+              p.status === 'completed' &&
+              p.paypalOrderId !== orderId &&
+              p.createdAt > pay.createdAt
+          );
+          if (!newerCompleted) {
+            const target = draft.restaurants.find((r) => r.id === pay.restaurantId);
+            if (target) {
+              target.subscriptionStatus = 'expired';
+              target.subscriptionExpiresAt = new Date(Date.now() - 60_000).toISOString();
+              return target;
+            }
+          }
+          return null;
+        });
+        if (revoked) {
+          await awaitCloudSyncBounded(revoked.ownerId, 2500);
+        }
+        res.json({ ok: true, revoked: Boolean(revoked), orderId });
+        return;
       }
 
       // Always verify authoritative order details directly from PayPal Orders API
@@ -6753,13 +7267,23 @@ async function startServer(): Promise<void> {
       if (nextPlan === 'starter' || nextPlan === 'pro' || nextPlan === 'enterprise') {
         target.planId = nextPlan;
       }
+      const hasValidExtendDays =
+        Number.isFinite(extendDaysRaw) && extendDaysRaw > 0 && extendDaysRaw <= 1095;
       if (nextStatus === 'active' || nextStatus === 'trial' || nextStatus === 'expired') {
         target.subscriptionStatus = nextStatus;
         if (nextStatus === 'expired') {
           target.subscriptionExpiresAt = new Date(Date.now() - 60_000).toISOString();
+        } else if (!hasValidExtendDays) {
+          const curExpMs = new Date(target.subscriptionExpiresAt).getTime();
+          if (!Number.isFinite(curExpMs) || curExpMs <= Date.now()) {
+            const defaultDays = nextStatus === 'trial' ? 7 : 30;
+            target.subscriptionExpiresAt = new Date(
+              Date.now() + defaultDays * 24 * 60 * 60 * 1000
+            ).toISOString();
+          }
         }
       }
-      if (Number.isFinite(extendDaysRaw) && extendDaysRaw > 0 && extendDaysRaw <= 1095) {
+      if (hasValidExtendDays) {
         const baseTime = Math.max(Date.now(), new Date(target.subscriptionExpiresAt).getTime() || Date.now());
         target.subscriptionExpiresAt = new Date(
           baseTime + Math.round(extendDaysRaw) * 24 * 60 * 60 * 1000
@@ -6919,8 +7443,13 @@ async function startServer(): Promise<void> {
       return;
     }
     const access = getRestaurantAccessState(rest);
-    if (access.isExpired) {
-      res.status(402).json({ error: 'Restaurant subscription expired.' });
+    const posCaps = getRestaurantPosCapabilities(rest, access.isTrial, access.isExpired);
+    if (!posCaps.canUsePosHub) {
+      res.status(403).json({
+        error: 'POS Integration Hub is exclusive to active Pro ($14.99) and Enterprise ($19.99) plans.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
       return;
     }
 
@@ -7001,12 +7530,13 @@ async function startServer(): Promise<void> {
     res.json({
       posConfig: {
         ...posConfig,
-        secretKey: isRestOwner ? posConfig.secretKey : '••••••••••••••••',
+        apiKey: capabilities.canUsePosHub ? posConfig.apiKey : '••••••••',
+        secretKey: capabilities.canUsePosHub && isRestOwner ? posConfig.secretKey : '••••••••••••••••',
       },
       inboundWebhookUrl: `${origin}/api/pos/inbound/${rest.id}`,
       baseApiUrl: `${origin}/api/pos/v1`,
       capabilities,
-      logs,
+      logs: capabilities.canUsePosHub ? logs : [],
     });
   });
 
@@ -7024,7 +7554,11 @@ async function startServer(): Promise<void> {
     const access = getRestaurantAccessState(rest);
     const caps = getRestaurantPosCapabilities(rest, access.isTrial, access.isExpired);
     if (!caps.canUsePosHub) {
-      res.status(402).json({ error: 'انتهت صلاحية الباقة الحالية. يرجى تجديد الاشتراك لتفعيل ربط أنظمة POS.' });
+      res.status(403).json({
+        error: 'ربط أنظمة الكاشير (POS) متاح حصرياً عند الاشتراك في الباقة الاحترافية ($14.99) أو باقة الأعمال ($19.99).',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
       return;
     }
 
@@ -7035,7 +7569,7 @@ async function startServer(): Promise<void> {
         : undefined;
     if (nextMode === 'webhook_api' && !caps.canUseWebhookApi) {
       res.status(403).json({
-        error: 'الربط المباشر عبر API / Webhook متاح بدءاً من الباقة الاحترافية ($14.99). يمكنك استخدام الوكيل المحلي أو التصدير CSV/JSON في الباقة الحالية.',
+        error: 'الربط المباشر عبر API / Webhook متاح بدءاً من الباقة الاحترافية ($14.99).',
         upgradeRequired: true,
         recommendedPlan: 'pro',
       });
@@ -7099,6 +7633,15 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'إعادة توليد مفاتيح ربط POS متاحة لمالك المطعم الأصلي فقط.' });
       return;
     }
+    const regenAccess = getRestaurantAccessState(rest);
+    if (!getRestaurantPosCapabilities(rest, regenAccess.isTrial, regenAccess.isExpired).canUsePosHub) {
+      res.status(403).json({
+        error: 'توليد مفاتيح ربط أنظمة POS متاح في الباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
+      return;
+    }
 
     const updatedPos = await mutateDb((draft) => {
       const target = draft.restaurants.find((r) => r.id === rest.id)!;
@@ -7125,6 +7668,15 @@ async function startServer(): Promise<void> {
     );
     if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
       res.status(403).json({ error: 'غير مصرح لك باختبار اتصال POS.' });
+      return;
+    }
+    const testAccess = getRestaurantAccessState(rest);
+    if (!getRestaurantPosCapabilities(rest, testAccess.isTrial, testAccess.isExpired).canUsePosHub) {
+      res.status(403).json({
+        error: 'ربط أنظمة الكاشير POS متاح للباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
       return;
     }
     const pos = rest.posConfig || createDefaultPosConfig(rest.id);
@@ -7166,6 +7718,15 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'غير مصرح لك بمزامنة المنيو مع الـ POS.' });
       return;
     }
+    const pushAccess = getRestaurantAccessState(rest);
+    if (!getRestaurantPosCapabilities(rest, pushAccess.isTrial, pushAccess.isExpired).canUsePosHub) {
+      res.status(403).json({
+        error: 'مزامنة أنظمة POS متاحة في الباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
+      return;
+    }
 
     const items = db.menuItems.filter((i) => i.restaurantId === rest.id);
     const pos = rest.posConfig || createDefaultPosConfig(rest.id);
@@ -7191,6 +7752,15 @@ async function startServer(): Promise<void> {
     );
     if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
       res.status(403).json({ error: 'غير مصرح لك بإعادة محاولة هذا السجل.' });
+      return;
+    }
+    const retryAccess = getRestaurantAccessState(rest);
+    if (!getRestaurantPosCapabilities(rest, retryAccess.isTrial, retryAccess.isExpired).canUsePosHub) {
+      res.status(403).json({
+        error: 'ربط أنظمة POS متاح في الباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
       return;
     }
     const pos = rest.posConfig || createDefaultPosConfig(rest.id);
@@ -7233,6 +7803,15 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'غير مصرح لك بتنزيل أداة الربط المحلي.' });
       return;
     }
+    const bridgeAccess = getRestaurantAccessState(rest);
+    if (!getRestaurantPosCapabilities(rest, bridgeAccess.isTrial, bridgeAccess.isExpired).canUsePosHub) {
+      res.status(403).json({
+        error: 'تنزيل أداة الجسر المحلي POS متاح في الباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
+      return;
+    }
     const pos = rest.posConfig || createDefaultPosConfig(rest.id);
     const script = buildWindowsPosBridgeScript({
       serverUrl: resolvePosPublicOrigin(req),
@@ -7259,6 +7838,15 @@ async function startServer(): Promise<void> {
     );
     if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
       res.status(403).json({ error: 'غير مصرح لك بتصدير بيانات هذا المطعم.' });
+      return;
+    }
+    const expAccess = getRestaurantAccessState(rest);
+    if (!getRestaurantPosCapabilities(rest, expAccess.isTrial, expAccess.isExpired).canUsePosHub) {
+      res.status(403).json({
+        error: 'تصدير بيانات POS متاح في الباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
       return;
     }
 
@@ -7340,6 +7928,15 @@ async function startServer(): Promise<void> {
     );
     if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings')) {
       res.status(403).json({ error: 'غير مصرح لك باستيراد بيانات الـ POS.' });
+      return;
+    }
+    const impAccess = getRestaurantAccessState(rest);
+    if (!getRestaurantPosCapabilities(rest, impAccess.isTrial, impAccess.isExpired).canUsePosHub) {
+      res.status(403).json({
+        error: 'استيراد بيانات POS متاح في الباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط.',
+        upgradeRequired: true,
+        recommendedPlan: 'pro',
+      });
       return;
     }
 
@@ -7523,6 +8120,250 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, updatedCount: updatedItems });
   });
 
+  async function createOrderFromInboundPos(params: {
+    restaurant: Restaurant;
+    rawPayload: Record<string, unknown>;
+  }): Promise<{ ok: boolean; statusCode: number; error?: string; order?: CustomerOrder; duplicate?: boolean }> {
+    const rest = params.restaurant;
+    const root = params.rawPayload || {};
+    const ordData =
+      root.order && typeof root.order === 'object' ? (root.order as Record<string, unknown>) : root;
+
+    const posExternalOrderId = sanitizeString(
+      ordData.posExternalOrderId || ordData.externalOrderId || ordData.externalId || ordData.id,
+      80
+    );
+
+    const db = readDb();
+    if (posExternalOrderId) {
+      const existingDup = db.orders.find(
+        (o) => o.restaurantId === rest.id && o.posExternalOrderId === posExternalOrderId
+      );
+      if (existingDup) {
+        return { ok: true, statusCode: 200, order: existingDup, duplicate: true };
+      }
+    }
+
+    const rawItems = Array.isArray(ordData.items) ? ordData.items : [];
+    if (rawItems.length === 0 || rawItems.length > 80) {
+      return { ok: false, statusCode: 400, error: 'Order items array is required (1..80 items).' };
+    }
+
+    const fulfillmentRaw = sanitizeString(ordData.fulfillmentType || ordData.orderType, 24).toLowerCase();
+    const tableNumber = sanitizeString(ordData.tableNumber || ordData.table, 20);
+    const fulfillmentType: FulfillmentType =
+      fulfillmentRaw === 'delivery'
+        ? 'delivery'
+        : fulfillmentRaw === 'pickup' || fulfillmentRaw === 'takeaway'
+        ? 'pickup'
+        : fulfillmentRaw === 'dine_in' || fulfillmentRaw === 'dinein' || fulfillmentRaw === 'table'
+        ? 'dine_in'
+        : tableNumber
+        ? 'dine_in'
+        : 'pickup';
+
+    const customerObj =
+      ordData.customer && typeof ordData.customer === 'object'
+        ? (ordData.customer as Record<string, unknown>)
+        : {};
+    const customerName =
+      sanitizeString(ordData.customerName || customerObj.name, 80) || 'عميل الكاشير (POS)';
+    const customerPhone =
+      sanitizeString(ordData.customerPhone || customerObj.phone, 32) || '0000000000';
+    const deliveryObj =
+      ordData.delivery && typeof ordData.delivery === 'object'
+        ? (ordData.delivery as Record<string, unknown>)
+        : {};
+    const deliveryLocation = sanitizeString(
+      ordData.deliveryLocation || deliveryObj.location || ordData.address,
+      240
+    );
+    const buildingName = sanitizeString(ordData.buildingName || deliveryObj.buildingName, 140);
+    const deliveryNotes = sanitizeString(
+      ordData.notes || ordData.deliveryNotes || deliveryObj.notes,
+      240
+    );
+    const payMethodRaw = sanitizeString(
+      ordData.paymentMethod || (ordData.payment as Record<string, unknown> | undefined)?.method,
+      24
+    ).toLowerCase();
+    const paymentMethod = payMethodRaw === 'card' || payMethodRaw === 'card_pos' ? 'card_pos' : 'cash';
+
+    const statusNorm = normalizePosOrderStatus(ordData.status) || 'accepted';
+    const restItems = db.menuItems.filter((i) => i.restaurantId === rest.id);
+    const restCats = db.categories.filter((c) => c.restaurantId === rest.id);
+
+    const snapshots: OrderItemSnapshot[] = [];
+    let subtotal = 0;
+    let totalDiscount = 0;
+
+    for (const rawEntry of rawItems) {
+      if (!rawEntry || typeof rawEntry !== 'object') continue;
+      const entry = rawEntry as Record<string, unknown>;
+      const qty = Math.max(1, Math.min(99, Math.floor(Number(entry.quantity || entry.qty || 1))));
+      const itemId = sanitizeString(entry.itemId || entry.id, 60);
+      const extId = sanitizeString(entry.posExternalId || entry.externalId, 60);
+      const entryName = sanitizeString(entry.name || entry.title, 90);
+      const entryNameEn = sanitizeString(entry.nameEn, 90);
+
+      const matched = restItems.find(
+        (mi) =>
+          (itemId && mi.id === itemId) ||
+          (extId && mi.posExternalId === extId) ||
+          (entryName && (mi.name.toLowerCase() === entryName.toLowerCase() || mi.nameEn.toLowerCase() === entryName.toLowerCase()))
+      );
+
+      if (matched) {
+        const cat = restCats.find((c) => c.id === matched.categoryId);
+        const explicitPrice = Number(entry.unitPrice ?? entry.price);
+        const unitPrice =
+          Number.isFinite(explicitPrice) && explicitPrice > 0 && explicitPrice <= 100000
+            ? Number(explicitPrice.toFixed(2))
+            : matched.price;
+        const discPct =
+          entry.discountPercent !== undefined && Number.isFinite(Number(entry.discountPercent))
+            ? Math.min(95, Math.max(0, Math.round(Number(entry.discountPercent))))
+            : Number.isFinite(explicitPrice) && explicitPrice > 0
+            ? 0
+            : matched.discountPercent;
+        const finalUnitPrice = Number((unitPrice * (1 - discPct / 100)).toFixed(2));
+        const lineOriginal = Number((unitPrice * qty).toFixed(2));
+        const lineFinal = Number((finalUnitPrice * qty).toFixed(2));
+        subtotal += lineOriginal;
+        totalDiscount += Number((lineOriginal - lineFinal).toFixed(2));
+
+        snapshots.push({
+          itemId: matched.id,
+          categoryId: matched.categoryId,
+          kitchenDepartmentId: matched.kitchenDepartmentId || cat?.kitchenDepartmentId || undefined,
+          name: entryName || matched.name,
+          nameEn: entryNameEn || matched.nameEn,
+          quantity: qty,
+          unitPrice,
+          discountPercent: discPct,
+          finalUnitPrice,
+          lineTotal: lineFinal,
+        });
+      } else if (entryName) {
+        const unitPriceRaw = Number(entry.unitPrice ?? entry.price);
+        const unitPrice =
+          Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw <= 100000
+            ? Number(unitPriceRaw.toFixed(2))
+            : 0;
+        const lineFinal = Number((unitPrice * qty).toFixed(2));
+        subtotal += lineFinal;
+        const rawCatId = sanitizeString(entry.categoryId, 60);
+        const matchedCat = rawCatId ? restCats.find((c) => c.id === rawCatId) : undefined;
+        const rawDeptId = sanitizeString(entry.kitchenDepartmentId, 60);
+        const validDeptId =
+          rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
+            ? rawDeptId
+            : matchedCat?.kitchenDepartmentId;
+        snapshots.push({
+          itemId: itemId || `pos_custom_${crypto.randomUUID().slice(0, 6)}`,
+          categoryId: matchedCat?.id,
+          kitchenDepartmentId: validDeptId || undefined,
+          name: entryName,
+          nameEn: entryNameEn || entryName,
+          quantity: qty,
+          unitPrice,
+          discountPercent: 0,
+          finalUnitPrice: unitPrice,
+          lineTotal: lineFinal,
+        });
+      }
+    }
+
+    if (snapshots.length === 0) {
+      return { ok: false, statusCode: 400, error: 'No valid order items provided.' };
+    }
+
+    const delivFeeRaw = Number(ordData.deliveryFee);
+    const deliveryFee =
+      fulfillmentType === 'delivery' && Number.isFinite(delivFeeRaw) && delivFeeRaw >= 0 && delivFeeRaw <= 1000
+        ? Number(delivFeeRaw.toFixed(2))
+        : 0;
+    const grandTotal = Number(Math.max(0, subtotal - totalDiscount + deliveryFee).toFixed(2));
+    const now = new Date().toISOString();
+
+    const createdOrder = await mutateDb((draft) => {
+      const restDraft = draft.restaurants.find((r) => r.id === rest.id)!;
+      const existingSeq = draft.orders
+        .filter((o) => o.restaurantId === rest.id)
+        .reduce((max, o) => {
+          const n = Number.parseInt(String(o.orderNumber || '').replace(/[^\d]/g, ''), 10);
+          return Number.isFinite(n) && n > max ? n : max;
+        }, 0);
+      const seqNum = Math.max(restDraft.nextOrderSeq || 1, existingSeq + 1);
+      restDraft.nextOrderSeq = seqNum + 1;
+      const orderNumber = String(seqNum);
+      const invoiceNumber = generateInvoiceNumber(restDraft, { orderNumber } as CustomerOrder);
+
+      const newOrder: CustomerOrder = {
+        id: `ord_${crypto.randomUUID().slice(0, 10)}`,
+        orderNumber,
+        invoiceNumber,
+        restaurantId: rest.id,
+        fulfillmentType,
+        status: statusNorm,
+        customerName,
+        customerPhone,
+        tableNumber: fulfillmentType === 'dine_in' ? tableNumber || '01' : undefined,
+        deliveryLocation: fulfillmentType === 'delivery' ? deliveryLocation || undefined : undefined,
+        buildingName: fulfillmentType === 'delivery' ? buildingName || undefined : undefined,
+        paymentMethod,
+        deliveryNotes: deliveryNotes || undefined,
+        items: snapshots,
+        subtotal: Number(subtotal.toFixed(2)),
+        totalDiscount: Number(totalDiscount.toFixed(2)),
+        deliveryFee,
+        grandTotal,
+        currency: rest.currency,
+        posExternalOrderId: posExternalOrderId || undefined,
+        posSyncStatus: 'synced',
+        acceptedAt: statusNorm !== 'pending' && statusNorm !== 'cancelled' ? now : undefined,
+        completedAt: statusNorm === 'completed' ? now : undefined,
+        cancelledAt: statusNorm === 'cancelled' ? now : undefined,
+        createdAt: now,
+      };
+
+      draft.orders.push(newOrder);
+      draft.notifications.push({
+        id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
+        restaurantId: rest.id,
+        type: 'order',
+        title: `طلب وارد من الكاشير POS #${orderNumber}`,
+        message: `${customerName} — ${rest.currency}${grandTotal.toFixed(2)}`,
+        read: false,
+        refId: newOrder.id,
+        createdAt: now,
+      });
+
+      recordInboundOrFilePosLog(draft, {
+        restaurantId: rest.id,
+        eventType: 'order.created',
+        direction: 'inbound',
+        refId: newOrder.id,
+        refNumber: newOrder.orderNumber,
+        status: 'success',
+        payloadSnapshot: JSON.stringify({ posExternalOrderId, itemsCount: snapshots.length, grandTotal }),
+      });
+
+      if (ordData.skipAutoPrint !== true) {
+        queueAutoPrintJobsForOrder(draft, restDraft, newOrder, 'on_create');
+        queueKitchenDepartmentPrintJobs(draft, restDraft, newOrder, {
+          mode: 'auto',
+          event: 'on_create',
+        });
+      }
+
+      return newOrder;
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    return { ok: true, statusCode: 201, order: createdOrder };
+  }
+
   app.get('/api/pos/v1/orders', requirePosAuth, (req: PosAuthedRequest, res) => {
     const rest = req.posRestaurant!;
     const db = readDb();
@@ -7532,6 +8373,23 @@ async function startServer(): Promise<void> {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 150);
     res.json({ restaurantId: rest.id, orders });
+  });
+
+  app.post('/api/pos/v1/orders', requirePosAuth, async (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const result = await createOrderFromInboundPos({
+      restaurant: rest,
+      rawPayload: (req.body || {}) as Record<string, unknown>,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.status(result.statusCode).json({
+      ok: true,
+      duplicate: Boolean(result.duplicate),
+      order: result.order,
+    });
   });
 
   app.get('/api/pos/v1/invoices', requirePosAuth, (req: PosAuthedRequest, res) => {
@@ -7556,7 +8414,9 @@ async function startServer(): Promise<void> {
     const targetOrder = db.orders.find(
       (o) =>
         o.restaurantId === params.restaurant.id &&
-        (o.id === params.orderLookupId || o.orderNumber === params.orderLookupId)
+        (o.id === params.orderLookupId ||
+          o.orderNumber === params.orderLookupId ||
+          (params.posExternalOrderId && o.posExternalOrderId === params.posExternalOrderId))
     );
     if (!targetOrder) {
       return { ok: false, statusCode: 404, error: 'Order not found for this restaurant.' };
@@ -7667,6 +8527,24 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (ev === 'order.create' || ev === 'order.created' || ev === 'order.new') {
+      const result = await createOrderFromInboundPos({
+        restaurant: rest,
+        rawPayload: (req.body || {}) as Record<string, unknown>,
+      });
+      if (!result.ok) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.status(result.statusCode).json({
+        ok: true,
+        event: ev,
+        duplicate: Boolean(result.duplicate),
+        order: result.order,
+      });
+      return;
+    }
+
     if (ev === 'menu.update' || ev === 'menu.sync' || ev === 'menu.availability') {
       const rawItems = Array.isArray(req.body?.items)
         ? req.body.items
@@ -7773,9 +8651,15 @@ async function startServer(): Promise<void> {
           payload: parsedPayload,
         };
       });
+    const pendingPrintJobs = (db.printJobs || [])
+      .filter((j) => j.restaurantId === rest.id && j.status === 'pending')
+      .slice(-40);
     res.json({
       restaurantId: rest.id,
+      restaurantName: rest.nameEn || rest.name,
       events: pendingEvents,
+      printJobs: pendingPrintJobs,
+      kitchenDepartments: rest.kitchenDepartments || [],
       serverTime: new Date().toISOString(),
     });
   });
@@ -7787,17 +8671,24 @@ async function startServer(): Promise<void> {
       : req.body?.logId
       ? [sanitizeString(req.body.logId, 60)]
       : [];
-    if (logIds.length === 0) {
-      res.status(400).json({ error: 'Missing logIds.' });
+    const printJobIds = Array.isArray(req.body?.printJobIds)
+      ? req.body.printJobIds.map((x: unknown) => sanitizeString(x, 60)).filter(Boolean)
+      : req.body?.printJobId
+      ? [sanitizeString(req.body.printJobId, 60)]
+      : [];
+    if (logIds.length === 0 && printJobIds.length === 0) {
+      res.status(400).json({ error: 'Missing logIds or printJobIds.' });
       return;
     }
 
     const now = new Date().toISOString();
-    const ackSet = new Set(logIds);
-    const ackedCount = await mutateDb((draft) => {
-      let count = 0;
+    const ackLogSet = new Set(logIds);
+    const ackPrintSet = new Set(printJobIds);
+    const result = await mutateDb((draft) => {
+      let ackedLogs = 0;
+      let ackedPrints = 0;
       for (const lg of draft.posLogs || []) {
-        if (lg.restaurantId === rest.id && ackSet.has(lg.id)) {
+        if (lg.restaurantId === rest.id && ackLogSet.has(lg.id)) {
           lg.status = 'success';
           lg.acknowledgedAt = now;
           lg.lastAttemptAt = now;
@@ -7805,76 +8696,169 @@ async function startServer(): Promise<void> {
             const ord = draft.orders.find((o) => o.id === lg.refId);
             if (ord) ord.posSyncStatus = 'synced';
           }
-          count += 1;
+          ackedLogs += 1;
+        }
+      }
+      for (const pj of draft.printJobs || []) {
+        if (pj.restaurantId === rest.id && ackPrintSet.has(pj.id)) {
+          pj.status = 'printed';
+          pj.printedAt = now;
+          ackedPrints += 1;
         }
       }
       const rDraft = draft.restaurants.find((r) => r.id === rest.id);
-      if (rDraft?.posConfig && count > 0) rDraft.posConfig.lastSyncAt = now;
-      return count;
+      if (rDraft?.posConfig && (ackedLogs > 0 || ackedPrints > 0)) {
+        rDraft.posConfig.lastSyncAt = now;
+      }
+      return { ackedLogs, ackedPrints };
     });
 
-    res.json({ ok: true, ackedCount });
+    res.json({
+      ok: true,
+      ackedCount: result.ackedLogs,
+      ackedPrintJobsCount: result.ackedPrints,
+    });
   });
 
-  app.get('/api/demo-video', (_req, res) => {
-    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-paypal-demo.mp4');
-    if (!fs.existsSync(videoFile)) {
-      res.status(404).json({ error: 'ملف الفيديو غير متوفر حالياً.' });
+  function resolvePublicMediaFile(filename: string): string | null {
+    const candidates = [
+      path.resolve(process.cwd(), 'public', filename),
+      path.resolve(process.cwd(), 'dist', filename),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  function sendMp4VideoResponse(
+    req: Request,
+    res: Response,
+    filename: string,
+    downloadFilename: string,
+    notFoundError: string,
+    forceAttachment = false
+  ): void {
+    const videoFile = resolvePublicMediaFile(filename);
+    if (!videoFile) {
+      res.status(404).json({ error: notFoundError });
       return;
     }
     res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-paypal-demo.mp4"');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (forceAttachment || req.query?.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadFilename}"`);
+    } else {
+      res.setHeader('Content-Disposition', `inline; filename="${downloadFilename}"`);
+    }
     res.sendFile(videoFile);
+  }
+
+  app.get('/api/demo-video', (req, res) => {
+    sendMp4VideoResponse(
+      req,
+      res,
+      'menu-plus-paypal-demo.mp4',
+      'menu-plus-paypal-demo.mp4',
+      'ملف الفيديو غير متوفر حالياً.',
+      true
+    );
   });
 
-  app.get('/api/full-tour-video', (_req, res) => {
-    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-full-tour.mp4');
-    if (!fs.existsSync(videoFile)) {
-      res.status(404).json({ error: 'فيديو الشرح الكامل غير متوفر حالياً.' });
-      return;
-    }
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-full-tour.mp4"');
-    res.sendFile(videoFile);
+  app.get('/api/full-tour-video', (req, res) => {
+    sendMp4VideoResponse(
+      req,
+      res,
+      'menu-plus-full-tour.mp4',
+      'menu-plus-full-tour.mp4',
+      'فيديو الشرح الكامل غير متوفر حالياً.',
+      true
+    );
   });
 
   app.get('/api/printer-tutorial-video', (req, res) => {
-    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-printer-tutorial.mp4');
-    if (!fs.existsSync(videoFile)) {
-      res.status(404).json({ error: 'الفيديو التعليمي للطابعات قيد التجهيز.' });
-      return;
-    }
-    res.setHeader('Content-Type', 'video/mp4');
-    if (req.query?.download === '1') {
-      res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-printer-tutorial.mp4"');
-    }
-    res.sendFile(videoFile);
+    sendMp4VideoResponse(
+      req,
+      res,
+      'menu-plus-printer-tutorial.mp4',
+      'menu-plus-printer-tutorial.mp4',
+      'الفيديو التعليمي للطابعات قيد التجهيز.'
+    );
   });
 
   app.get('/api/supervisor-tutorial-video', (req, res) => {
-    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-supervisor-tutorial.mp4');
-    if (!fs.existsSync(videoFile)) {
-      res.status(404).json({ error: 'الفيديو التعليمي للمشرفين قيد التجهيز.' });
-      return;
-    }
-    res.setHeader('Content-Type', 'video/mp4');
-    if (req.query?.download === '1') {
-      res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-supervisor-tutorial.mp4"');
-    }
-    res.sendFile(videoFile);
+    sendMp4VideoResponse(
+      req,
+      res,
+      'menu-plus-supervisor-tutorial.mp4',
+      'menu-plus-supervisor-tutorial.mp4',
+      'الفيديو التعليمي للمشرفين قيد التجهيز.'
+    );
   });
 
   app.get('/api/pos-tutorial-video', (req, res) => {
-    const videoFile = path.resolve(process.cwd(), 'public', 'menu-plus-pos-tutorial.mp4');
-    if (!fs.existsSync(videoFile)) {
-      res.status(404).json({ error: 'الفيديو التعليمي لربط أنظمة POS غير متوفر حالياً.' });
-      return;
-    }
-    res.setHeader('Content-Type', 'video/mp4');
-    if (req.query?.download === '1') {
-      res.setHeader('Content-Disposition', 'attachment; filename="menu-plus-pos-tutorial.mp4"');
-    }
-    res.sendFile(videoFile);
+    sendMp4VideoResponse(
+      req,
+      res,
+      'menu-plus-pos-tutorial.mp4',
+      'menu-plus-pos-tutorial.mp4',
+      'الفيديو التعليمي لربط أنظمة POS غير متوفر حالياً.'
+    );
+  });
+
+  app.get(['/api/promo-ad-video', '/api/promo-video'], (req, res) => {
+    sendMp4VideoResponse(
+      req,
+      res,
+      'menu-plus-promo-ad.mp4',
+      'MenuPlus-Promo-Ad-30s.mp4',
+      'الفيديو الإعلاني الترويجي غير متوفر حالياً.'
+    );
+  });
+
+  app.get(['/promo-ad', '/promo-ad/', '/promo-video', '/promo-video/', '/promo-ad-video'], (req, res) => {
+    const origin = resolvePosPublicOrigin(req);
+    const mp4Url = `${origin}/api/promo-ad-video`;
+    const downloadUrl = `${origin}/api/promo-ad-video?download=1`;
+    res.status(200).type('html').send(`<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Menu Plus — الفيديو الترويجي الرسمي (30 ثانية)</title>
+  <meta property="og:title" content="Menu Plus — منظومة إدارة المطاعم والكاشير والمنيو الرقمي" />
+  <meta property="og:description" content="منيو QR فاخر، طلبات وتوصيل GPS، حجز طاولات، طباعة حرارية، وربط أنظمة POS." />
+  <meta property="og:video" content="${mp4Url}" />
+  <meta property="og:video:type" content="video/mp4" />
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#090807; color:#F5EFE6; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
+    .card { width:100%; max-width:860px; background:#12100E; border:1px solid rgba(212,175,106,0.45); border-radius:20px; padding:24px; box-shadow:0 24px 60px rgba(0,0,0,0.65); }
+    .badge { display:inline-block; background:rgba(212,175,106,0.15); color:#D4AF6A; border:1px solid rgba(212,175,106,0.4); border-radius:999px; padding:5px 14px; font-size:12px; font-weight:700; margin-bottom:12px; }
+    h1 { margin:0 0 8px; font-size:22px; color:#F5EFE6; }
+    p { margin:0 0 18px; font-size:14px; color:#A89D8D; line-height:1.6; }
+    video { width:100%; aspect-ratio:16/9; border-radius:14px; background:#000; border:1px solid #29231B; display:block; }
+    .actions { display:flex; flex-wrap:wrap; gap:12px; margin-top:18px; align-items:center; }
+    .btn { display:inline-flex; align-items:center; gap:8px; padding:12px 20px; border-radius:12px; font-weight:800; font-size:13px; text-decoration:none; cursor:pointer; }
+    .btn-primary { background:#D4AF6A; color:#090807; }
+    .btn-secondary { background:#191612; color:#F5EFE6; border:1px solid #2D261E; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">Menu Plus · فيديو إعلاني رسمي 30 ثانية (MP4)</span>
+    <h1>منصة Menu Plus — حوّل مطعمك إلى منظومة ذكية متكاملة</h1>
+    <p>فيديو ترويجي جاهز للإعلانات الممولة على فيسبوك، إنستغرام، X، سناب شات، تيك توك، ويوتيوب.</p>
+    <video controls playsinline preload="metadata" src="/api/promo-ad-video"></video>
+    <div class="actions">
+      <a class="btn btn-primary" href="${downloadUrl}" download="MenuPlus-Promo-Ad-30s.mp4">تنزيل الفيديو جاهز للنشر (MP4)</a>
+      <a class="btn btn-secondary" href="/">فتح المنصة الرئيسية (Menu Plus)</a>
+    </div>
+  </div>
+</body>
+</html>`);
   });
 
   // ---------------------------------------------------------------------------

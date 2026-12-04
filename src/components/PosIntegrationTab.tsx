@@ -15,6 +15,7 @@ import {
   Lock,
   Monitor,
   PlayCircle,
+  Printer,
   RefreshCw,
   RotateCcw,
   Send,
@@ -48,7 +49,9 @@ interface PosIntegrationTabProps {
   restaurant: Restaurant;
   lang: Language;
   isOwner: boolean;
+  isExpired?: boolean;
   onOpenBilling: () => void;
+  onOpenKitchenDepartments?: () => void;
   onRefresh?: () => Promise<void>;
 }
 
@@ -64,7 +67,9 @@ export function PosIntegrationTab({
   restaurant,
   lang,
   isOwner,
+  isExpired = false,
   onOpenBilling,
+  onOpenKitchenDepartments,
   onRefresh,
 }: PosIntegrationTabProps) {
   const isAr = lang === 'ar';
@@ -126,7 +131,13 @@ export function PosIntegrationTab({
 
   useEffect(() => {
     void loadPos();
-  }, [loadPos]);
+  }, [
+    loadPos,
+    restaurant.subscriptionStatus,
+    restaurant.planId,
+    restaurant.subscriptionExpiresAt,
+    isExpired,
+  ]);
 
   const copyValue = async (key: string, val: string) => {
     try {
@@ -383,12 +394,28 @@ export function PosIntegrationTab({
     return list.filter((l) => l.status === logFilter);
   }, [overview?.logs, logFilter]);
 
-  const capabilities = overview?.capabilities || {
-    canUsePosHub: true,
-    canUseWebhookApi: true,
-    canUseLocalBridge: true,
-    canUseFileSync: true,
+  const liveExpired = Boolean(
+    isExpired ||
+      restaurant.subscriptionStatus === 'expired' ||
+      (restaurant.ownerId !== 'system_showcase' &&
+        restaurant.subscriptionExpiresAt &&
+        Date.now() > new Date(restaurant.subscriptionExpiresAt).getTime())
+  );
+
+  const rawCaps = overview?.capabilities || {
+    canUsePosHub: false,
+    canUseWebhookApi: false,
+    canUseLocalBridge: false,
+    canUseFileSync: false,
   };
+  const capabilities = liveExpired
+    ? {
+        canUsePosHub: false,
+        canUseWebhookApi: false,
+        canUseLocalBridge: false,
+        canUseFileSync: false,
+      }
+    : rawCaps;
 
   const fullOrigin =
     typeof window !== 'undefined' && window.location?.origin
@@ -435,16 +462,32 @@ export function PosIntegrationTab({
             </span>
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold ${
-                posEnabled
+                !capabilities.canUsePosHub
+                  ? 'bg-amber-950/70 border border-amber-500/40 text-amber-200'
+                  : posEnabled
                   ? 'bg-emerald-950/70 border border-emerald-500/40 text-emerald-300'
                   : 'bg-[#191612] border border-[#2D261E] text-[#A89D8D]'
               }`}
             >
               <span
-                className={`w-2 h-2 rounded-full ${posEnabled ? 'bg-emerald-400' : 'bg-[#7A7064]'}`}
+                className={`w-2 h-2 rounded-full ${
+                  !capabilities.canUsePosHub
+                    ? 'bg-amber-400'
+                    : posEnabled
+                    ? 'bg-emerald-400'
+                    : 'bg-[#7A7064]'
+                }`}
               />
               <span>
-                {posEnabled
+                {!capabilities.canUsePosHub
+                  ? liveExpired
+                    ? isAr
+                      ? 'متوقف مؤقتاً — الاشتراك منتهي'
+                      : 'Paused — Subscription Expired'
+                    : isAr
+                    ? 'مقفل — للاحترافية والأعمال'
+                    : 'Locked — Pro & Enterprise'
+                  : posEnabled
                   ? isAr
                     ? 'الربط مفعّل'
                     : 'POS Active'
@@ -476,23 +519,48 @@ export function PosIntegrationTab({
             <span>{isAr ? 'انقر للمشاهدة (فيديو شرح الربط)' : 'Click to Watch (POS Guide)'}</span>
           </button>
 
+          {onOpenKitchenDepartments && capabilities.canUsePosHub && (
+            <button
+              type="button"
+              onClick={onOpenKitchenDepartments}
+              className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 hover:border-[#D4AF6A] text-[#D4AF6A] text-xs sm:text-sm font-bold transition-colors"
+            >
+              <Printer className="w-4 h-4" />
+              <span>{isAr ? 'أقسام المطبخ وطابعاتها' : 'Kitchen Departments'}</span>
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || !capabilities.canUsePosHub}
             onClick={() => {
+              if (!capabilities.canUsePosHub) {
+                onOpenBilling();
+                return;
+              }
               const next = !posEnabled;
               setPosEnabled(next);
               void handleSaveConfig({ posEnabled: next });
             }}
             className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-xs sm:text-sm font-bold transition-colors disabled:opacity-50 ${
-              posEnabled
+              !capabilities.canUsePosHub
+                ? 'bg-amber-950/50 border-amber-500/45 text-amber-200'
+                : posEnabled
                 ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-200 hover:bg-emerald-600/30'
                 : 'bg-[#191612] border-[#2D261E] text-[#F5EFE6] hover:border-[#D4AF6A]'
             }`}
           >
-            <ShieldCheck className="w-4 h-4" />
+            {!capabilities.canUsePosHub ? (
+              <Lock className="w-4 h-4 text-amber-300" />
+            ) : (
+              <ShieldCheck className="w-4 h-4" />
+            )}
             <span>
-              {posEnabled
+              {!capabilities.canUsePosHub
+                ? isAr
+                  ? 'مقفل — للاحترافية والأعمال'
+                  : 'Locked — Pro & Enterprise'
+                : posEnabled
                 ? isAr
                   ? 'تعطيل الربط'
                   : 'Disable POS'
@@ -503,6 +571,67 @@ export function PosIntegrationTab({
           </button>
         </div>
       </section>
+
+      {!capabilities.canUsePosHub && (
+        <section className="p-6 sm:p-7 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/45 space-y-4 shadow-xl">
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-md bg-amber-950/70 text-amber-200 border border-amber-500/40">
+            <Lock className="w-3.5 h-3.5" />
+            <span>
+              {liveExpired
+                ? isAr
+                  ? 'الاشتراك منتهي — جميع إعدادات ومفاتيح POS محفوظة وموقوفة مؤقتاً لحين التجديد'
+                  : 'Subscription Expired — Your POS Pairing & Keys Are Saved and Paused Until Renewal'
+                : isAr
+                ? 'مقفل — متاح في الباقة الاحترافية ($14.99) وباقة الأعمال ($19.99) فقط'
+                : 'Locked — Exclusive to Pro ($14.99) & Enterprise ($19.99)'}
+            </span>
+          </div>
+          <h3 className="text-lg sm:text-xl font-extrabold text-[#F5EFE6]">
+            {liveExpired
+              ? isAr
+                ? 'جدّد اشتراكك لاستئناف ربط نظام الكاشير (POS) فوراً دون إعادة إعداد'
+                : 'Renew Your Subscription to Resume Your Existing POS Connection Instantly'
+              : isAr
+              ? 'اشترك في الباقة الاحترافية أو باقة الأعمال لفتح ربط أنظمة الكاشير (POS)'
+              : 'Subscribe to Pro or Enterprise to Unlock Universal POS Integration'}
+          </h3>
+          <p className="text-xs sm:text-sm text-[#A89D8D] leading-relaxed max-w-3xl">
+            {liveExpired
+              ? isAr
+                ? 'لم يتم حذف أي شيء من إعدادات نظام الـ POS أو مفاتيح الـ API أو الجسر المحلي أو الطابعات المرتبطة. تم قفل الخدمة مؤقتاً فقط لانتهاء الاشتراك، وبمجرد التجديد إلى الباقة الاحترافية أو الأعمال سيعود كل شيء للعمل تلقائياً كما كان تماماً.'
+                : 'Nothing was deleted — your API keys, webhook URL, sync toggles, and local bridge setup remain safely preserved. Simply renew to Pro or Enterprise and everything resumes automatically without re-linking.'
+              : isAr
+              ? 'ميزة ربط أنظمة الكاشير العالمية (Cloud API / Webhook، أداة الجسر المحلي ثنائية الاتجاه على Windows، واستيراد وتصدير CSV / JSON) غير متاحة في التجربة المجانية أو الباقة الأساسية. قم بالترقية إلى الباقة الاحترافية (الثانية) أو باقة الأعمال (الثالثة) لتوليد مفاتيح الربط وتشغيل المزامنة الفورية فوراً.'
+              : 'Universal POS Integration (Cloud API/Webhook, 2-Way Windows Bridge, and structured CSV/JSON sync) is locked on Free Trial and Starter. Upgrade to Pro (2nd tier) or Enterprise (3rd tier) to unlock API keys and instant two-way cashier sync.'}
+          </p>
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={onOpenBilling}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs sm:text-sm font-extrabold shadow-lg"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>
+                {liveExpired
+                  ? isAr
+                    ? 'تجديد الاشتراك الآن ($14.99 أو $19.99)'
+                    : 'Renew Subscription Now'
+                  : isAr
+                  ? 'الترقية للاحترافية ($14.99) أو الأعمال ($19.99)'
+                  : 'Upgrade to Pro ($14.99) or Enterprise ($19.99)'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVideoModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 hover:border-[#D4AF6A] text-[#F5EFE6] text-xs font-bold"
+            >
+              <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
+              <span>{isAr ? 'مشاهدة شرح ربط POS قبل الاشتراك' : 'Watch POS Demo Video'}</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {error && (
         <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-700/50 text-xs text-red-200 flex items-center justify-between gap-2">
@@ -525,6 +654,8 @@ export function PosIntegrationTab({
         </div>
       )}
 
+      {capabilities.canUsePosHub && (
+      <>
       {/* Connection Modes (3 Tiers: Modern Cloud API, Mid-Tier Windows Bridge, Legacy File Sync) */}
       <section className="p-5 rounded-2xl bg-[#12100E] border border-[#29231B] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -866,12 +997,12 @@ export function PosIntegrationTab({
           <div className="p-5 rounded-2xl bg-[#12100E] border border-[#29231B] space-y-3">
             <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
               <Monitor className="w-4 h-4" />
-              <span>{isAr ? 'أداة الجسر المحلي لأنظمة Windows / LAN' : 'Windows Local Bridge Agent'}</span>
+              <span>{isAr ? 'أداة الجسر المحلي ثنائي الاتجاه (Windows / LAN)' : '2-Way Windows Local Bridge Agent'}</span>
             </div>
             <p className="text-xs text-[#A89D8D] leading-relaxed">
               {isAr
-                ? 'إذا كان برنامج الكاشير لديك يعمل محلياً على جهاز Windows ولا يملك Webhook عام، نزّل ملف التشغيل وشغّله على جهاز الكاشير لسحب الطلبات والفواتير تلقائياً إلى مجلد الاستيراد.'
-                : 'For local Windows cashier systems without a public webhook URL, download and run this signed script to poll orders & invoices over HTTPS into your cashier queue.'}
+                ? 'تعمل بالاتجاهين على جهاز الكاشير (Windows): تستقبل الطلبات والتعديلات إلى MenuPlus-POS-Inbox، وترسل أي طلب جديد أو تحديث حالة من الكاشير عبر MenuPlus-POS-Outbox، وتطبع تذاكر أقسام المطبخ والكاشير تلقائياً على الطابعات المحلية وطابعات الشبكة.'
+                : 'Works bidirectionally on your Windows cashier PC: saves live orders into MenuPlus-POS-Inbox, uploads local cashier orders/updates from MenuPlus-POS-Outbox, and auto-prints per-department kitchen & cashier tickets.'}
             </p>
             <button
               type="button"
@@ -896,13 +1027,13 @@ export function PosIntegrationTab({
               </li>
               <li>
                 {isAr
-                  ? 'شغّل ملف .bat المحمّل على جهاز الكاشير (Windows 7/10/11) دون الحاجة لتثبيت أي برامج.'
-                  : 'Double-click the downloaded .bat file on your Windows cashier PC (no dependencies needed).'}
+                  ? 'شغّل ملف MenuPlus-POS-Bridge.bat على جهاز الكاشير (Windows 7/10/11) دون تثبيت أي برامج إضافية.'
+                  : 'Double-click MenuPlus-POS-Bridge.bat on your Windows cashier PC (no extra software required).'}
               </li>
               <li>
                 {isAr
-                  ? 'ستصل الطلبات والفواتير تلقائياً إلى مجلد MenuPlus-POS-Inbox بجانب الملف.'
-                  : 'New orders & invoices arrive automatically inside MenuPlus-POS-Inbox next to the script.'}
+                  ? 'تصل طلبات المنيو إلى MenuPlus-POS-Inbox وتُطبع تلقائياً حسب طابعات الأقسام، بينما تُرسل ملفات .json من MenuPlus-POS-Outbox مباشرة إلى لوحة التحكم.'
+                  : 'Menu orders arrive in MenuPlus-POS-Inbox and auto-print per kitchen department; drop JSON events into MenuPlus-POS-Outbox to sync local POS orders & statuses back.'}
               </li>
             </ol>
           </div>
@@ -1046,11 +1177,11 @@ export function PosIntegrationTab({
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#090807] border border-[#29231B] space-y-1.5">
-                <div className="font-bold text-[#D4AF6A]">2. Mid-Tier Windows POS</div>
+                <div className="font-bold text-[#D4AF6A]">2. Mid-Tier Windows POS (2-Way + Kitchen Print)</div>
                 <p className="text-[#A89D8D]">
                   {isAr
-                    ? 'شغّل ملف MenuPlus-POS-Bridge.bat على جهاز الكاشير؛ يقوم بسحب الطلبات عبر GET /api/pos/bridge/poll وتأكيدها عبر POST /api/pos/bridge/ack تلقائياً.'
-                    : 'Run MenuPlus-POS-Bridge.bat on your cashier PC; it polls GET /api/pos/bridge/poll and acknowledges via POST /api/pos/bridge/ack.'}
+                    ? 'شغّل MenuPlus-POS-Bridge.bat على جهاز الكاشير: يسحب الطلبات وأوامر الطباعة المقسّمة على أقسام المطبخ عبر GET /api/pos/bridge/poll، ويقرأ ملفات MenuPlus-POS-Outbox لرفع طلبات وتحديثات الكاشير عبر POST /api/pos/inbound/:id.'
+                    : 'Run MenuPlus-POS-Bridge.bat on your cashier PC: polls orders & kitchen department printJobs via /api/pos/bridge/poll, prints to Windows/LAN printers, and uploads JSON events dropped into MenuPlus-POS-Outbox.'}
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#090807] border border-[#29231B] space-y-1.5">
@@ -1072,6 +1203,7 @@ Headers:
   X-POS-API-Key: ${overview?.posConfig.apiKey || 'mp_pk_...'}
   X-POS-Secret: <YOUR_SECRET_KEY>
 Body JSON Examples:
+  { "event": "order.create", "externalOrderId": "CASHIER-105", "customerName": "Walk-in", "fulfillmentType": "pickup", "items": [{ "name": "Mix Grill", "quantity": 1, "unitPrice": 45 }] }
   { "event": "menu.availability", "itemId": "item-123", "available": false }
   { "event": "menu.sync", "items": [{ "itemId": "item-123", "price": 29.5, "available": true }] }
   { "event": "order.status", "orderNumber": 1042, "status": "ready" }
@@ -1081,6 +1213,7 @@ REST Endpoints:
   GET  ${baseRestFullUrl}/menu
   POST ${baseRestFullUrl}/menu/sync
   GET  ${baseRestFullUrl}/orders
+  POST ${baseRestFullUrl}/orders
   GET  ${baseRestFullUrl}/invoices
   POST ${baseRestFullUrl}/orders/:orderId/status
   POST ${baseRestFullUrl}/orders/:orderId/cancel`}</pre>
@@ -1234,6 +1367,8 @@ REST Endpoints:
           </div>
         </div>
       </section>
+      </>
+      )}
 
       {/* Bilingual POS Tutorial Video Modal */}
       {showVideoModal && (

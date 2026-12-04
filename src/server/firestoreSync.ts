@@ -358,6 +358,7 @@ export async function saveUserWorkspaceToFirestore(
         ...rest,
         orderCancellationCode: undefined,
         printerPairingToken: undefined,
+        kitchenDepartments: undefined,
         posConfig: undefined,
         kycProfile: undefined,
       };
@@ -644,9 +645,20 @@ export function mergeSnapshotIntoDb(
     }));
 
   upsertById(draft.restaurants, normalizedRests, (existing, next) => {
-    // Prefer whichever copy has completed profile or higher order sequence / active paid status
+    // Prefer whichever copy has completed profile or higher order sequence / fresher active paid expiration
     if (existing.needsProfileSetup && !next.needsProfileSetup) return true;
-    if (existing.subscriptionStatus !== 'active' && next.subscriptionStatus === 'active') return true;
+    const existingExpMs = new Date(existing.subscriptionExpiresAt || 0).getTime() || 0;
+    const nextExpMs = new Date(next.subscriptionExpiresAt || 0).getTime() || 0;
+    if (next.subscriptionStatus === 'active' && nextExpMs > Math.max(Date.now(), existingExpMs)) {
+      return true;
+    }
+    if (
+      existing.subscriptionStatus !== 'expired' &&
+      existing.subscriptionStatus !== 'active' &&
+      next.subscriptionStatus === 'active'
+    ) {
+      return true;
+    }
     if ((next.nextOrderSeq || 1) > (existing.nextOrderSeq || 1)) return true;
     return false;
   });

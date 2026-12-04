@@ -375,8 +375,8 @@ const PLATFORM_FAQS = [
   {
     qAr: 'ما الفرق بين الباقات الشهرية والسنوية وهل توجد فترة مجانية؟',
     qEn: 'What are the plan limits and trial details?',
-    aAr: 'تبدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً و5 أقسام مع طابعة كاشير مفتوحة مجاناً خلال التجربة)، ثم تختار بين المبدئية ($9.99: حتى 30 صنفاً و7 أقسام وطابعة واحدة)، الاحترافية ($14.99: حتى 75 صنفاً و9 أقسام + 20 طاولة + تعدد الطابعات)، والمؤسسات ($19.99: أصناف وأقسام غير محدودة + تعدد طابعات الأقسام + 15 فرعاً). الدفع عبر PayPal وتختفي عبارة المنصة تلقائياً.',
-    aEn: 'Start with a 7-day free trial (15 dishes, 5 categories, 1 POS printer), then choose Starter ($9.99: 30 items, 7 categories, 1 printer), Pro ($14.99: 75 items, 9 categories, 20 tables, multi-printers), or Enterprise ($19.99: unlimited items & categories, department routing, 15 branches).',
+    aAr: 'تبدأ بتجربة مجانية 7 أيام لتجربة المنيو والطلبات (حتى 15 صنفاً و5 أقسام). وعند الاشتراك في أي باقة تفتح لك ميزة تسجيل الطابعة الحرارية: الأساسية ($9.99: حتى 30 صنفاً وطابعة واحدة)، الاحترافية ($14.99: حتى 75 صنفاً + 20 طاولة + تعدد الطابعات + ربط أنظمة POS)، والأعمال ($19.99: أصناف وطاولات لا محدودة + ربط POS كامل + 15 فرعاً).',
+    aEn: 'Start with a 7-day free trial (15 dishes, 5 categories). Subscribe to Starter ($9.99) to unlock 1 thermal printer, Pro ($14.99) for multi-printers, tables & Universal POS Hub, or Enterprise ($19.99) for unlimited scale & full POS sync.',
   },
   {
     qAr: 'أين يقع المقر الرئيسي للمنصة وهل تدعم العملات المتعددة والنطاق الخاص؟',
@@ -1540,8 +1540,8 @@ export function LandingPage({
             </h2>
             <p className="mt-1.5 text-sm text-[#A89D8D]">
               {isAr
-                ? 'ابدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً + الطابعات مفتوحة مجاناً خلال التجربة)، وعند الاشتراك في أي باقة تختفي عبارة «طُوّر بواسطة Menu Plus» وتزيد حدود الأصناف والطابعات.'
-                : 'Start with a 7-day free trial (up to 15 dishes + POS printer free during trial). Any paid plan expands item limits & removes Menu Plus branding.'}
+                ? 'ابدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً)، وعند الاشتراك في أي باقة تفتح ميزة تسجيل الطابعات وتختفي عبارة «طُوّر بواسطة Menu Plus»، وتفتح ميزة ربط أنظمة POS في الباقتين الاحترافية والأعمال.'
+                : 'Start with a 7-day free trial (up to 15 dishes). Any paid plan unlocks thermal printer registration & removes branding; Pro & Enterprise unlock Universal POS Integration.'}
             </p>
           </div>
 
@@ -1682,8 +1682,8 @@ export function LandingPage({
             </h3>
             <p className="text-xs text-[#A89D8D] leading-relaxed">
               {isAr
-                ? 'فريقنا في دبي يواكب أحدث تقنيات الضيافة الرقمية، وفور إنشاء مطعمك داخل المنصة يصبح المساعد الذكي متاحاً لك مجاناً لإرشادك خطوة بخطوة.'
-                : 'Headquartered in Dubai, UAE. Create your restaurant account to unlock your built-in Smart Assistant directly inside your dashboard.'}
+                ? 'المقر الرئيسي في دبي، الإمارات العربية المتحدة. يواكب فريقنا أحدث تقنيات الضيافة الرقمية مع المساعد الذكي المدمج داخل لوحة تحكمك.'
+                : 'Headquartered in Dubai, United Arab Emirates. Create your restaurant account to unlock your built-in Smart Assistant directly inside your dashboard.'}
             </p>
             <div className="space-y-2 pt-2">
               {config.whatsappChannelUrl?.trim() && (
@@ -1820,12 +1820,20 @@ export function LandingPage({
       {/* Quiet Footer with Explicit Privacy Policy & Terms Links */}
       <footer className="border-t border-[#29231B] bg-[#090807]">
         <div className="max-w-7xl mx-auto px-5 py-7 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#A89D8D]">
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 text-center md:text-start">
             <span className="font-display-serif text-base font-bold text-[#D4AF6A]">Menu Plus</span>
             <span aria-hidden="true">·</span>
-            <span>{isAr ? 'دبي، الإمارات العربية المتحدة' : 'Dubai, United Arab Emirates'}</span>
+            <span>
+              {isAr
+                ? `جميع الحقوق محفوظة © ${new Date().getFullYear()}`
+                : `All Rights Reserved © ${new Date().getFullYear()}`}
+            </span>
             <span aria-hidden="true">·</span>
-            <span>© {new Date().getFullYear()}</span>
+            <span>
+              {isAr
+                ? 'المقر الرئيسي: دبي، الإمارات العربية المتحدة'
+                : 'HQ: Dubai, United Arab Emirates'}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-4">

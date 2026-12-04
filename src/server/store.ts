@@ -574,6 +574,34 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
       orderAcceptanceMode: (r.orderAcceptanceMode === 'auto' ? 'auto' : 'manual') as OrderAcceptanceMode,
       printerConfig: basePrinter,
       printers: normalizedPrinters,
+      kitchenDepartments: Array.isArray(r.kitchenDepartments)
+        ? r.kitchenDepartments.slice(0, 20).map((d, idx) => ({
+            id: typeof d?.id === 'string' && d.id.trim() ? d.id.trim() : `dept_${idx + 1}`,
+            name: typeof d?.name === 'string' ? d.name.trim() : `قسم ${idx + 1}`,
+            nameEn:
+              typeof d?.nameEn === 'string' && d.nameEn.trim()
+                ? d.nameEn.trim()
+                : typeof d?.name === 'string' && d.name.trim()
+                ? d.name.trim()
+                : `Department ${idx + 1}`,
+            printerName: typeof d?.printerName === 'string' ? d.printerName.trim() : '',
+            ipAddress: typeof d?.ipAddress === 'string' ? d.ipAddress.trim() : undefined,
+            port: typeof d?.port === 'number' && Number.isFinite(d.port) ? d.port : 9100,
+            paperWidth: (d?.paperWidth === '58mm' ? '58mm' : '80mm') as '80mm' | '58mm',
+            copies:
+              typeof d?.copies === 'number' && Number.isFinite(d.copies)
+                ? Math.min(5, Math.max(1, Math.round(d.copies)))
+                : 1,
+            ticketMode: (d?.ticketMode === 'customer' ? 'customer' : 'kitchen') as 'customer' | 'kitchen',
+            isCashier: Boolean(d?.isCashier),
+            autoPrint: d?.autoPrint !== false,
+            categoryIds: Array.isArray(d?.categoryIds)
+              ? d.categoryIds.filter((cid): cid is string => typeof cid === 'string' && cid.trim().length > 0)
+              : [],
+            enabled: d?.enabled !== false,
+            sortOrder: typeof d?.sortOrder === 'number' ? d.sortOrder : idx + 1,
+          }))
+        : [],
       orderCancellationCode:
         typeof r.orderCancellationCode === 'string' && r.orderCancellationCode.trim().length > 0
           ? r.orderCancellationCode.trim()
@@ -644,6 +672,10 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
     const primary = cleanUrls[0] || it.imageUrl || '/src/assets/images/dish_wagyu_steak_1795615468930.jpg';
     return {
       ...it,
+      kitchenDepartmentId:
+        typeof it.kitchenDepartmentId === 'string' && it.kitchenDepartmentId.trim()
+          ? it.kitchenDepartmentId.trim()
+          : undefined,
       imageUrl: primary,
       imageUrls: cleanUrls.length > 0 ? cleanUrls : [primary],
       calories: typeof it.calories === 'number' ? it.calories : null,
