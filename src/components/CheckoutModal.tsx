@@ -74,6 +74,7 @@ export function CheckoutModal({
   const [verifyingHosted, setVerifyingHosted] = useState(false);
   const [autoPollingHosted, setAutoPollingHosted] = useState(false);
   const [showAltCheckout, setShowAltCheckout] = useState(false);
+  const [paymentGateway, setPaymentGateway] = useState<'paypal' | 'shamcash'>('paypal');
 
   const [promoInput, setPromoInput] = useState('');
   const [promoChecking, setPromoChecking] = useState(false);
@@ -170,6 +171,7 @@ export function CheckoutModal({
       setHostedOrder(null);
       setAutoPollingHosted(false);
       setShowAltCheckout(false);
+      setPaymentGateway('paypal');
       setPromoInput('');
       setPromoError('');
       setAppliedPromo(null);
@@ -180,6 +182,7 @@ export function CheckoutModal({
     setDone(false);
     setAutoPollingHosted(false);
     setShowAltCheckout(false);
+    setPaymentGateway('paypal');
     setPromoError('');
     prepareHostedCheckout();
   }, [open, planId, billingCycle, prepareHostedCheckout]);
@@ -553,8 +556,114 @@ export function CheckoutModal({
                 </div>
               </div>
 
-              {/* Promo / Discount Code Input */}
-              {isPayPalReady && (
+              {/* Payment Gateway Selector: PayPal vs Sham Cash (Syria) */}
+              <div className="space-y-2.5">
+                <div className="text-xs font-bold text-[#E6DCCB]">
+                  {isAr ? 'اختر طريقة الدفع المناسبة' : 'Choose Payment Gateway'}
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentGateway('paypal')}
+                    className={`p-3 rounded-xl border text-start transition-all flex items-center gap-2.5 ${
+                      paymentGateway === 'paypal'
+                        ? 'bg-[#1F1A13] border-[#D4AF6A] shadow-md'
+                        : 'bg-[#191612] border-[#2D261E] hover:border-[#D4AF6A]/45'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded-lg bg-[#003087] text-white flex items-center justify-center shrink-0 border border-sky-400/30">
+                      <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" aria-hidden="true">
+                        <path
+                          d="M7.5 19.5L9.1 9.5C9.2 8.8 9.8 8.2 10.5 8.2H15.1C17.6 8.2 19 9.5 18.6 11.9C18.2 14.3 16.3 15.6 13.7 15.6H11.5L10.8 19.5H7.5Z"
+                          fill="#FFFFFF"
+                        />
+                        <path
+                          d="M9.6 15.6L10.5 10.2C10.6 9.8 11 9.5 11.4 9.5H15.2C16.9 9.5 17.8 10.4 17.5 12C17.2 13.7 15.8 14.6 13.9 14.6H11.1L9.6 15.6Z"
+                          fill="#38BDF8"
+                        />
+                      </svg>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-[#F5EFE6] truncate">
+                        {isAr ? 'باي بال / بطاقة' : 'PayPal / Card'}
+                      </div>
+                      <div className="text-[10px] text-[#D4AF6A] truncate">
+                        {isAr ? 'تفعيل فوري ومباشر' : 'Instant Activation'}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPaymentGateway('shamcash')}
+                    className={`p-3 rounded-xl border text-start transition-all flex items-center gap-2.5 ${
+                      paymentGateway === 'shamcash'
+                        ? 'bg-[#10221B] border-emerald-400 shadow-md'
+                        : 'bg-[#191612] border-[#2D261E] hover:border-emerald-500/45'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-600 to-teal-800 flex items-center justify-center shrink-0 border border-emerald-400/40">
+                      <svg viewBox="0 0 36 36" className="w-6 h-6" fill="none" aria-hidden="true">
+                        <rect x="2" y="2" width="32" height="32" rx="8" fill="#064E3B" stroke="#34D399" strokeWidth="1.5" />
+                        <path
+                          d="M11 14C11 11.8 12.8 10 15 10H23C24.1 10 25 10.9 25 12C25 13.1 24.1 14 23 14H15.5C14.7 14 14 14.7 14 15.5C14 16.3 14.7 17 15.5 17H20.5C23 17 25 19 25 21.5C25 24 23 26 20.5 26H13C11.9 26 11 25.1 11 24C11 22.9 11.9 22 13 22H20.2C21 22 21.6 21.4 21.6 20.6C21.6 19.8 21 19.2 20.2 19.2H15C12.8 19.2 11 17.4 11 15.2V14Z"
+                          fill="#FDE68A"
+                        />
+                        <circle cx="25.5" cy="9.5" r="2.2" fill="#34D399" />
+                      </svg>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-[#F5EFE6] truncate">
+                        {isAr ? 'شام كاش (سوريا)' : 'Sham Cash (Syria)'}
+                      </div>
+                      <div className="text-[10px] text-emerald-300 truncate">
+                        {isAr ? 'قيد التطوير · قريباً' : 'Coming Soon'}
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Sham Cash (Syria) Coming Soon Notice */}
+              {paymentGateway === 'shamcash' && (
+                <div className="p-5 rounded-2xl bg-gradient-to-br from-[#0E1D17] to-[#12100E] border border-emerald-500/45 space-y-4 text-center">
+                  <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-900 border border-emerald-400/50 flex items-center justify-center shadow-lg">
+                    <svg viewBox="0 0 48 48" className="w-10 h-10" fill="none" aria-label="Sham Cash Logo">
+                      <rect x="3" y="3" width="42" height="42" rx="11" fill="#064E3B" stroke="#34D399" strokeWidth="2" />
+                      <path
+                        d="M15 18.5C15 15.5 17.5 13 20.5 13H30.5C32 13 33.2 14.2 33.2 15.7C33.2 17.2 32 18.4 30.5 18.4H21C19.8 18.4 19 19.3 19 20.4C19 21.5 19.8 22.3 21 22.3H27.5C30.8 22.3 33.5 25 33.5 28.3C33.5 31.6 30.8 34.3 27.5 34.3H17.5C16 34.3 14.8 33.1 14.8 31.6C14.8 30.1 16 28.9 17.5 28.9H27.1C28.2 28.9 29 28.1 29 27C29 25.9 28.2 25.1 27.1 25.1H20.5C17.5 25.1 15 22.6 15 19.6V18.5Z"
+                        fill="#FDE68A"
+                      />
+                      <circle cx="34.5" cy="12" r="3" fill="#34D399" />
+                    </svg>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-extrabold text-emerald-300 tracking-wide">
+                      SHAM CASH · سوريا
+                    </div>
+                    <h4 className="text-base sm:text-lg font-extrabold text-[#F5EFE6]">
+                      {isAr
+                        ? 'بوابة شام كاش قيد التطوير — ستتوفر قريباً'
+                        : 'Sham Cash Syria — Under Development & Coming Soon'}
+                    </h4>
+                    <p className="text-xs text-[#E6DCCB] leading-relaxed">
+                      {isAr
+                        ? 'نعمل حالياً على ربط وتفعيل الدفع المباشر عبر تطبيق شام كاش في الجمهورية العربية السورية لتسهيل اشتراكات المطاعم. هذه الميزة قيد التطوير وستنطلق قريباً جداً، ويمكنك حالياً إتمام اشتراكك فوراً عبر PayPal أو البطاقة البنكية.'
+                        : 'We are currently completing direct technical integration with Sham Cash (Syria) to support instant local wallet subscriptions. It will launch very soon — please switch back to PayPal or Bank Card to activate immediately.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentGateway('paypal')}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs font-extrabold transition-colors"
+                  >
+                    {isAr ? 'المتابعة عبر PayPal / البطاقة البنكية' : 'Continue with PayPal / Card'}
+                  </button>
+                </div>
+              )}
+
+              {/* Promo / Discount Code Input (Active for PayPal) */}
+              {isPayPalReady && paymentGateway === 'paypal' && (
                 <div className="p-3.5 rounded-2xl bg-[#191612] border border-[#2D261E] space-y-2">
                   <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#E6DCCB]">
                     <span className="inline-flex items-center gap-1.5">
@@ -611,20 +720,20 @@ export function CheckoutModal({
                 </div>
               )}
 
-              {error && (
+              {error && paymentGateway === 'paypal' && (
                 <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-500/40 text-xs text-red-300 font-medium">
                   {error}
                 </div>
               )}
 
-              {notice && (
+              {notice && paymentGateway === 'paypal' && (
                 <div className="p-3.5 rounded-xl bg-amber-950/60 border border-amber-500/40 text-xs text-amber-200 font-medium leading-relaxed">
                   {notice}
                 </div>
               )}
 
               {isPayPalReady ? (
-                <div className="space-y-4">
+                <div className={paymentGateway === 'paypal' ? 'space-y-4' : 'hidden'}>
                   <div className="p-3.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/35 space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#D4AF6A]">
                       <span className="inline-flex items-center gap-1.5">
@@ -727,7 +836,7 @@ export function CheckoutModal({
                     )}
                   </div>
                 </div>
-              ) : (
+              ) : paymentGateway === 'paypal' ? (
                 <div className="space-y-4">
                   <div className="p-4 rounded-xl bg-amber-950/45 border border-amber-500/35 text-xs text-[#E6DCCB] space-y-2.5 leading-relaxed">
                     <div className="flex items-center gap-2 font-bold text-[#D4AF6A]">
@@ -753,7 +862,7 @@ export function CheckoutModal({
                     {isAr ? 'إغلاق والعودة للوحة التحكم' : 'Close & Return'}
                   </button>
                 </div>
-              )}
+              ) : null}
             </div>
           )}
 

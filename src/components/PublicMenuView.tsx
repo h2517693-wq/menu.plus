@@ -357,6 +357,7 @@ export function PublicMenuView({
   const [myOrdersOpen, setMyOrdersOpen] = useState(false);
   const [trackingOrder, setTrackingOrder] = useState<CustomerOrder | null>(null);
   const [lookupOrderNumber, setLookupOrderNumber] = useState('');
+  const [lookupPhone, setLookupPhone] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState('');
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
@@ -573,9 +574,17 @@ export function PublicMenuView({
     e.preventDefault();
     if (!restaurant) return;
     setLookupError('');
+    if (!lookupOrderNumber.trim() || lookupPhone.trim().length < 5) {
+      setLookupError(
+        isAr
+          ? 'يرجى إدخال رقم الطلب ورقم الهاتف المسجل في الطلب لحماية خصوصيتك.'
+          : 'Please enter both your order number and the phone number used on the order.'
+      );
+      return;
+    }
     setLookupLoading(true);
     try {
-      const res = await lookupPublicOrder(restaurant.slug, lookupOrderNumber);
+      const res = await lookupPublicOrder(restaurant.slug, lookupOrderNumber, lookupPhone);
       upsertSavedOrder(res.order);
       setTrackingOrder(res.order);
       setMyOrdersOpen(false);
@@ -2588,23 +2597,41 @@ export function PublicMenuView({
               </div>
             )}
 
-            {/* Manual Order Lookup Form — Order Number Only */}
+            {/* Manual Order Lookup Form — Protected by Order Number + Phone Verification */}
             <form
               onSubmit={handleLookupOrder}
               className="p-4 rounded-xl bg-[#0C0A08] border border-[#29231B] space-y-3"
             >
-              <div className="text-xs font-bold text-[#D4AF6A]">
-                {isAr ? 'البحث عن طلب برقم الطلب فقط' : 'Look Up Order by Order Number Only'}
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-[#D4AF6A]">
+                  {isAr ? 'البحث عن طلب برقم الطلب والهاتف' : 'Look Up Order (Order # & Phone)'}
+                </div>
+                <p className="text-[11px] text-[#A89D8D]">
+                  {isAr
+                    ? 'حفاظاً على خصوصية بياناتك، يلزم مطابقة رقم الهاتف المسجل مع رقم الطلب.'
+                    : 'For customer privacy, your phone number must match the order record.'}
+                </p>
               </div>
-              <input
-                type="text"
-                required
-                value={lookupOrderNumber}
-                onChange={(e) => setLookupOrderNumber(e.target.value)}
-                placeholder={isAr ? 'أدخل رقم الطلب مثال: 1 أو #1' : 'Enter order # e.g. 1'}
-                dir="ltr"
-                className="w-full bg-[#161310] border border-[#2D261E] rounded-lg px-3 py-2.5 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={lookupOrderNumber}
+                  onChange={(e) => setLookupOrderNumber(e.target.value)}
+                  placeholder={isAr ? 'رقم الطلب مثال: 482915' : 'Order # e.g. 482915'}
+                  dir="ltr"
+                  className="w-full bg-[#161310] border border-[#2D261E] rounded-lg px-3 py-2.5 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                />
+                <input
+                  type="tel"
+                  required
+                  value={lookupPhone}
+                  onChange={(e) => setLookupPhone(e.target.value)}
+                  placeholder={isAr ? 'رقم هاتف الطلب للتحقق' : 'Order phone for verification'}
+                  dir="ltr"
+                  className="w-full bg-[#161310] border border-[#2D261E] rounded-lg px-3 py-2.5 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                />
+              </div>
               {lookupError && <p className="text-xs text-rose-300">{lookupError}</p>}
               <button
                 type="submit"
@@ -2613,8 +2640,8 @@ export function PublicMenuView({
               >
                 {lookupLoading
                   ? isAr
-                    ? 'جاري البحث...'
-                    : 'Searching...'
+                    ? 'جاري التحقق والبحث...'
+                    : 'Verifying & Searching...'
                   : isAr
                   ? 'بحث وفتح التتبع المباشر'
                   : 'Find & Track Order'}

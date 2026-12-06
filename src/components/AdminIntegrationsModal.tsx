@@ -128,9 +128,9 @@ export function AdminIntegrationsModal({
   const [copiedPromoId, setCopiedPromoId] = useState<string | null>(null);
   const [promoMsg, setPromoMsg] = useState('');
   const [promoErr, setPromoErr] = useState('');
-  const [promoAdOpen, setPromoAdOpen] = useState(false);
-  const [promoAdDownloading, setPromoAdDownloading] = useState(false);
-  const [copiedPromoUrl, setCopiedPromoUrl] = useState(false);
+  const [promoAdOpenNum, setPromoAdOpenNum] = useState<1 | 2 | null>(null);
+  const [promoAdDownloadingNum, setPromoAdDownloadingNum] = useState<1 | 2 | null>(null);
+  const [copiedPromoUrlNum, setCopiedPromoUrlNum] = useState<1 | 2 | null>(null);
 
   const prevCountsRef = useRef<{ payments: number; users: number } | null>(null);
 
@@ -252,21 +252,40 @@ export function AdminIntegrationsModal({
     typeof window !== 'undefined'
       ? `${window.location.origin}/platform-admin`
       : 'https://menulp.online/platform-admin';
-  const promoPlayerUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/promo-ad`
-      : 'https://menulp.online/promo-ad';
-  const promoDirectMp4Url =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/promo-ad-video`
-      : 'https://menulp.online/api/promo-ad-video';
+  const originBase =
+    typeof window !== 'undefined' ? window.location.origin : 'https://menulp.online';
+  const promoPlayerUrlAll = `${originBase}/promo-ad`;
+  const promoAds = [
+    {
+      num: 1 as const,
+      titleAr: 'الإعلان الأول (30 ثانية): المنيو الرقمي QR والبيع المباشر بدون 0% عمولة',
+      titleEn: 'Ad #1 (30s): Luxury QR Menu, GPS Delivery & 0% Commission',
+      descAr: 'صوت عربي رجولي واضح يستهدف أصحاب المطاعم لإيقاف عمولات تطبيقات التوصيل.',
+      descEn: 'Clear male Arabic voiceover targeting restaurant owners to eliminate 3rd-party commissions.',
+      playerUrl: `${originBase}/promo-ad-1`,
+      mp4Url: `${originBase}/api/promo-ad-video-1`,
+      apiPath: '/api/promo-ad-video-1',
+      filename: 'MenuPlus-Promo-Ad-1-30s.mp4',
+    },
+    {
+      num: 2 as const,
+      titleAr: 'الإعلان الثاني (30 ثانية): الطابعات الحرارية، المطبخ، وربط الكاشير POS',
+      titleEn: 'Ad #2 (30s): Kitchen Routing, Thermal Printers, POS & Security',
+      descAr: 'صوت عربي رجولي واضح يركز على السرعة، طباعة أقسام المطبخ، الربط مع POS، والأمان.',
+      descEn: 'Clear male Arabic voiceover highlighting kitchen printers, POS sync & multi-branch control.',
+      playerUrl: `${originBase}/promo-ad-2`,
+      mp4Url: `${originBase}/api/promo-ad-video-2`,
+      apiPath: '/api/promo-ad-video-2',
+      filename: 'MenuPlus-Promo-Ad-2-30s.mp4',
+    },
+  ];
 
-  const handleDownloadPromoAdMp4 = async () => {
-    if (promoAdDownloading) return;
-    setPromoAdDownloading(true);
+  const handleDownloadPromoAdMp4 = async (adNum: 1 | 2, apiPath: string, filename: string) => {
+    if (promoAdDownloadingNum !== null) return;
+    setPromoAdDownloadingNum(adNum);
     setSaveError('');
     try {
-      const resp = await fetch('/api/promo-ad-video?download=1');
+      const resp = await fetch(`${apiPath}?download=1`);
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
@@ -274,24 +293,24 @@ export function AdminIntegrationsModal({
       const objUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = objUrl;
-      link.download = 'MenuPlus-Promo-Ad-30s.mp4';
+      link.download = filename;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
       setSaveMessage(
         isAr
-          ? 'تم تنزيل الفيديو الإعلاني (MenuPlus-Promo-Ad-30s.mp4) بنجاح.'
-          : 'Promo ad video (MenuPlus-Promo-Ad-30s.mp4) downloaded.'
+          ? `تم تنزيل الفيديو الإعلاني ${adNum} (${filename}) بنجاح.`
+          : `Promo ad video #${adNum} (${filename}) downloaded.`
       );
     } catch {
       const fallback = document.createElement('a');
-      fallback.href = '/api/promo-ad-video?download=1';
+      fallback.href = `${apiPath}?download=1`;
       fallback.target = '_blank';
       fallback.rel = 'noopener noreferrer';
       fallback.click();
     } finally {
-      setPromoAdDownloading(false);
+      setPromoAdDownloadingNum(null);
     }
   };
 
@@ -1662,139 +1681,177 @@ export function AdminIntegrationsModal({
                   </div>
                 </section>
 
-                <section className="p-4 sm:p-5 rounded-xl bg-[#090807] border border-[#D4AF6A]/45 space-y-3">
+                <section className="p-4 sm:p-5 rounded-xl bg-[#090807] border border-[#D4AF6A]/45 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#D4AF6A]">
                       <Film className="w-4 h-4" />
                       <span>
                         {isAr
-                          ? 'الفيديو الإعلاني الترويجي للمنصة (30 ثانية — جاهز للإعلانات الممولة)'
-                          : '30s Promotional Ad Video (Ready for Social Media Campaigns)'}
+                          ? 'الفيديوهات الإعلانية للمنصة (فيديوهان × 30 ثانية — صوت عربي رجولي واضح جداً)'
+                          : '2 Promotional Ad Videos (30s each — Clear Male Arabic Voiceover)'}
                       </span>
                     </div>
-                    <span className="text-[11px] font-mono-tabular px-2 py-0.5 rounded bg-[#D4AF6A]/15 text-[#D4AF6A]">
-                      MP4 · 1280×720 · 30s
-                    </span>
+                    <a
+                      href={promoPlayerUrlAll}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded bg-[#D4AF6A]/15 text-[#D4AF6A] hover:bg-[#D4AF6A]/25"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>{isAr ? 'فتح صفحة الفيديوين معاً' : 'Open Both Ads Page'}</span>
+                    </a>
                   </div>
                   <p className="text-[11px] text-[#A89D8D] leading-relaxed">
                     {isAr
-                      ? 'فيديو ترويجي سريع بصوت عربي حماسي مخصص لإعلانات فيسبوك، إنستغرام، X، سناب شات، تيك توك، ويوتيوب — يعرض المنيو QR، التوصيل GPS، الطاولات، الطابعات، والـ POS.'
-                      : 'Fast-paced 30s Arabic promo video ready to publish on Facebook, Instagram, X, Snapchat, TikTok, and YouTube ads.'}
+                      ? 'فيديوهان إعلانيان منفصلان جاهزان للإعلانات الممولة على فيسبوك، إنستغرام، X، وتيك توك بصوت بشري عربي نقي ومفهوم ودقة HD.'
+                      : 'Two distinct 30s HD commercials with natural male Arabic voiceover ready for Facebook, Instagram, X, and TikTok paid ads.'}
                   </p>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setPromoAdOpen((v) => !v)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
-                    >
-                      <PlayCircle className="w-4 h-4" />
-                      <span>
-                        {promoAdOpen
-                          ? isAr
-                            ? 'إخفاء المعاينة'
-                            : 'Hide Preview'
-                          : isAr
-                          ? 'مشاهدة الفيديو الإعلاني'
-                          : 'Watch Promo Ad'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={promoAdDownloading}
-                      onClick={() => void handleDownloadPromoAdMp4()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#12100E] border border-[#D4AF6A]/50 hover:border-[#D4AF6A] text-xs font-bold text-[#D4AF6A] disabled:opacity-60"
-                    >
-                      {promoAdDownloading ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Download className="w-4 h-4" />
-                      )}
-                      <span>
-                        {promoAdDownloading
-                          ? isAr
-                            ? 'جاري تجهيز ملف MP4...'
-                            : 'Downloading MP4...'
-                          : isAr
-                          ? 'تنزيل الفيديو جاهز للنشر (MP4)'
-                          : 'Download Ready MP4'}
-                      </span>
-                    </button>
-                    <a
-                      href={promoPlayerUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                      <span>{isAr ? 'فتح رابط صفحة الفيديو' : 'Open Video Page'}</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(promoDirectMp4Url);
-                          setCopiedPromoUrl(true);
-                          setTimeout(() => setCopiedPromoUrl(false), 2200);
-                        } catch {
-                          // ignore clipboard errors
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#A89D8D] hover:text-[#F5EFE6]"
-                    >
-                      {copiedPromoUrl ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                      )}
-                      <span>
-                        {copiedPromoUrl
-                          ? isAr
-                            ? 'تم نسخ رابط MP4'
-                            : 'Copied MP4 Link'
-                          : isAr
-                          ? 'نسخ رابط MP4 المباشر'
-                          : 'Copy Direct MP4 URL'}
-                      </span>
-                    </button>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-[#12100E] border border-[#29231B] text-[11px] text-[#A89D8D] space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span>{isAr ? 'رابط صفحة المشاهدة والتنزيل:' : 'Watch & Download Page:'}</span>
-                      <a
-                        href={promoPlayerUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        dir="ltr"
-                        className="font-mono-tabular text-[#D4AF6A] underline break-all"
+
+                  <div className="space-y-3">
+                    {promoAds.map((ad) => (
+                      <div
+                        key={ad.num}
+                        className="p-3.5 rounded-xl bg-[#12100E] border border-[#2D261E] space-y-3"
                       >
-                        {promoPlayerUrl}
-                      </a>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span>{isAr ? 'رابط ملف MP4 المباشر:' : 'Direct MP4 File URL:'}</span>
-                      <a
-                        href={promoDirectMp4Url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        dir="ltr"
-                        className="font-mono-tabular text-[#E6DCCB] underline break-all"
-                      >
-                        {promoDirectMp4Url}
-                      </a>
-                    </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-extrabold text-[#F5EFE6]">
+                            {isAr ? ad.titleAr : ad.titleEn}
+                          </div>
+                          <span className="text-[11px] font-mono-tabular px-2 py-0.5 rounded bg-[#D4AF6A]/15 text-[#D4AF6A]">
+                            MP4 · 1280×720 · 30s
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#A89D8D]">
+                          {isAr ? ad.descAr : ad.descEn}
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPromoAdOpenNum((cur) => (cur === ad.num ? null : ad.num))
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
+                          >
+                            <PlayCircle className="w-4 h-4" />
+                            <span>
+                              {promoAdOpenNum === ad.num
+                                ? isAr
+                                  ? 'إخفاء المشاهدة'
+                                  : 'Hide Video'
+                                : isAr
+                                ? `مشاهدة الإعلان ${ad.num}`
+                                : `Watch Ad #${ad.num}`}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={promoAdDownloadingNum !== null}
+                            onClick={() =>
+                              void handleDownloadPromoAdMp4(ad.num, ad.apiPath, ad.filename)
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#090807] border border-[#D4AF6A]/50 hover:border-[#D4AF6A] text-xs font-bold text-[#D4AF6A] disabled:opacity-60"
+                          >
+                            {promoAdDownloadingNum === ad.num ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Download className="w-4 h-4" />
+                            )}
+                            <span>
+                              {promoAdDownloadingNum === ad.num
+                                ? isAr
+                                  ? 'جاري التنزيل...'
+                                  : 'Downloading...'
+                                : isAr
+                                ? `تنزيل الإعلان ${ad.num} (MP4)`
+                                : `Download Ad #${ad.num} MP4`}
+                            </span>
+                          </button>
+
+                          <a
+                            href={ad.playerUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#090807] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#F5EFE6]"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                            <span>{isAr ? `صفحة الإعلان ${ad.num}` : `Ad #${ad.num} Page`}</span>
+                          </a>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(ad.mp4Url);
+                                setCopiedPromoUrlNum(ad.num);
+                                setTimeout(() => setCopiedPromoUrlNum(null), 2200);
+                              } catch {
+                                // ignore clipboard errors
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#090807] border border-[#2D261E] hover:border-[#D4AF6A] text-xs font-bold text-[#A89D8D] hover:text-[#F5EFE6]"
+                          >
+                            {copiedPromoUrlNum === ad.num ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                            )}
+                            <span>
+                              {copiedPromoUrlNum === ad.num
+                                ? isAr
+                                  ? 'تم النسخ'
+                                  : 'Copied'
+                                : isAr
+                                ? 'نسخ رابط MP4'
+                                : 'Copy MP4 URL'}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-[#090807] border border-[#29231B] text-[11px] text-[#A89D8D] space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{isAr ? 'رابط المشاهدة والتنزيل:' : 'Watch URL:'}</span>
+                            <a
+                              href={ad.playerUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              dir="ltr"
+                              className="font-mono-tabular text-[#D4AF6A] underline break-all"
+                            >
+                              {ad.playerUrl}
+                            </a>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{isAr ? 'رابط MP4 المباشر:' : 'Direct MP4 URL:'}</span>
+                            <a
+                              href={ad.mp4Url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              dir="ltr"
+                              className="font-mono-tabular text-[#E6DCCB] underline break-all"
+                            >
+                              {ad.mp4Url}
+                            </a>
+                          </div>
+                        </div>
+
+                        {promoAdOpenNum === ad.num && (
+                          <div className="rounded-xl overflow-hidden border border-[#29231B] bg-black">
+                            <video
+                              key={ad.apiPath}
+                              src={ad.apiPath}
+                              controls
+                              autoPlay
+                              playsInline
+                              preload="metadata"
+                              className="w-full aspect-video bg-black"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                  {promoAdOpen && (
-                    <div className="mt-2 rounded-xl overflow-hidden border border-[#29231B] bg-black">
-                      <video
-                        src="/api/promo-ad-video"
-                        controls
-                        autoPlay
-                        playsInline
-                        preload="metadata"
-                        className="w-full aspect-video bg-black"
-                      />
-                    </div>
-                  )}
                 </section>
 
                 {saveError && (

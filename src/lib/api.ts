@@ -15,6 +15,7 @@ import type {
   MenuItem,
   MerchantKycProfile,
   OrderAcceptanceMode,
+  OrderNumberMode,
   OrderStatus,
   PaymentRecord,
   PlanId,
@@ -198,14 +199,12 @@ export function fetchPublicOrderStatus(
 export function lookupPublicOrder(
   slug: string,
   orderNumber: string,
-  phone = ''
+  phone: string
 ): Promise<{ order: CustomerOrder }> {
   const params = new URLSearchParams({
     orderNumber: orderNumber.trim(),
+    phone: phone.trim(),
   });
-  if (phone.trim()) {
-    params.set('phone', phone.trim());
-  }
   return apiRequest(`/api/public/menu/${encodeURIComponent(slug)}/orders-lookup?${params.toString()}`);
 }
 
@@ -486,6 +485,7 @@ export function updateRestaurant(
     allowCustomerReviews: boolean;
     allowFoodQuestions: boolean;
     orderAcceptanceMode: OrderAcceptanceMode;
+    orderNumberMode: OrderNumberMode;
     printerConfig: PrinterConfig;
     printers: PrinterConfig[];
     kitchenDepartments: KitchenDepartment[];

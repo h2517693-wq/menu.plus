@@ -75,6 +75,7 @@ import {
   type MenuCategory,
   type MenuItem,
   type OrderItemSnapshot,
+  type OrderNumberMode,
   type OrderStatus,
   type PaymentRecord,
   type PlanId,
@@ -626,6 +627,62 @@ function phonesMatch(a?: string, b?: string): boolean {
   return tailA.length >= 6 && (da.endsWith(tailB) || db.endsWith(tailA));
 }
 
+function allocateRestaurantOrderNumber(
+  draftOrders: CustomerOrder[],
+  restDraft: Restaurant
+): string {
+  const usedNumbers = new Set<string>();
+  for (const o of draftOrders) {
+    if (o.restaurantId !== restDraft.id) continue;
+    const normalized = String(o.orderNumber || '').replace(/^#/, '').trim();
+    if (normalized) usedNumbers.add(normalized);
+  }
+
+  const mode: OrderNumberMode =
+    restDraft.orderNumberMode === 'sequential' ? 'sequential' : 'random';
+
+  if (mode === 'sequential') {
+    let seqCandidate =
+      typeof restDraft.nextOrderSeq === 'number' &&
+      Number.isFinite(restDraft.nextOrderSeq) &&
+      restDraft.nextOrderSeq >= 1
+        ? Math.floor(restDraft.nextOrderSeq)
+        : 1;
+    while (usedNumbers.has(String(seqCandidate))) {
+      seqCandidate += 1;
+    }
+    restDraft.nextOrderSeq = seqCandidate + 1;
+    return String(seqCandidate);
+  }
+
+  // Unlimited unique random order numbers: start at 6 digits (100000..999999)
+  // and expand smoothly to 7, 8, 9+ digits without repeating or capping.
+  let digits = 6;
+  while (usedNumbers.size >= 0.45 * 9 * Math.pow(10, digits - 1) && digits < 14) {
+    digits += 1;
+  }
+
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const activeDigits = attempt > 35 && digits < 14 ? digits + 1 : digits;
+    const minVal = Math.pow(10, activeDigits - 1);
+    const maxVal = Math.pow(10, activeDigits);
+    const candidate = String(crypto.randomInt(minVal, maxVal));
+    if (!usedNumbers.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  const fallbackDigits = Math.min(14, digits + 2);
+  let fallbackNum = crypto.randomInt(
+    Math.pow(10, fallbackDigits - 1),
+    Math.pow(10, fallbackDigits)
+  );
+  while (usedNumbers.has(String(fallbackNum))) {
+    fallbackNum += 1;
+  }
+  return String(fallbackNum);
+}
+
 function normalizeSocialUrl(
   platform: keyof RestaurantSocialLinks,
   val: unknown
@@ -1001,6 +1058,8 @@ function createStarterRestaurantData(
     allowPickup: true,
     allowDineIn: true,
     orderAcceptanceMode: 'manual',
+    orderNumberMode: 'random',
+    nextOrderSeq: 1,
     printerConfig: createDefaultPrinterConfig(),
     planId: 'enterprise',
     billingCycle: 'monthly',
@@ -2129,16 +2188,8 @@ async function startServer(): Promise<void> {
 
     const order = await mutateDb((draft) => {
       const restDraft = draft.restaurants.find((r) => r.id === restaurant.id)!;
-      const existingSeq = draft.orders
-        .filter((o) => o.restaurantId === restaurant.id)
-        .reduce((max, o) => {
-          const n = Number.parseInt(String(o.orderNumber || '').replace(/[^\d]/g, ''), 10);
-          return Number.isFinite(n) && n > max ? n : max;
-        }, 0);
-      const seqNum = Math.max(restDraft.nextOrderSeq || 1, existingSeq + 1);
-      restDraft.nextOrderSeq = seqNum + 1;
-      const orderNumber = String(seqNum);
-      const invoiceNumber = generateInvoiceNumber(restaurant, { orderNumber } as CustomerOrder);
+      const orderNumber = allocateRestaurantOrderNumber(draft.orders, restDraft);
+      const invoiceNumber = generateInvoiceNumber(restDraft, { orderNumber } as CustomerOrder);
 
       const newOrder: CustomerOrder = {
         id: `ord_${crypto.randomUUID().slice(0, 10)}`,
@@ -2267,14 +2318,16 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Public customer order lookup by orderNumber (phone optional)
+  // Public customer order lookup by orderNumber + required matching phone (privacy-protected)
   app.get('/api/public/menu/:slug/orders-lookup', (req, res) => {
     const slug = sanitizeString(req.params.slug, 80);
     const rawOrderNum = sanitizeString(req.query?.orderNumber, 24).replace(/^#/, '').trim().toUpperCase();
     const phone = sanitizeString(req.query?.phone, 32);
 
-    if (!rawOrderNum) {
-      res.status(400).json({ error: 'يرجى إدخال رقم الطلب للبحث والتتبع.' });
+    if (!rawOrderNum || normalizeDigits(phone).length < 5) {
+      res.status(400).json({
+        error: 'يرجى إدخال رقم الطلب ورقم الهاتف المسجل في الطلب لحماية خصوصيتك.',
+      });
       return;
     }
 
@@ -2293,11 +2346,11 @@ async function startServer(): Promise<void> {
       )
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-    const order = phone
-      ? matches.find((o) => phonesMatch(o.customerPhone, phone)) || null
-      : matches[0] || null;
+    const order = matches.find((o) => phonesMatch(o.customerPhone, phone)) || null;
     if (!order) {
-      res.status(404).json({ error: 'لم يتم العثور على طلب مطابق لرقم الطلب المدخل.' });
+      res.status(404).json({
+        error: 'لم يتم العثور على طلب يطابق رقم الطلب ورقم الهاتف المدخلين.',
+      });
       return;
     }
 
@@ -3815,6 +3868,12 @@ async function startServer(): Promise<void> {
         : target.orderAcceptanceMode === 'auto'
         ? 'auto'
         : 'manual';
+    const orderNumberMode: OrderNumberMode =
+      req.body?.orderNumberMode === 'sequential' || req.body?.orderNumberMode === 'random'
+        ? req.body.orderNumberMode
+        : target.orderNumberMode === 'sequential'
+        ? 'sequential'
+        : 'random';
 
     const rawSocial = (req.body?.socialLinks || {}) as Partial<RestaurantSocialLinks>;
     const currentSocial = target.socialLinks || {};
@@ -4036,7 +4095,13 @@ async function startServer(): Promise<void> {
       nextPrinterConfig.autoPrintNewOrders ||
       nextPrinters.some((p) => p.registered || p.autoPrintNewOrders);
 
+    const isModifyingPrintersOrDepts =
+      req.body?.printerConfig !== undefined ||
+      req.body?.printers !== undefined ||
+      req.body?.kitchenDepartments !== undefined;
+
     if (
+      isModifyingPrintersOrDepts &&
       !caps.canUseThermalPrinter &&
       (anyPrinterEnabled ||
         (Array.isArray(req.body?.kitchenDepartments) && req.body.kitchenDepartments.length > 0))
@@ -4154,6 +4219,7 @@ async function startServer(): Promise<void> {
       r.allowCustomerReviews = allowCustomerReviews;
       r.allowFoodQuestions = allowFoodQuestions;
       r.orderAcceptanceMode = orderAcceptanceMode;
+      r.orderNumberMode = orderNumberMode;
       r.printerConfig = nextPrinterConfig;
       r.printers = nextPrinters;
       r.kitchenDepartments = nextKitchenDepartments;
@@ -5623,6 +5689,7 @@ async function startServer(): Promise<void> {
           target.estimatedMinutes = Math.min(180, Math.max(5, Math.round(est)));
         }
       }
+      target.updatedAt = now;
       if (validStatus === 'accepted') {
         queueAutoPrintJobsForOrder(draft, rest, target, 'on_accept');
         queueKitchenDepartmentPrintJobs(draft, rest, target, {
@@ -5651,6 +5718,16 @@ async function startServer(): Promise<void> {
           return null;
         })
         .catch(() => undefined);
+    } else if (
+      req.body?.driverName !== undefined ||
+      req.body?.driverPhone !== undefined ||
+      req.body?.estimatedMinutes !== undefined
+    ) {
+      void dispatchPosWebhookForOrder({
+        restaurantId: rest.id,
+        order: updated,
+        eventType: 'order.updated',
+      }).catch(() => undefined);
     }
 
     scheduleCloudSyncForUser(rest.ownerId);
@@ -8193,89 +8270,121 @@ async function startServer(): Promise<void> {
     const restItems = db.menuItems.filter((i) => i.restaurantId === rest.id);
     const restCats = db.categories.filter((c) => c.restaurantId === rest.id);
 
-    const snapshots: OrderItemSnapshot[] = [];
-    let subtotal = 0;
-    let totalDiscount = 0;
+    function parseInboundOrderItems(
+      rest: Restaurant,
+      rawItems: unknown[],
+      restItems: MenuItem[],
+      restCats: MenuCategory[]
+    ): { snapshots: OrderItemSnapshot[]; subtotal: number; totalDiscount: number } {
+      const snapshots: OrderItemSnapshot[] = [];
+      let subtotal = 0;
+      let totalDiscount = 0;
 
-    for (const rawEntry of rawItems) {
-      if (!rawEntry || typeof rawEntry !== 'object') continue;
-      const entry = rawEntry as Record<string, unknown>;
-      const qty = Math.max(1, Math.min(99, Math.floor(Number(entry.quantity || entry.qty || 1))));
-      const itemId = sanitizeString(entry.itemId || entry.id, 60);
-      const extId = sanitizeString(entry.posExternalId || entry.externalId, 60);
-      const entryName = sanitizeString(entry.name || entry.title, 90);
-      const entryNameEn = sanitizeString(entry.nameEn, 90);
+      for (const rawEntry of rawItems) {
+        if (!rawEntry || typeof rawEntry !== 'object') continue;
+        const entry = rawEntry as Record<string, unknown>;
+        const qty = Math.max(1, Math.min(99, Math.floor(Number(entry.quantity || entry.qty || 1))));
+        const itemId = sanitizeString(entry.itemId || entry.id, 60);
+        const extId = sanitizeString(entry.posExternalId || entry.externalId, 60);
+        const entryName = sanitizeString(entry.name || entry.title, 90);
+        const entryNameEn = sanitizeString(entry.nameEn, 90);
+        const itemNotes = sanitizeString(entry.notes || entry.note || entry.modifiers, 160);
 
-      const matched = restItems.find(
-        (mi) =>
-          (itemId && mi.id === itemId) ||
-          (extId && mi.posExternalId === extId) ||
-          (entryName && (mi.name.toLowerCase() === entryName.toLowerCase() || mi.nameEn.toLowerCase() === entryName.toLowerCase()))
-      );
+        const matched = restItems.find(
+          (mi) =>
+            (itemId && mi.id === itemId) ||
+            (extId && mi.posExternalId === extId) ||
+            (entryName &&
+              (mi.name.toLowerCase() === entryName.toLowerCase() ||
+                mi.nameEn.toLowerCase() === entryName.toLowerCase()))
+        );
 
-      if (matched) {
-        const cat = restCats.find((c) => c.id === matched.categoryId);
-        const explicitPrice = Number(entry.unitPrice ?? entry.price);
-        const unitPrice =
-          Number.isFinite(explicitPrice) && explicitPrice > 0 && explicitPrice <= 100000
-            ? Number(explicitPrice.toFixed(2))
-            : matched.price;
-        const discPct =
-          entry.discountPercent !== undefined && Number.isFinite(Number(entry.discountPercent))
-            ? Math.min(95, Math.max(0, Math.round(Number(entry.discountPercent))))
-            : Number.isFinite(explicitPrice) && explicitPrice > 0
-            ? 0
-            : matched.discountPercent;
-        const finalUnitPrice = Number((unitPrice * (1 - discPct / 100)).toFixed(2));
-        const lineOriginal = Number((unitPrice * qty).toFixed(2));
-        const lineFinal = Number((finalUnitPrice * qty).toFixed(2));
-        subtotal += lineOriginal;
-        totalDiscount += Number((lineOriginal - lineFinal).toFixed(2));
+        if (matched) {
+          const cat = restCats.find((c) => c.id === matched.categoryId);
+          const explicitPrice = Number(entry.unitPrice ?? entry.price);
+          const unitPrice =
+            Number.isFinite(explicitPrice) && explicitPrice >= 0 && explicitPrice <= 100000
+              ? Number(explicitPrice.toFixed(2))
+              : matched.price;
+          const discPct =
+            entry.discountPercent !== undefined && Number.isFinite(Number(entry.discountPercent))
+              ? Math.min(95, Math.max(0, Math.round(Number(entry.discountPercent))))
+              : Number.isFinite(explicitPrice) && explicitPrice >= 0
+              ? 0
+              : matched.discountPercent;
+          const finalUnitPrice = Number((unitPrice * (1 - discPct / 100)).toFixed(2));
+          const lineOriginal = Number((unitPrice * qty).toFixed(2));
+          const lineFinal = Number((finalUnitPrice * qty).toFixed(2));
+          subtotal += lineOriginal;
+          totalDiscount += Number((lineOriginal - lineFinal).toFixed(2));
 
-        snapshots.push({
-          itemId: matched.id,
-          categoryId: matched.categoryId,
-          kitchenDepartmentId: matched.kitchenDepartmentId || cat?.kitchenDepartmentId || undefined,
-          name: entryName || matched.name,
-          nameEn: entryNameEn || matched.nameEn,
-          quantity: qty,
-          unitPrice,
-          discountPercent: discPct,
-          finalUnitPrice,
-          lineTotal: lineFinal,
-        });
-      } else if (entryName) {
-        const unitPriceRaw = Number(entry.unitPrice ?? entry.price);
-        const unitPrice =
-          Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw <= 100000
-            ? Number(unitPriceRaw.toFixed(2))
-            : 0;
-        const lineFinal = Number((unitPrice * qty).toFixed(2));
-        subtotal += lineFinal;
-        const rawCatId = sanitizeString(entry.categoryId, 60);
-        const matchedCat = rawCatId ? restCats.find((c) => c.id === rawCatId) : undefined;
-        const rawDeptId = sanitizeString(entry.kitchenDepartmentId, 60);
-        const validDeptId =
-          rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
-            ? rawDeptId
-            : matchedCat?.kitchenDepartmentId;
-        snapshots.push({
-          itemId: itemId || `pos_custom_${crypto.randomUUID().slice(0, 6)}`,
-          categoryId: matchedCat?.id,
-          kitchenDepartmentId: validDeptId || undefined,
-          name: entryName,
-          nameEn: entryNameEn || entryName,
-          quantity: qty,
-          unitPrice,
-          discountPercent: 0,
-          finalUnitPrice: unitPrice,
-          lineTotal: lineFinal,
-        });
+          snapshots.push({
+            itemId: matched.id,
+            categoryId: matched.categoryId,
+            kitchenDepartmentId: matched.kitchenDepartmentId || cat?.kitchenDepartmentId || undefined,
+            name: entryName || matched.name,
+            nameEn: entryNameEn || matched.nameEn,
+            quantity: qty,
+            unitPrice,
+            discountPercent: discPct,
+            finalUnitPrice,
+            lineTotal: lineFinal,
+            notes: itemNotes || undefined,
+          });
+        } else if (entryName) {
+          const unitPriceRaw = Number(entry.unitPrice ?? entry.price);
+          const unitPrice =
+            Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw <= 100000
+              ? Number(unitPriceRaw.toFixed(2))
+              : 0;
+          const lineFinal = Number((unitPrice * qty).toFixed(2));
+          subtotal += lineFinal;
+          const rawCatId = sanitizeString(entry.categoryId, 60);
+          const matchedCat = rawCatId ? restCats.find((c) => c.id === rawCatId) : undefined;
+          const rawDeptId = sanitizeString(entry.kitchenDepartmentId, 60);
+          const validDeptId =
+            rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
+              ? rawDeptId
+              : matchedCat?.kitchenDepartmentId;
+          snapshots.push({
+            itemId: itemId || `pos_custom_${crypto.randomUUID().slice(0, 6)}`,
+            categoryId: matchedCat?.id,
+            kitchenDepartmentId: validDeptId || undefined,
+            name: entryName,
+            nameEn: entryNameEn || entryName,
+            quantity: qty,
+            unitPrice,
+            discountPercent: 0,
+            finalUnitPrice: unitPrice,
+            lineTotal: lineFinal,
+            notes: itemNotes || undefined,
+          });
+        }
       }
+      return { snapshots, subtotal, totalDiscount };
     }
+
+    const parsedOrderItems = parseInboundOrderItems(rest, rawItems, restItems, restCats);
+    const snapshots = parsedOrderItems.snapshots;
+    let subtotal = parsedOrderItems.subtotal;
+    let totalDiscount = parsedOrderItems.totalDiscount;
 
     if (snapshots.length === 0) {
       return { ok: false, statusCode: 400, error: 'No valid order items provided.' };
+    }
+
+    const explicitSubtotal = Number(ordData.subtotal);
+    if (ordData.subtotal !== undefined && Number.isFinite(explicitSubtotal) && explicitSubtotal >= 0 && explicitSubtotal <= 1000000) {
+      subtotal = Number(explicitSubtotal.toFixed(2));
+    }
+    const explicitDiscount = Number(ordData.totalDiscount ?? ordData.discount);
+    if (
+      (ordData.totalDiscount !== undefined || ordData.discount !== undefined) &&
+      Number.isFinite(explicitDiscount) &&
+      explicitDiscount >= 0 &&
+      explicitDiscount <= 1000000
+    ) {
+      totalDiscount = Number(explicitDiscount.toFixed(2));
     }
 
     const delivFeeRaw = Number(ordData.deliveryFee);
@@ -8283,20 +8392,21 @@ async function startServer(): Promise<void> {
       fulfillmentType === 'delivery' && Number.isFinite(delivFeeRaw) && delivFeeRaw >= 0 && delivFeeRaw <= 1000
         ? Number(delivFeeRaw.toFixed(2))
         : 0;
-    const grandTotal = Number(Math.max(0, subtotal - totalDiscount + deliveryFee).toFixed(2));
+    let grandTotal = Number(Math.max(0, subtotal - totalDiscount + deliveryFee).toFixed(2));
+    const explicitGrandTotal = Number(ordData.grandTotal ?? ordData.total);
+    if (
+      (ordData.grandTotal !== undefined || ordData.total !== undefined) &&
+      Number.isFinite(explicitGrandTotal) &&
+      explicitGrandTotal >= 0 &&
+      explicitGrandTotal <= 1000000
+    ) {
+      grandTotal = Number(explicitGrandTotal.toFixed(2));
+    }
     const now = new Date().toISOString();
 
     const createdOrder = await mutateDb((draft) => {
       const restDraft = draft.restaurants.find((r) => r.id === rest.id)!;
-      const existingSeq = draft.orders
-        .filter((o) => o.restaurantId === rest.id)
-        .reduce((max, o) => {
-          const n = Number.parseInt(String(o.orderNumber || '').replace(/[^\d]/g, ''), 10);
-          return Number.isFinite(n) && n > max ? n : max;
-        }, 0);
-      const seqNum = Math.max(restDraft.nextOrderSeq || 1, existingSeq + 1);
-      restDraft.nextOrderSeq = seqNum + 1;
-      const orderNumber = String(seqNum);
+      const orderNumber = allocateRestaurantOrderNumber(draft.orders, restDraft);
       const invoiceNumber = generateInvoiceNumber(restDraft, { orderNumber } as CustomerOrder);
 
       const newOrder: CustomerOrder = {
@@ -8324,6 +8434,7 @@ async function startServer(): Promise<void> {
         acceptedAt: statusNorm !== 'pending' && statusNorm !== 'cancelled' ? now : undefined,
         completedAt: statusNorm === 'completed' ? now : undefined,
         cancelledAt: statusNorm === 'cancelled' ? now : undefined,
+        updatedAt: now,
         createdAt: now,
       };
 
@@ -8333,7 +8444,7 @@ async function startServer(): Promise<void> {
         restaurantId: rest.id,
         type: 'order',
         title: `طلب وارد من الكاشير POS #${orderNumber}`,
-        message: `${customerName} — ${rest.currency}${grandTotal.toFixed(2)}`,
+        message: `${customerName} — ${snapshots.length} صنف — ${rest.currency}${grandTotal.toFixed(2)}`,
         read: false,
         refId: newOrder.id,
         createdAt: now,
@@ -8346,7 +8457,14 @@ async function startServer(): Promise<void> {
         refId: newOrder.id,
         refNumber: newOrder.orderNumber,
         status: 'success',
-        payloadSnapshot: JSON.stringify({ posExternalOrderId, itemsCount: snapshots.length, grandTotal }),
+        httpStatus: 201,
+        payloadSnapshot: JSON.stringify({
+          summary: `#${newOrder.orderNumber} | ${customerName} | ${rest.currency}${grandTotal.toFixed(2)} | ${snapshots.length} items`,
+          posExternalOrderId,
+          itemsCount: snapshots.length,
+          grandTotal,
+          notes: deliveryNotes || undefined,
+        }),
       });
 
       if (ordData.skipAutoPrint !== true) {
@@ -8364,6 +8482,312 @@ async function startServer(): Promise<void> {
     return { ok: true, statusCode: 201, order: createdOrder };
   }
 
+  async function updateOrderFromInboundPos(params: {
+    restaurant: Restaurant;
+    rawPayload: Record<string, unknown>;
+    orderLookupOverride?: string;
+  }): Promise<{ ok: boolean; statusCode: number; error?: string; order?: CustomerOrder }> {
+    const rest = params.restaurant;
+    const root = params.rawPayload || {};
+    const ordData =
+      root.order && typeof root.order === 'object' ? (root.order as Record<string, unknown>) : root;
+
+    const lookupId = sanitizeString(
+      params.orderLookupOverride ||
+        ordData.orderId ||
+        ordData.id ||
+        ordData.orderNumber ||
+        root.orderId ||
+        root.orderNumber,
+      60
+    );
+    const extId = sanitizeString(
+      ordData.posExternalOrderId ||
+        ordData.externalOrderId ||
+        ordData.externalId ||
+        root.posExternalOrderId ||
+        root.externalOrderId,
+      80
+    );
+
+    if (!lookupId && !extId) {
+      return { ok: false, statusCode: 400, error: 'Missing orderId, orderNumber, or posExternalOrderId.' };
+    }
+
+    const db = readDb();
+    const existing = db.orders.find(
+      (o) =>
+        o.restaurantId === rest.id &&
+        ((lookupId && (o.id === lookupId || o.orderNumber === lookupId)) ||
+          (extId && o.posExternalOrderId === extId))
+    );
+    if (!existing) {
+      return { ok: false, statusCode: 404, error: 'Order not found for this restaurant.' };
+    }
+    if (existing.status === 'cancelled') {
+      return { ok: false, statusCode: 409, error: 'Order is already cancelled and locked.' };
+    }
+    if (existing.status === 'completed') {
+      return { ok: false, statusCode: 409, error: 'Order is already completed and locked.' };
+    }
+
+    const rawItems = Array.isArray(ordData.items) ? ordData.items : null;
+    let nextSnapshots: OrderItemSnapshot[] | null = null;
+    let computedSubtotal = existing.subtotal;
+    let computedDiscount = existing.totalDiscount;
+
+    if (rawItems) {
+      const restItems = db.menuItems.filter((i) => i.restaurantId === rest.id);
+      const restCats = db.categories.filter((c) => c.restaurantId === rest.id);
+      const builtSnapshots: OrderItemSnapshot[] = [];
+      let sub = 0;
+      let disc = 0;
+
+      for (const rawEntry of rawItems.slice(0, 80)) {
+        if (!rawEntry || typeof rawEntry !== 'object') continue;
+        const entry = rawEntry as Record<string, unknown>;
+        const qty = Math.max(1, Math.min(99, Math.floor(Number(entry.quantity || entry.qty || 1))));
+        const itemId = sanitizeString(entry.itemId || entry.id, 60);
+        const itemExtId = sanitizeString(entry.posExternalId || entry.externalId, 60);
+        const entryName = sanitizeString(entry.name || entry.title, 90);
+        const entryNameEn = sanitizeString(entry.nameEn, 90);
+        const itemNotes = sanitizeString(entry.notes || entry.note || entry.modifiers, 160);
+
+        const matched = restItems.find(
+          (mi) =>
+            (itemId && mi.id === itemId) ||
+            (itemExtId && mi.posExternalId === itemExtId) ||
+            (entryName &&
+              (mi.name.toLowerCase() === entryName.toLowerCase() ||
+                mi.nameEn.toLowerCase() === entryName.toLowerCase()))
+        );
+
+        if (matched) {
+          const cat = restCats.find((c) => c.id === matched.categoryId);
+          const explicitPrice = Number(entry.unitPrice ?? entry.price);
+          const unitPrice =
+            Number.isFinite(explicitPrice) && explicitPrice >= 0 && explicitPrice <= 100000
+              ? Number(explicitPrice.toFixed(2))
+              : matched.price;
+          const discPct =
+            entry.discountPercent !== undefined && Number.isFinite(Number(entry.discountPercent))
+              ? Math.min(95, Math.max(0, Math.round(Number(entry.discountPercent))))
+              : Number.isFinite(explicitPrice) && explicitPrice >= 0
+              ? 0
+              : matched.discountPercent;
+          const finalUnitPrice = Number((unitPrice * (1 - discPct / 100)).toFixed(2));
+          const lineOriginal = Number((unitPrice * qty).toFixed(2));
+          const lineFinal = Number((finalUnitPrice * qty).toFixed(2));
+          sub += lineOriginal;
+          disc += Number((lineOriginal - lineFinal).toFixed(2));
+          builtSnapshots.push({
+            itemId: matched.id,
+            categoryId: matched.categoryId,
+            kitchenDepartmentId: matched.kitchenDepartmentId || cat?.kitchenDepartmentId || undefined,
+            name: entryName || matched.name,
+            nameEn: entryNameEn || matched.nameEn,
+            quantity: qty,
+            unitPrice,
+            discountPercent: discPct,
+            finalUnitPrice,
+            lineTotal: lineFinal,
+            notes: itemNotes || undefined,
+          });
+        } else if (entryName) {
+          const unitPriceRaw = Number(entry.unitPrice ?? entry.price);
+          const unitPrice =
+            Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw <= 100000
+              ? Number(unitPriceRaw.toFixed(2))
+              : 0;
+          const lineFinal = Number((unitPrice * qty).toFixed(2));
+          sub += lineFinal;
+          const rawCatId = sanitizeString(entry.categoryId, 60);
+          const matchedCat = rawCatId ? restCats.find((c) => c.id === rawCatId) : undefined;
+          const rawDeptId = sanitizeString(entry.kitchenDepartmentId, 60);
+          const validDeptId =
+            rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
+              ? rawDeptId
+              : matchedCat?.kitchenDepartmentId;
+          builtSnapshots.push({
+            itemId: itemId || `pos_custom_${crypto.randomUUID().slice(0, 6)}`,
+            categoryId: matchedCat?.id,
+            kitchenDepartmentId: validDeptId || undefined,
+            name: entryName,
+            nameEn: entryNameEn || entryName,
+            quantity: qty,
+            unitPrice,
+            discountPercent: 0,
+            finalUnitPrice: unitPrice,
+            lineTotal: lineFinal,
+            notes: itemNotes || undefined,
+          });
+        }
+      }
+      if (builtSnapshots.length === 0) {
+        return { ok: false, statusCode: 400, error: 'Order items array cannot be empty when updating items.' };
+      }
+      nextSnapshots = builtSnapshots;
+      computedSubtotal = Number(sub.toFixed(2));
+      computedDiscount = Number(disc.toFixed(2));
+    }
+
+    const nextStatus = ordData.status !== undefined ? normalizePosOrderStatus(ordData.status) : null;
+    if (ordData.status !== undefined && !nextStatus) {
+      return { ok: false, statusCode: 400, error: 'Invalid order status in update payload.' };
+    }
+
+    const customerObj =
+      ordData.customer && typeof ordData.customer === 'object'
+        ? (ordData.customer as Record<string, unknown>)
+        : {};
+    const deliveryObj =
+      ordData.delivery && typeof ordData.delivery === 'object'
+        ? (ordData.delivery as Record<string, unknown>)
+        : {};
+
+    const now = new Date().toISOString();
+    const updatedOrder = await mutateDb((draft) => {
+      const ord = draft.orders.find((o) => o.id === existing.id)!;
+      if (ord.status === 'cancelled' || ord.status === 'completed') return ord;
+
+      if (!ord.invoiceNumber) ord.invoiceNumber = generateInvoiceNumber(rest, ord);
+      if (extId) ord.posExternalOrderId = extId;
+      ord.posSyncStatus = 'synced';
+      ord.updatedAt = now;
+
+      const fulfillmentRaw = sanitizeString(ordData.fulfillmentType || ordData.orderType, 24).toLowerCase();
+      if (fulfillmentRaw === 'delivery' || fulfillmentRaw === 'pickup' || fulfillmentRaw === 'dine_in') {
+        ord.fulfillmentType = fulfillmentRaw;
+      }
+      if (ordData.tableNumber !== undefined || ordData.table !== undefined) {
+        ord.tableNumber = sanitizeString(ordData.tableNumber || ordData.table, 20) || undefined;
+      }
+      if (ordData.customerName !== undefined || customerObj.name !== undefined) {
+        const cn = sanitizeString(ordData.customerName || customerObj.name, 80);
+        if (cn) ord.customerName = cn;
+      }
+      if (ordData.customerPhone !== undefined || customerObj.phone !== undefined) {
+        const cp = sanitizeString(ordData.customerPhone || customerObj.phone, 32);
+        if (cp) ord.customerPhone = cp;
+      }
+      if (ordData.notes !== undefined || ordData.deliveryNotes !== undefined || deliveryObj.notes !== undefined) {
+        ord.deliveryNotes =
+          sanitizeString(ordData.notes ?? ordData.deliveryNotes ?? deliveryObj.notes, 240) || undefined;
+      }
+      if (ordData.deliveryLocation !== undefined || deliveryObj.location !== undefined || ordData.address !== undefined) {
+        ord.deliveryLocation =
+          sanitizeString(ordData.deliveryLocation ?? deliveryObj.location ?? ordData.address, 240) || undefined;
+      }
+      if (ordData.buildingName !== undefined || deliveryObj.buildingName !== undefined) {
+        ord.buildingName = sanitizeString(ordData.buildingName ?? deliveryObj.buildingName, 140) || undefined;
+      }
+      if (ordData.paymentMethod !== undefined || (ordData.payment as Record<string, unknown> | undefined)?.method !== undefined) {
+        const pm = sanitizeString(
+          ordData.paymentMethod || (ordData.payment as Record<string, unknown> | undefined)?.method,
+          24
+        ).toLowerCase();
+        ord.paymentMethod = pm === 'card' || pm === 'card_pos' ? 'card_pos' : 'cash';
+      }
+
+      if (nextSnapshots) {
+        ord.items = nextSnapshots;
+        ord.subtotal = computedSubtotal;
+        ord.totalDiscount = computedDiscount;
+      }
+      if (ordData.subtotal !== undefined && Number.isFinite(Number(ordData.subtotal)) && Number(ordData.subtotal) >= 0) {
+        ord.subtotal = Number(Number(ordData.subtotal).toFixed(2));
+      }
+      if (
+        (ordData.totalDiscount !== undefined || ordData.discount !== undefined) &&
+        Number.isFinite(Number(ordData.totalDiscount ?? ordData.discount)) &&
+        Number(ordData.totalDiscount ?? ordData.discount) >= 0
+      ) {
+        ord.totalDiscount = Number(Number(ordData.totalDiscount ?? ordData.discount).toFixed(2));
+      }
+      if (ordData.deliveryFee !== undefined && Number.isFinite(Number(ordData.deliveryFee)) && Number(ordData.deliveryFee) >= 0) {
+        ord.deliveryFee = Number(Number(ordData.deliveryFee).toFixed(2));
+      }
+
+      if (
+        (ordData.grandTotal !== undefined || ordData.total !== undefined) &&
+        Number.isFinite(Number(ordData.grandTotal ?? ordData.total)) &&
+        Number(ordData.grandTotal ?? ordData.total) >= 0
+      ) {
+        ord.grandTotal = Number(Number(ordData.grandTotal ?? ordData.total).toFixed(2));
+      } else if (nextSnapshots || ordData.subtotal !== undefined || ordData.totalDiscount !== undefined || ordData.discount !== undefined || ordData.deliveryFee !== undefined) {
+        ord.grandTotal = Number(Math.max(0, ord.subtotal - ord.totalDiscount + ord.deliveryFee).toFixed(2));
+      }
+
+      if (nextStatus) {
+        ord.status = nextStatus;
+        if (
+          (nextStatus === 'accepted' ||
+            nextStatus === 'preparing' ||
+            nextStatus === 'ready' ||
+            nextStatus === 'out_for_delivery' ||
+            nextStatus === 'completed') &&
+          !ord.acceptedAt
+        ) {
+          ord.acceptedAt = now;
+        }
+        if (nextStatus === 'out_for_delivery' && !ord.outForDeliveryAt) {
+          ord.outForDeliveryAt = now;
+        }
+        if (nextStatus === 'completed' && !ord.completedAt) {
+          ord.completedAt = now;
+        }
+        if (nextStatus === 'cancelled') {
+          ord.cancelledAt = now;
+          ord.cancelledByRole = 'pos_cashier';
+          ord.cancelledByName = sanitizeString(ordData.actorName || ordData.cashierName || root.actorName || root.cashierName, 60) || 'POS Cashier';
+        }
+      }
+
+      draft.notifications.push({
+        id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
+        restaurantId: rest.id,
+        type: 'order',
+        title:
+          nextStatus === 'cancelled'
+            ? `إلغاء طلب من الكاشير POS #${ord.orderNumber}`
+            : `تحديث تفاصيل طلب من الكاشير POS #${ord.orderNumber}`,
+        message: `${ord.customerName} — ${ord.items.length} صنف — ${rest.currency}${ord.grandTotal.toFixed(2)}`,
+        read: false,
+        refId: ord.id,
+        createdAt: now,
+      });
+
+      recordInboundOrFilePosLog(draft, {
+        restaurantId: rest.id,
+        eventType: nextStatus === 'cancelled' ? 'order.cancelled' : 'order.updated',
+        direction: 'inbound',
+        refId: ord.id,
+        refNumber: ord.orderNumber,
+        status: 'success',
+        httpStatus: 200,
+        payloadSnapshot: JSON.stringify({
+          summary: `#${ord.orderNumber} (${ord.status}) | ${ord.customerName} | ${rest.currency}${ord.grandTotal.toFixed(2)} | ${ord.items.length} items`,
+          posExternalOrderId: ord.posExternalOrderId,
+          itemsCount: ord.items.length,
+          grandTotal: ord.grandTotal,
+          notes: ord.deliveryNotes || undefined,
+        }),
+      });
+
+      if (ordData.reprintKitchen === true) {
+        const restDraft = draft.restaurants.find((r) => r.id === rest.id)!;
+        queueKitchenDepartmentPrintJobs(draft, restDraft, ord, {
+          mode: 'reprint',
+        });
+      }
+
+      return ord;
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    return { ok: true, statusCode: 200, order: updatedOrder };
+  }
+
   app.get('/api/pos/v1/orders', requirePosAuth, (req: PosAuthedRequest, res) => {
     const rest = req.posRestaurant!;
     const db = readDb();
@@ -8375,6 +8799,22 @@ async function startServer(): Promise<void> {
     res.json({ restaurantId: rest.id, orders });
   });
 
+  app.get('/api/pos/v1/orders/:orderId', requirePosAuth, (req: PosAuthedRequest, res) => {
+    const rest = req.posRestaurant!;
+    const lookupId = sanitizeString(req.params.orderId, 60);
+    const db = readDb();
+    const order = db.orders.find(
+      (o) =>
+        o.restaurantId === rest.id &&
+        (o.id === lookupId || o.orderNumber === lookupId || o.posExternalOrderId === lookupId)
+    );
+    if (!order) {
+      res.status(404).json({ error: 'Order not found for this restaurant.' });
+      return;
+    }
+    res.json({ restaurantId: rest.id, order });
+  });
+
   app.post('/api/pos/v1/orders', requirePosAuth, async (req: PosAuthedRequest, res) => {
     const rest = req.posRestaurant!;
     const result = await createOrderFromInboundPos({
@@ -8382,6 +8822,16 @@ async function startServer(): Promise<void> {
       rawPayload: (req.body || {}) as Record<string, unknown>,
     });
     if (!result.ok) {
+      await mutateDb((draft) => {
+        recordInboundOrFilePosLog(draft, {
+          restaurantId: rest.id,
+          eventType: 'order.created',
+          direction: 'inbound',
+          status: 'failed',
+          httpStatus: result.statusCode,
+          errorMessage: result.error || 'Inbound POS order creation failed.',
+        });
+      });
       res.status(result.statusCode).json({ error: result.error });
       return;
     }
@@ -8391,6 +8841,35 @@ async function startServer(): Promise<void> {
       order: result.order,
     });
   });
+
+  async function handleRestOrderUpdate(req: PosAuthedRequest, res: Response) {
+    const rest = req.posRestaurant!;
+    const lookupId = sanitizeString(req.params.orderId, 60);
+    const result = await updateOrderFromInboundPos({
+      restaurant: rest,
+      rawPayload: (req.body || {}) as Record<string, unknown>,
+      orderLookupOverride: lookupId,
+    });
+    if (!result.ok) {
+      await mutateDb((draft) => {
+        recordInboundOrFilePosLog(draft, {
+          restaurantId: rest.id,
+          eventType: 'order.updated',
+          direction: 'inbound',
+          refNumber: lookupId,
+          status: 'failed',
+          httpStatus: result.statusCode,
+          errorMessage: result.error || 'Failed to update order from POS.',
+        });
+      });
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, order: result.order });
+  }
+
+  app.patch('/api/pos/v1/orders/:orderId', requirePosAuth, handleRestOrderUpdate);
+  app.put('/api/pos/v1/orders/:orderId', requirePosAuth, handleRestOrderUpdate);
 
   app.get('/api/pos/v1/invoices', requirePosAuth, (req: PosAuthedRequest, res) => {
     const rest = req.posRestaurant!;
@@ -8444,6 +8923,7 @@ async function startServer(): Promise<void> {
       if (!ord.invoiceNumber) ord.invoiceNumber = generateInvoiceNumber(params.restaurant, ord);
       if (params.posExternalOrderId) ord.posExternalOrderId = params.posExternalOrderId;
       ord.posSyncStatus = 'synced';
+      ord.updatedAt = now;
       if (
         (params.nextStatus === 'accepted' ||
           params.nextStatus === 'preparing' ||
@@ -8465,6 +8945,19 @@ async function startServer(): Promise<void> {
         ord.cancelledByRole = 'pos_cashier';
         ord.cancelledByName = params.actorName || 'POS Cashier';
       }
+      draft.notifications.push({
+        id: `ntf_${crypto.randomUUID().slice(0, 8)}`,
+        restaurantId: params.restaurant.id,
+        type: 'order',
+        title:
+          params.nextStatus === 'cancelled'
+            ? `إلغاء طلب من الكاشير POS #${ord.orderNumber}`
+            : `تحديث حالة الطلب من POS #${ord.orderNumber}`,
+        message: `${ord.customerName} — ${params.nextStatus} — ${params.restaurant.currency}${ord.grandTotal.toFixed(2)}`,
+        read: false,
+        refId: ord.id,
+        createdAt: now,
+      });
       recordInboundOrFilePosLog(draft, {
         restaurantId: params.restaurant.id,
         eventType: params.nextStatus === 'cancelled' ? 'order.cancelled' : 'order.status',
@@ -8472,6 +8965,11 @@ async function startServer(): Promise<void> {
         refId: ord.id,
         refNumber: ord.orderNumber,
         status: 'success',
+        httpStatus: 200,
+        payloadSnapshot: JSON.stringify({
+          summary: `#${ord.orderNumber} -> ${params.nextStatus} | ${ord.customerName} | ${params.restaurant.currency}${ord.grandTotal.toFixed(2)}`,
+          status: params.nextStatus,
+        }),
       });
       return ord;
     });
@@ -8496,6 +8994,17 @@ async function startServer(): Promise<void> {
       actorName: sanitizeString(req.body?.actorName, 60) || undefined,
     });
     if (!result.ok) {
+      await mutateDb((draft) => {
+        recordInboundOrFilePosLog(draft, {
+          restaurantId: rest.id,
+          eventType: nextStatus === 'cancelled' ? 'order.cancelled' : 'order.status',
+          direction: 'inbound',
+          refNumber: orderLookupId,
+          status: 'failed',
+          httpStatus: result.statusCode,
+          errorMessage: result.error,
+        });
+      });
       res.status(result.statusCode).json({ error: result.error });
       return;
     }
@@ -8513,6 +9022,17 @@ async function startServer(): Promise<void> {
       actorName: sanitizeString(req.body?.cashierName || req.body?.actorName, 60) || 'POS Cashier',
     });
     if (!result.ok) {
+      await mutateDb((draft) => {
+        recordInboundOrFilePosLog(draft, {
+          restaurantId: rest.id,
+          eventType: 'order.cancelled',
+          direction: 'inbound',
+          refNumber: orderLookupId,
+          status: 'failed',
+          httpStatus: result.statusCode,
+          errorMessage: result.error,
+        });
+      });
       res.status(result.statusCode).json({ error: result.error });
       return;
     }
@@ -8533,6 +9053,16 @@ async function startServer(): Promise<void> {
         rawPayload: (req.body || {}) as Record<string, unknown>,
       });
       if (!result.ok) {
+        await mutateDb((draft) => {
+          recordInboundOrFilePosLog(draft, {
+            restaurantId: rest.id,
+            eventType: 'order.created',
+            direction: 'inbound',
+            status: 'failed',
+            httpStatus: result.statusCode,
+            errorMessage: result.error || 'Inbound order.create validation failed.',
+          });
+        });
         res.status(result.statusCode).json({ error: result.error });
         return;
       }
@@ -8545,6 +9075,30 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (ev === 'order.update' || ev === 'order.updated' || ev === 'order.edit') {
+      const result = await updateOrderFromInboundPos({
+        restaurant: rest,
+        rawPayload: (req.body || {}) as Record<string, unknown>,
+      });
+      if (!result.ok) {
+        await mutateDb((draft) => {
+          recordInboundOrFilePosLog(draft, {
+            restaurantId: rest.id,
+            eventType: 'order.updated',
+            direction: 'inbound',
+            refNumber: sanitizeString(req.body?.orderNumber || req.body?.orderId, 40) || undefined,
+            status: 'failed',
+            httpStatus: result.statusCode,
+            errorMessage: result.error || 'Inbound order.update failed.',
+          });
+        });
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, event: ev, order: result.order });
+      return;
+    }
+
     if (ev === 'menu.update' || ev === 'menu.sync' || ev === 'menu.availability') {
       const rawItems = Array.isArray(req.body?.items)
         ? req.body.items
@@ -8552,6 +9106,16 @@ async function startServer(): Promise<void> {
         ? [req.body]
         : [];
       if (rawItems.length === 0) {
+        await mutateDb((draft) => {
+          recordInboundOrFilePosLog(draft, {
+            restaurantId: rest.id,
+            eventType: 'menu.sync',
+            direction: 'inbound',
+            status: 'failed',
+            httpStatus: 400,
+            errorMessage: 'Missing items array or itemId for menu update event.',
+          });
+        });
         res.status(400).json({ error: 'Missing items array or itemId for menu update event.' });
         return;
       }
@@ -8586,6 +9150,7 @@ async function startServer(): Promise<void> {
           direction: 'inbound',
           refNumber: `${count} ITEMS`,
           status: 'success',
+          httpStatus: 200,
         });
         return count;
       });
@@ -8595,12 +9160,26 @@ async function startServer(): Promise<void> {
     }
 
     if (ev === 'order.status' || ev === 'order.cancel' || ev === 'order.cancelled') {
-      const orderId = sanitizeString(req.body?.orderId || req.body?.orderNumber, 60);
+      const orderId = sanitizeString(
+        req.body?.orderId || req.body?.orderNumber || req.body?.posExternalOrderId || req.body?.externalOrderId,
+        60
+      );
       const nextStatus =
         ev === 'order.cancel' || ev === 'order.cancelled'
           ? 'cancelled'
           : normalizePosOrderStatus(req.body?.status);
       if (!orderId || !nextStatus) {
+        await mutateDb((draft) => {
+          recordInboundOrFilePosLog(draft, {
+            restaurantId: rest.id,
+            eventType: ev === 'order.cancel' || ev === 'order.cancelled' ? 'order.cancelled' : 'order.status',
+            direction: 'inbound',
+            refNumber: orderId || undefined,
+            status: 'failed',
+            httpStatus: 400,
+            errorMessage: 'Missing orderId/orderNumber or valid status.',
+          });
+        });
         res.status(400).json({ error: 'Missing orderId/orderNumber or valid status.' });
         return;
       }
@@ -8608,10 +9187,21 @@ async function startServer(): Promise<void> {
         restaurant: rest,
         orderLookupId: orderId,
         nextStatus,
-        posExternalOrderId: sanitizeString(req.body?.posExternalOrderId, 80) || undefined,
+        posExternalOrderId: sanitizeString(req.body?.posExternalOrderId || req.body?.externalOrderId, 80) || undefined,
         actorName: sanitizeString(req.body?.actorName || req.body?.cashierName, 60) || undefined,
       });
       if (!result.ok) {
+        await mutateDb((draft) => {
+          recordInboundOrFilePosLog(draft, {
+            restaurantId: rest.id,
+            eventType: nextStatus === 'cancelled' ? 'order.cancelled' : 'order.status',
+            direction: 'inbound',
+            refNumber: orderId,
+            status: 'failed',
+            httpStatus: result.statusCode,
+            errorMessage: result.error,
+          });
+        });
         res.status(result.statusCode).json({ error: result.error });
         return;
       }
@@ -8619,6 +9209,16 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    await mutateDb((draft) => {
+      recordInboundOrFilePosLog(draft, {
+        restaurantId: rest.id,
+        eventType: 'order.updated',
+        direction: 'inbound',
+        status: 'failed',
+        httpStatus: 400,
+        errorMessage: `Unsupported inbound POS event type: ${ev || '(empty)'}`,
+      });
+    });
     res.status(400).json({ error: 'Unsupported inbound POS event type.' });
   });
 
@@ -8809,35 +9409,55 @@ async function startServer(): Promise<void> {
     );
   });
 
-  app.get(['/api/promo-ad-video', '/api/promo-video'], (req, res) => {
+  app.get(['/api/promo-ad-video', '/api/promo-video', '/api/promo-ad-video-1'], (req, res) => {
     sendMp4VideoResponse(
       req,
       res,
-      'menu-plus-promo-ad.mp4',
-      'MenuPlus-Promo-Ad-30s.mp4',
-      'الفيديو الإعلاني الترويجي غير متوفر حالياً.'
+      'menu-plus-promo-ad-1.mp4',
+      'MenuPlus-Promo-Ad-1-30s.mp4',
+      'الفيديو الإعلاني الترويجي الأول غير متوفر حالياً.'
     );
   });
 
-  app.get(['/promo-ad', '/promo-ad/', '/promo-video', '/promo-video/', '/promo-ad-video'], (req, res) => {
-    const origin = resolvePosPublicOrigin(req);
-    const mp4Url = `${origin}/api/promo-ad-video`;
-    const downloadUrl = `${origin}/api/promo-ad-video?download=1`;
-    res.status(200).type('html').send(`<!doctype html>
+  app.get(['/api/promo-ad-video-2'], (req, res) => {
+    sendMp4VideoResponse(
+      req,
+      res,
+      'menu-plus-promo-ad-2.mp4',
+      'MenuPlus-Promo-Ad-2-30s.mp4',
+      'الفيديو الإعلاني الترويجي الثاني غير متوفر حالياً.'
+    );
+  });
+
+  const renderSinglePromoPageHtml = (origin: string, adNum: 1 | 2) => {
+    const mp4Path = adNum === 1 ? '/api/promo-ad-video-1' : '/api/promo-ad-video-2';
+    const mp4Url = `${origin}${mp4Path}`;
+    const downloadUrl = `${mp4Url}?download=1`;
+    const fileName = `MenuPlus-Promo-Ad-${adNum}-30s.mp4`;
+    const otherNum = adNum === 1 ? 2 : 1;
+    const title =
+      adNum === 1
+        ? 'الإعلان الأول (30 ثانية): المنيو الرقمي QR والطلبات بدون عمولة'
+        : 'الإعلان الثاني (30 ثانية): الطابعات الحرارية وربط الكاشير POS';
+    const subtitle =
+      adNum === 1
+        ? 'بصوت عربي رجولي واضح جداً — مثالي لإعلانات فيسبوك، إنستغرام، X، وتيك توك لاستقطاب أصحاب المطاعم.'
+        : 'بصوت عربي رجولي واضح جداً — يبرز سرعة الطباعة التلقائية لأقسام المطبخ وربط أنظمة الكاشير وفروع المطعم.';
+    return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Menu Plus — الفيديو الترويجي الرسمي (30 ثانية)</title>
-  <meta property="og:title" content="Menu Plus — منظومة إدارة المطاعم والكاشير والمنيو الرقمي" />
-  <meta property="og:description" content="منيو QR فاخر، طلبات وتوصيل GPS، حجز طاولات، طباعة حرارية، وربط أنظمة POS." />
+  <title>Menu Plus — ${title}</title>
+  <meta property="og:title" content="Menu Plus — ${title}" />
+  <meta property="og:description" content="${subtitle}" />
   <meta property="og:video" content="${mp4Url}" />
   <meta property="og:video:type" content="video/mp4" />
   <style>
     body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#090807; color:#F5EFE6; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
-    .card { width:100%; max-width:860px; background:#12100E; border:1px solid rgba(212,175,106,0.45); border-radius:20px; padding:24px; box-shadow:0 24px 60px rgba(0,0,0,0.65); }
+    .card { width:100%; max-width:900px; background:#12100E; border:1px solid rgba(212,175,106,0.45); border-radius:20px; padding:24px; box-shadow:0 24px 60px rgba(0,0,0,0.65); }
     .badge { display:inline-block; background:rgba(212,175,106,0.15); color:#D4AF6A; border:1px solid rgba(212,175,106,0.4); border-radius:999px; padding:5px 14px; font-size:12px; font-weight:700; margin-bottom:12px; }
-    h1 { margin:0 0 8px; font-size:22px; color:#F5EFE6; }
+    h1 { margin:0 0 8px; font-size:21px; color:#F5EFE6; }
     p { margin:0 0 18px; font-size:14px; color:#A89D8D; line-height:1.6; }
     video { width:100%; aspect-ratio:16/9; border-radius:14px; background:#000; border:1px solid #29231B; display:block; }
     .actions { display:flex; flex-wrap:wrap; gap:12px; margin-top:18px; align-items:center; }
@@ -8848,13 +9468,90 @@ async function startServer(): Promise<void> {
 </head>
 <body>
   <div class="card">
-    <span class="badge">Menu Plus · فيديو إعلاني رسمي 30 ثانية (MP4)</span>
-    <h1>منصة Menu Plus — حوّل مطعمك إلى منظومة ذكية متكاملة</h1>
-    <p>فيديو ترويجي جاهز للإعلانات الممولة على فيسبوك، إنستغرام، X، سناب شات، تيك توك، ويوتيوب.</p>
-    <video controls playsinline preload="metadata" src="/api/promo-ad-video"></video>
+    <span class="badge">Menu Plus · فيديو إعلاني رسمي رقم ${adNum} (30 ثانية · MP4)</span>
+    <h1>${title}</h1>
+    <p>${subtitle}</p>
+    <video controls playsinline preload="metadata" src="${mp4Path}"></video>
     <div class="actions">
-      <a class="btn btn-primary" href="${downloadUrl}" download="MenuPlus-Promo-Ad-30s.mp4">تنزيل الفيديو جاهز للنشر (MP4)</a>
+      <a class="btn btn-primary" href="${downloadUrl}" download="${fileName}">تنزيل الإعلان ${adNum} جاهز للنشر (MP4)</a>
+      <a class="btn btn-secondary" href="/promo-ad-${otherNum}">مشاهدة الإعلان رقم ${otherNum}</a>
+      <a class="btn btn-secondary" href="/promo-ad">عرض جميع الفيديوهات الإعلانية</a>
+      <a class="btn btn-secondary" href="/">فتح المنصة الرئيسية</a>
+    </div>
+  </div>
+</body>
+</html>`;
+  };
+
+  app.get(['/promo-ad-1', '/promo-ad-1/'], (req, res) => {
+    const origin = resolvePosPublicOrigin(req);
+    res.status(200).type('html').send(renderSinglePromoPageHtml(origin, 1));
+  });
+
+  app.get(['/promo-ad-2', '/promo-ad-2/'], (req, res) => {
+    const origin = resolvePosPublicOrigin(req);
+    res.status(200).type('html').send(renderSinglePromoPageHtml(origin, 2));
+  });
+
+  app.get(['/promo-ad', '/promo-ad/', '/promo-video', '/promo-video/', '/promo-ad-video'], (req, res) => {
+    const origin = resolvePosPublicOrigin(req);
+    const mp4_1 = `${origin}/api/promo-ad-video-1`;
+    const mp4_2 = `${origin}/api/promo-ad-video-2`;
+    res.status(200).type('html').send(`<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Menu Plus — الفيديوهات الإعلانية الرسمية (30 ثانية × 2)</title>
+  <meta property="og:title" content="Menu Plus — منظومة إدارة المطاعم والكاشير والمنيو الرقمي" />
+  <meta property="og:description" content="فيديوهان إعلانيان بصوت عربي واضح للإعلانات الممولة على فيسبوك وإنستغرام وX وتيك توك." />
+  <meta property="og:video" content="${mp4_1}" />
+  <meta property="og:video:type" content="video/mp4" />
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#090807; color:#F5EFE6; min-height:100vh; padding:24px 16px; }
+    .wrap { width:100%; max-width:980px; margin:0 auto; display:grid; gap:24px; }
+    .header { background:#12100E; border:1px solid rgba(212,175,106,0.45); border-radius:20px; padding:22px; }
+    .card { background:#12100E; border:1px solid rgba(212,175,106,0.35); border-radius:20px; padding:22px; box-shadow:0 20px 50px rgba(0,0,0,0.55); }
+    .badge { display:inline-block; background:rgba(212,175,106,0.15); color:#D4AF6A; border:1px solid rgba(212,175,106,0.4); border-radius:999px; padding:5px 14px; font-size:12px; font-weight:700; margin-bottom:10px; }
+    h1 { margin:0 0 8px; font-size:22px; color:#F5EFE6; }
+    h2 { margin:0 0 8px; font-size:18px; color:#D4AF6A; }
+    p { margin:0 0 14px; font-size:13px; color:#A89D8D; line-height:1.6; }
+    video { width:100%; aspect-ratio:16/9; border-radius:14px; background:#000; border:1px solid #29231B; display:block; }
+    .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; align-items:center; }
+    .btn { display:inline-flex; align-items:center; gap:8px; padding:11px 18px; border-radius:12px; font-weight:800; font-size:13px; text-decoration:none; cursor:pointer; }
+    .btn-primary { background:#D4AF6A; color:#090807; }
+    .btn-secondary { background:#191612; color:#F5EFE6; border:1px solid #2D261E; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <span class="badge">Menu Plus · باقة الإعلانات الممولة (صوت عربي رجولي واضح جداً)</span>
+      <h1>الفيديوهات الإعلانية الرسمية لمنصة Menu Plus (عدد 2 · 30 ثانية لكل فيديو)</h1>
+      <p>جاهزة للنشر المباشر في حملات فيسبوك، إنستغرام، X، وتيك توك بدقة HD 1280×720 وصوت بشري عربي نقي وواضح.</p>
       <a class="btn btn-secondary" href="/">فتح المنصة الرئيسية (Menu Plus)</a>
+    </div>
+
+    <div class="card">
+      <span class="badge">الفيديو الإعلاني 1 · 30 ثانية (MP4)</span>
+      <h2>الإعلان الأول: المنيو الرقمي QR، التوصيل GPS، ومبيعات بدون 0% عمولة</h2>
+      <p>يستهدف أصحاب المطاعم والكافيهات لإيقاف عمولات التطبيقات الخارجية والبيع المباشر عبر منيو QR تفاعلي.</p>
+      <video controls playsinline preload="metadata" src="/api/promo-ad-video-1"></video>
+      <div class="actions">
+        <a class="btn btn-primary" href="${mp4_1}?download=1" download="MenuPlus-Promo-Ad-1-30s.mp4">تنزيل الإعلان 1 (MP4)</a>
+        <a class="btn btn-secondary" href="/promo-ad-1">رابط صفحة الإعلان 1</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <span class="badge">الفيديو الإعلاني 2 · 30 ثانية (MP4)</span>
+      <h2>الإعلان الثاني: الطابعات الحرارية، أقسام المطبخ، وربط الكاشير POS والأمان</h2>
+      <p>يبرز سرعة فرز الطلبات لأقسام المطبخ، الربط الحي مع الكاشير POS، الفروع، والباقات التي تبدأ من $9.99.</p>
+      <video controls playsinline preload="metadata" src="/api/promo-ad-video-2"></video>
+      <div class="actions">
+        <a class="btn btn-primary" href="${mp4_2}?download=1" download="MenuPlus-Promo-Ad-2-30s.mp4">تنزيل الإعلان 2 (MP4)</a>
+        <a class="btn btn-secondary" href="/promo-ad-2">رابط صفحة الإعلان 2</a>
+      </div>
     </div>
   </div>
 </body>

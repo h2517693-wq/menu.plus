@@ -513,10 +513,10 @@ export function PosIntegrationTab({
           <button
             type="button"
             onClick={() => setShowVideoModal(true)}
-            className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs sm:text-sm font-extrabold shadow-lg transition-colors"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#D4AF6A] hover:bg-[#E2C285] text-[#090807] text-xs sm:text-sm font-extrabold shadow-lg transition-colors"
           >
             <PlayCircle className="w-5 h-5" />
-            <span>{isAr ? 'انقر للمشاهدة (فيديو شرح الربط)' : 'Click to Watch (POS Guide)'}</span>
+            <span>{isAr ? 'انقر للمشاهدة — فيديو شرح الربط' : 'Click to Watch — POS Guide'}</span>
           </button>
 
           {onOpenKitchenDepartments && capabilities.canUsePosHub && (
@@ -627,7 +627,7 @@ export function PosIntegrationTab({
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 hover:border-[#D4AF6A] text-[#F5EFE6] text-xs font-bold"
             >
               <PlayCircle className="w-4 h-4 text-[#D4AF6A]" />
-              <span>{isAr ? 'مشاهدة شرح ربط POS قبل الاشتراك' : 'Watch POS Demo Video'}</span>
+              <span>{isAr ? 'انقر للمشاهدة — شرح ربط POS قبل الاشتراك' : 'Click to Watch — POS Guide'}</span>
             </button>
           </div>
         </section>
@@ -656,6 +656,30 @@ export function PosIntegrationTab({
 
       {capabilities.canUsePosHub && (
       <>
+      {/* Live Two-Way Sync Architecture Overview */}
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#12100E] border border-emerald-500/30 space-y-2">
+          <div className="text-xs font-bold text-emerald-300">
+            {isAr ? 'الاتجاه الأول: من منيو Menu Plus ← إلى نظام POS (Outbound / Inbox)' : 'Outbound: Menu Plus -> POS System'}
+          </div>
+          <p className="text-xs text-[#E6DCCB] leading-relaxed">
+            {isAr
+              ? 'أي طلب جديد من العملاء أو تحديث حالة (قبول، تحضير، جاهز، توصيل، مكتمل) أو إلغاء يُرسل تلقائياً بكامل أصنافه وملاحظاته ومبالغه عبر Webhook الموقّع أو يُوضع فوراً في مجلد MenuPlus-POS-Inbox عبر الجسر المحلي.'
+              : 'Every digital menu order, status change, courier update, invoice, or cancellation dispatches full items, notes & totals via signed Webhook or Windows MenuPlus-POS-Inbox.'}
+          </p>
+        </div>
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#12100E] border border-sky-500/30 space-y-2">
+          <div className="text-xs font-bold text-sky-300">
+            {isAr ? 'الاتجاه الثاني: من نظام POS ← إلى لوحة تحكم Menu Plus (Inbound / Outbox)' : 'Inbound: POS System -> Menu Plus Dashboard'}
+          </div>
+          <p className="text-xs text-[#E6DCCB] leading-relaxed">
+            {isAr
+              ? 'أي طلب يُنشأ من الكاشير أو يتم تعديل أصنافه ومبالغه وملاحظاته (order.update) أو حالته أو إلغاؤه يُرسل عبر نقطة Inbound / REST PATCH أو مجلد MenuPlus-POS-Outbox ليظهر فوراً في لوحة المطعم مع تسجيله في المراقبة.'
+              : 'Orders created in POS, item/total/note edits (order.update), status changes, and cancellations pushed to Inbound/REST or MenuPlus-POS-Outbox appear immediately in your dashboard.'}
+          </p>
+        </div>
+      </section>
+
       {/* Connection Modes (3 Tiers: Modern Cloud API, Mid-Tier Windows Bridge, Legacy File Sync) */}
       <section className="p-5 rounded-2xl bg-[#12100E] border border-[#29231B] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1203,20 +1227,23 @@ Headers:
   X-POS-API-Key: ${overview?.posConfig.apiKey || 'mp_pk_...'}
   X-POS-Secret: <YOUR_SECRET_KEY>
 Body JSON Examples:
-  { "event": "order.create", "externalOrderId": "CASHIER-105", "customerName": "Walk-in", "fulfillmentType": "pickup", "items": [{ "name": "Mix Grill", "quantity": 1, "unitPrice": 45 }] }
+  { "event": "order.create", "externalOrderId": "CASHIER-105", "customerName": "Walk-in", "fulfillmentType": "pickup", "notes": "No salt", "items": [{ "name": "Mix Grill", "quantity": 1, "unitPrice": 45, "notes": "Well done" }] }
+  { "event": "order.update", "orderNumber": "1042", "notes": "Extra garlic", "status": "preparing", "items": [{ "name": "Mix Grill", "quantity": 2, "unitPrice": 45 }], "grandTotal": 90 }
   { "event": "menu.availability", "itemId": "item-123", "available": false }
   { "event": "menu.sync", "items": [{ "itemId": "item-123", "price": 29.5, "available": true }] }
   { "event": "order.status", "orderNumber": 1042, "status": "ready" }
   { "event": "order.cancel", "orderNumber": 1042, "cashierName": "Cashier" }
 
 REST Endpoints:
-  GET  ${baseRestFullUrl}/menu
-  POST ${baseRestFullUrl}/menu/sync
-  GET  ${baseRestFullUrl}/orders
-  POST ${baseRestFullUrl}/orders
-  GET  ${baseRestFullUrl}/invoices
-  POST ${baseRestFullUrl}/orders/:orderId/status
-  POST ${baseRestFullUrl}/orders/:orderId/cancel`}</pre>
+  GET   ${baseRestFullUrl}/menu
+  POST  ${baseRestFullUrl}/menu/sync
+  GET   ${baseRestFullUrl}/orders
+  GET   ${baseRestFullUrl}/orders/:orderId
+  POST  ${baseRestFullUrl}/orders
+  PATCH ${baseRestFullUrl}/orders/:orderId
+  GET   ${baseRestFullUrl}/invoices
+  POST  ${baseRestFullUrl}/orders/:orderId/status
+  POST  ${baseRestFullUrl}/orders/:orderId/cancel`}</pre>
           </div>
         )}
       </section>
@@ -1332,9 +1359,32 @@ REST Endpoints:
                           {logItem.httpStatus ? ` (${logItem.httpStatus})` : ''}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-[11px] text-[#D6CCB9] max-w-[260px] truncate">
-                        {logItem.errorMessage ||
-                          `${logItem.attempts} ${isAr ? 'محاولة' : 'attempt(s)'}`}
+                      <td className="py-2.5 px-3 text-[11px] text-[#D6CCB9] max-w-[320px]">
+                        {(() => {
+                          if (logItem.errorMessage) {
+                            return (
+                              <div className="text-red-300 leading-snug break-words" title={logItem.errorMessage}>
+                                {logItem.errorMessage} ({logItem.attempts} {isAr ? 'محاولة' : 'att'})
+                              </div>
+                            );
+                          }
+                          let summaryText = '';
+                          if (logItem.payloadSnapshot) {
+                            try {
+                              const parsed = JSON.parse(logItem.payloadSnapshot) as Record<string, unknown>;
+                              if (typeof parsed.summary === 'string') {
+                                summaryText = parsed.summary;
+                              }
+                            } catch {
+                              // ignore malformed snapshot
+                            }
+                          }
+                          return (
+                            <div className="leading-snug break-words text-[#E6DCCB]">
+                              {summaryText || `${logItem.attempts} ${isAr ? 'محاولة' : 'attempt(s)'}`}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-2.5 px-3 font-mono-tabular text-[11px] text-[#A89D8D]" dir="ltr">
                         {new Date(logItem.createdAt).toLocaleString(isAr ? 'ar-AE' : 'en-US', {

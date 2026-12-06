@@ -12,6 +12,7 @@ import type {
   MenuCategory,
   MenuItem,
   OrderAcceptanceMode,
+  OrderNumberMode,
   PaymentRecord,
   PlanId,
   PosConfig,
@@ -363,6 +364,7 @@ function buildInitialSeed(): DatabaseSchema {
     orderAcceptanceMode: 'manual',
     printerConfig: createDefaultPrinterConfig(),
     printers: [],
+    orderNumberMode: 'random',
     nextOrderSeq: 1,
     planId: 'pro',
     billingCycle: 'annual',
@@ -509,11 +511,12 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
   }));
   const rawRestaurants = Array.isArray(parsed.restaurants) ? parsed.restaurants : seed.restaurants;
   const rawOrders = Array.isArray(parsed.orders) ? parsed.orders : [];
-  const ordersByRest = new Map<string, number>();
+  const seqOrdersByRest = new Map<string, number>();
   for (const ord of rawOrders) {
     const num = Number.parseInt(String(ord.orderNumber || '').replace(/[^\d]/g, ''), 10);
-    if (Number.isFinite(num) && num > 0) {
-      ordersByRest.set(ord.restaurantId, Math.max(ordersByRest.get(ord.restaurantId) || 0, num));
+    // Treat < 100000 as sequential history so 6+ digit random order numbers do not inflate nextOrderSeq
+    if (Number.isFinite(num) && num > 0 && num < 100000) {
+      seqOrdersByRest.set(ord.restaurantId, Math.max(seqOrdersByRest.get(ord.restaurantId) || 0, num));
     }
   }
   const restaurants = rawRestaurants.map((r) => {
@@ -535,8 +538,11 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
         ? [basePrinter]
         : [];
 
-    const maxExistingSeq = ordersByRest.get(r.id) || 0;
-    const nextOrderSeq = Math.max(typeof r.nextOrderSeq === 'number' ? r.nextOrderSeq : 1, maxExistingSeq + 1);
+    const maxExistingSeq = seqOrdersByRest.get(r.id) || 0;
+    const nextOrderSeq =
+      typeof r.nextOrderSeq === 'number' && Number.isFinite(r.nextOrderSeq) && r.nextOrderSeq >= 1
+        ? Math.floor(r.nextOrderSeq)
+        : Math.max(1, maxExistingSeq + 1);
 
     return {
       ...r,
@@ -607,6 +613,7 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
           ? r.orderCancellationCode.trim()
           : '0000',
       taxNumber: typeof r.taxNumber === 'string' ? r.taxNumber.trim() : '',
+      orderNumberMode: (r.orderNumberMode === 'sequential' ? 'sequential' : 'random') as OrderNumberMode,
       nextOrderSeq,
       posConfig: (() => {
         const def = createDefaultPosConfig(r.id);

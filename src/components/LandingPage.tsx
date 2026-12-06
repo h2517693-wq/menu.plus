@@ -5,22 +5,36 @@ import {
   Building2,
   Calculator,
   CalendarClock,
+  Car,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
   CreditCard,
+  Crown,
   ExternalLink,
   FileCheck2,
+  Film,
   Globe2,
+  Hotel,
   Instagram,
   Lock,
   MapPin,
   MessageCircle,
+  MoonStar,
   Navigation,
+  Plane,
   Printer,
   QrCode,
+  Radar,
   ShieldCheck,
+  Ship,
   Sparkles,
+  TrainFront,
+  Trophy,
   UtensilsCrossed,
+  Wifi,
 } from 'lucide-react';
 import { fetchPublicMenu } from '../lib/api';
 import heroDubaiHospitality from '../assets/images/hero_dubai_hospitality_1795882058577.jpg';
@@ -37,6 +51,15 @@ import dishWagyuSteak from '../assets/images/dish_wagyu_steak_1795615468930.jpg'
 import dishSaffronLamb from '../assets/images/dish_saffron_lamb_1795615468550.jpg';
 import dishTrufflePasta from '../assets/images/dish_truffle_pasta_1795615469452.jpg';
 import dishPistachioKunafa from '../assets/images/dish_pistachio_kunafa_1795615469624.jpg';
+import travioFlightsAirlines from '../assets/images/travio_flights_airlines_1796592023563.jpg';
+import travioLuxuryHotels from '../assets/images/travio_luxury_hotels_1796592023866.jpg';
+import travioUmrahMakkah from '../assets/images/travio_umrah_makkah_1796592023572.jpg';
+import travioLuxuryCruise from '../assets/images/travio_luxury_cruise_1796592024718.jpg';
+import travioVipLounge from '../assets/images/travio_vip_lounge_1796592024341.jpg';
+import travioCarRental from '../assets/images/travio_car_rental_1796592024620.jpg';
+import travioIntercityTrains from '../assets/images/travio_intercity_trains_1796592340293.jpg';
+import travioWorldStadiums from '../assets/images/travio_world_stadiums_1796592340773.jpg';
+import travioGlobalCinema from '../assets/images/travio_global_cinema_1796592340816.jpg';
 import {
   SUBSCRIPTION_PLANS,
   type BillingCycle,
@@ -386,6 +409,208 @@ const PLATFORM_FAQS = [
   },
 ];
 
+const TRAVIO_SHOWCASE_SLIDES = [
+  {
+    id: 'flights',
+    icon: Plane,
+    imageSrc: travioFlightsAirlines,
+    shortAr: 'الطيران (+950)',
+    shortEn: '950+ Airlines',
+    titleAr: 'حجوزات الطيران — أكثر من 950 شركة طيران عالمية',
+    titleEn: 'Global Flights Across 950+ Airlines',
+    subtitleAr:
+      'قارن واحجز تذاكر السفر على أكثر من 950 شركة طيران دولية واقتصادية مع إصدار فوري للتذاكر وخيارات تعديل مرنة.',
+    subtitleEn:
+      'Search and book instant e-tickets across more than 950 international and regional airlines with flexible fare options.',
+    metricAr: 'أكثر من 950 شركة طيران',
+    metricEn: '950+ Global Airlines',
+  },
+  {
+    id: 'hotels',
+    icon: Hotel,
+    imageSrc: travioLuxuryHotels,
+    shortAr: 'الفنادق (+3M)',
+    shortEn: '3M+ Hotels',
+    titleAr: 'الفنادق والمنتجعات — أكثر من 3 مليون فندق ومنتجع',
+    titleEn: 'More Than 3M+ Hotels & Luxury Resorts',
+    subtitleAr:
+      'اختر إقامتك المثالية من بين أكثر من 3,000,000 فندق وشقة فندقية ومنتجع فاخر في أبرز العواصم والوجهات السياحية.',
+    subtitleEn:
+      'Choose from 3M+ verified hotels, beachfront resorts, and executive suites in top destinations worldwide.',
+    metricAr: 'أكثر من 3M فندق حول العالم',
+    metricEn: '3M+ Properties Worldwide',
+  },
+  {
+    id: 'umrah',
+    icon: MoonStar,
+    imageSrc: travioUmrahMakkah,
+    shortAr: 'باقات العمرة',
+    shortEn: 'Umrah Packages',
+    titleAr: 'باقات العمرة المتكاملة — مكة المكرمة والمدينة المنورة',
+    titleEn: 'Curated Umrah & Haramain Packages',
+    subtitleAr:
+      'برامج عمرة ميسرة تشمل تذاكر الطيران، فنادق مطلة على الحرم المكي والنبوي، النقل المكيّف، وخدمة استقبال على مدار الساعة.',
+    subtitleEn:
+      'Complete Umrah journeys pairing flights, Haram-view luxury hotels in Makkah & Madinah, private transfers & 24/7 care.',
+    metricAr: 'فنادق مطلة على الحرم',
+    metricEn: 'Makkah & Madinah Suites',
+  },
+  {
+    id: 'cruises',
+    icon: Ship,
+    imageSrc: travioLuxuryCruise,
+    shortAr: 'رحلات بحرية',
+    shortEn: 'Luxury Cruises',
+    titleAr: 'الرحلات البحرية الفاخرة (كروز)',
+    titleEn: 'Luxury Sea Voyages & Cruises',
+    subtitleAr:
+      'أبحر عبر البحر الأحمر، الخليج العربي، والبحر المتوسط على متن أفخم البواخر السياحية مع إقامة وكافة الوجبات والأنشطة.',
+    subtitleEn:
+      'Sail the Red Sea, Arabian Gulf, and Mediterranean aboard premier cruise liners with full-board dining and entertainment.',
+    metricAr: 'رحلات كروز متكاملة',
+    metricEn: 'All-Inclusive Voyages',
+  },
+  {
+    id: 'sim',
+    icon: Wifi,
+    imageSrc: showcaseTabletControl,
+    shortAr: 'TRAVIO SIM',
+    shortEn: 'TRAVIO eSIM',
+    titleAr: 'إنترنت السفر الفوري — TRAVIO SIM (eSIM 5G)',
+    titleEn: 'TRAVIO SIM — Instant 5G Travel Internet',
+    subtitleAr:
+      'تفعيل شريحة إلكترونية eSIM فورية بالباركود قبل سفرك دون تغيير شريحتك الأساسية، بتغطية إنترنت عالية السرعة في 190+ دولة.',
+    subtitleEn:
+      'Activate digital eSIM 5G data via QR code in seconds—stay connected seamlessly across 190+ countries with zero roaming shock.',
+    metricAr: 'تفعيل فوري · 190+ دولة',
+    metricEn: 'Instant QR eSIM · 190+ Nations',
+  },
+  {
+    id: 'tracking',
+    icon: Radar,
+    imageSrc: travioFlightsAirlines,
+    shortAr: 'تتبع الرحلات',
+    shortEn: 'Live Tracker',
+    titleAr: 'تتبع الرحلات الجوية مباشرة لحظة بلحظة',
+    titleEn: 'Real-Time Live Flight Tracking & Alerts',
+    subtitleAr:
+      'راقب مسار رحلتك الجوية على الخريطة، رقم بوابة الصعود، مواعيد الإقلاع والهبوط الفعلية، وتنبيهات أي تغيير فوري.',
+    subtitleEn:
+      'Monitor live flight paths, terminal & boarding gate assignments, actual arrival estimates, and instant schedule notifications.',
+    metricAr: 'بث مباشر لحالة الطيران',
+    metricEn: 'Live Gate & Radar Status',
+  },
+  {
+    id: 'vip_lounge',
+    icon: Crown,
+    imageSrc: travioVipLounge,
+    shortAr: 'صالات VIP',
+    shortEn: 'VIP Lounges',
+    titleAr: 'صالات المطار الفاخرة VIP في جميع المطارات الدولية',
+    titleEn: 'VIP Executive Airport Lounge Access',
+    subtitleAr:
+      'استمتع بالراحة قبل الإقلاع داخل أرقى صالات الدرجة الأولى ورجال الأعمال مع ضيافة مفتوحة وإنترنت سريع ومسار مريح.',
+    subtitleEn:
+      'Unwind before takeoff in premier international executive lounges featuring chef dining, quiet suites, and high-speed Wi-Fi.',
+    metricAr: 'دخول فوري لصالات VIP',
+    metricEn: '1,300+ Airport Lounges',
+  },
+  {
+    id: 'cars',
+    icon: Car,
+    imageSrc: travioCarRental,
+    shortAr: 'تأجير سيارات',
+    shortEn: 'Car Rentals',
+    titleAr: 'تأجير السيارات الفاخرة والاقتصادية في المطار',
+    titleEn: 'Seamless Global Car Rentals',
+    subtitleAr:
+      'سيارات حديثة، عائلية، وVIP جاهزة للاستلام فور وصولك إلى صالة المطار أو أمام فندقك بأسعار شفافة وتأمين شامل.',
+    subtitleEn:
+      'Pick up executive sedans, SUVs, and family vehicles straight from arrival terminals with clear pricing and full coverage.',
+    metricAr: 'استلام فوري من المطار',
+    metricEn: 'Airport & Hotel Delivery',
+  },
+  {
+    id: 'activities',
+    icon: Compass,
+    imageSrc: heroDubaiHospitality,
+    shortAr: 'جولات سياحية',
+    shortEn: 'City Tours',
+    titleAr: 'الأنشطة والتجارب والجولات السياحية المختارة',
+    titleEn: 'Curated Tours & Tourist Activities',
+    subtitleAr:
+      'احجز رحلات السفاري، اليخوت الخاصة، تذاكر المعالم الشهيرة دون انتظار، وتجارب العشاء والمغامرات في كل مدينة تزورها.',
+    subtitleEn:
+      'Book private yacht charters, desert safaris, skip-the-line landmark passes, and unforgettable local adventures.',
+    metricAr: 'تجارب وجولات مضمونة',
+    metricEn: 'Skip-the-Line Tickets',
+  },
+  {
+    id: 'trains',
+    icon: TrainFront,
+    imageSrc: travioIntercityTrains,
+    shortAr: 'قطارات وتنقلات',
+    shortEn: 'Trains & Transfers',
+    titleAr: 'القطارات السريعة والتنقلات بين المدن',
+    titleEn: 'High-Speed Trains & Intercity Transfers',
+    subtitleAr:
+      'تذاكر القطارات السريعة ووسائل النقل المريحة بين المدن الأوروبية والعربية والعالمية مع حجز مقاعد فوري وتنقلات خاصة.',
+    subtitleEn:
+      'Book express rail passes, intercity coach routes, and private city-to-city transfers across Europe and global hubs.',
+    metricAr: 'رحلات سكك حديدية وتنقلات',
+    metricEn: 'Express Rail & City Transfers',
+  },
+  {
+    id: 'stadiums',
+    icon: Trophy,
+    imageSrc: travioWorldStadiums,
+    shortAr: 'تذاكر الملاعب',
+    shortEn: 'World Stadiums',
+    titleAr: 'تذاكر الملاعب العالمية وأقوى البطولات الرياضية',
+    titleEn: 'World Stadiums & Major Sports Tickets',
+    subtitleAr:
+      'احجز مقاعدك المضمونة لأقوى مباريات كرة القدم الأوروبية والدولية والبطولات الكبرى مع خيارات الضيافة الرياضية VIP.',
+    subtitleEn:
+      'Secure verified seats and VIP hospitality boxes for global football matches, European leagues, and flagship tournaments.',
+    metricAr: 'مباريات وبطولات عالمية',
+    metricEn: 'Verified Stadium Seating',
+  },
+  {
+    id: 'cinema',
+    icon: Film,
+    imageSrc: travioGlobalCinema,
+    shortAr: 'تذاكر السينما',
+    shortEn: 'Global Cinema',
+    titleAr: 'تذاكر السينما العالمية وصالات IMAX و VIP',
+    titleEn: 'Global Cinema & VIP IMAX Premieres',
+    subtitleAr:
+      'اختر فيلمك ومقعدك مسبقاً في أرقى دور العرض وصالات IMAX والسينما الفاخرة حول العالم دون انتظار عند شباك التذاكر.',
+    subtitleEn:
+      'Reserve luxury recliner seats in IMAX and VIP cinema theaters worldwide for latest premieres with zero box-office queue.',
+    metricAr: 'دور العرض وصالات VIP',
+    metricEn: 'IMAX & VIP Cinema Access',
+  },
+] as const;
+
+const TRAVIO_LIVE_PHRASES = [
+  {
+    ar: 'TRAVIO رفيق سفرك الشامل — من باب بيتك وحتى عودتك بكل راحة وأمان...',
+    en: 'TRAVIO is your complete travel companion—from departure gate to safe return...',
+  },
+  {
+    ar: 'اكثر من 950 شركة طيران عالمية و3 مليون فندق ومنتجع بضغطة زر واحدة...',
+    en: 'Over 950 global airlines and 3 million+ hotels unified in a single booking desk...',
+  },
+  {
+    ar: 'باقات العمرة، الرحلات البحرية، القطارات السريعة، وتنقلات المدن بتأكيد فوري...',
+    en: 'Umrah suites, luxury cruises, express trains, and intercity transfers confirmed instantly...',
+  },
+  {
+    ar: 'استمتع بإنترنت TRAVIO SIM، صالات المطار VIP، تذاكر الملاعب والسينما العالمية...',
+    en: 'Enjoy TRAVIO eSIM internet, VIP airport lounges, world stadiums & IMAX cinema passes...',
+  },
+];
+
 export function LandingPage({
   lang,
   onToggleLang,
@@ -410,6 +635,8 @@ export function LandingPage({
   const [simMode, setSimMode] = useState<SimulatorMode>('menu');
   const [roiTables, setRoiTables] = useState<number>(16);
   const [roiDailyOrders, setRoiDailyOrders] = useState<number>(45);
+  const [travioSlideIdx, setTravioSlideIdx] = useState(0);
+  const [travioPhraseIdx, setTravioPhraseIdx] = useState(0);
 
   const isAr = lang === 'ar';
 
@@ -420,9 +647,17 @@ export function LandingPage({
     const sceneTimer = setInterval(() => {
       setSceneIdx((prev) => (prev + 1) % HERO_SCENES.length);
     }, 4800);
+    const travioPhraseTimer = setInterval(() => {
+      setTravioPhraseIdx((prev) => (prev + 1) % TRAVIO_LIVE_PHRASES.length);
+    }, 3200);
+    const travioTimer = setInterval(() => {
+      setTravioSlideIdx((prev) => (prev + 1) % TRAVIO_SHOWCASE_SLIDES.length);
+    }, 2800);
     return () => {
       clearInterval(phraseTimer);
       clearInterval(sceneTimer);
+      clearInterval(travioPhraseTimer);
+      clearInterval(travioTimer);
     };
   }, []);
 
@@ -1816,6 +2051,364 @@ export function LandingPage({
           </div>
         </section>
       )}
+
+      {/* TRAVIO Travel Partner Advertisement Showcase (Right before footer, before login/register) */}
+      <section
+        id="travio-partner"
+        className="max-w-7xl mx-auto px-5 pb-12 pt-2"
+        aria-label={isAr ? 'إعلان منصة ترافيو للسفر والسياحة' : 'TRAVIO Travel Advertisement'}
+      >
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#06091A] via-[#0B122A] to-[#080B16] border border-sky-400/35 p-6 sm:p-9 shadow-2xl">
+          {/* Explicit Animated Top Advertisement Header Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-400/20 pb-3.5 mb-6">
+            <div className="flex items-center gap-3 text-xs font-extrabold tracking-wide">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 text-[#050814] font-extrabold shadow-md animate-pulse">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{isAr ? 'إعلان' : 'AD · ADVERTISEMENT'}</span>
+              </span>
+              <span className="text-slate-200 font-semibold">
+                {isAr ? 'منصة TRAVIO للسفر والسياحة والترفيه العالمي' : 'TRAVIO Global Travel, Mobility & Entertainment Platform'}
+              </span>
+            </div>
+            <a
+              href="https://www.traviobooking.online"
+              target="_blank"
+              rel="noopener noreferrer"
+              dir="ltr"
+              className="inline-flex items-center gap-1.5 text-xs font-mono-tabular font-semibold text-sky-300 hover:text-white transition-colors"
+            >
+              <span>www.traviobooking.online</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-stretch">
+            {/* Left / Right Column: Brand Story + Live Rotating Travel Copy + 12 Service Switcher */}
+            <div className="lg:col-span-6 flex flex-col justify-between space-y-5">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-4">
+                  {/* Stationary Square Frame (#060B1E) — Only inner emblem & letters animate */}
+                  <a
+                    href="https://www.traviobooking.online"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    title="TRAVIO — Flights, Hotels & More"
+                    className="shrink-0 w-28 h-28 sm:w-32 sm:h-32 rounded-2xl border border-sky-400/50 bg-[#060B1E] p-2 hover:border-sky-300 transition-colors flex items-center justify-center shadow-lg"
+                  >
+                    <svg
+                      viewBox="0 0 200 185"
+                      className="w-full h-full"
+                      role="img"
+                      aria-label="TRAVIO — Flights, Hotels & More"
+                    >
+                      <defs>
+                        <linearGradient id="travioTGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                          <stop offset="0%" stopColor="#00CEFF" />
+                          <stop offset="55%" stopColor="#1D70F5" />
+                          <stop offset="100%" stopColor="#4F46E5" />
+                        </linearGradient>
+                        <linearGradient id="travioSwooshGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+                          <stop offset="0%" stopColor="#6D28D9" />
+                          <stop offset="50%" stopColor="#2563EB" />
+                          <stop offset="100%" stopColor="#00CEFF" />
+                        </linearGradient>
+                      </defs>
+
+                      {/* 1) Top T Logo Stroke Draw -> Gradient Fill */}
+                      <path
+                        pathLength={100}
+                        d="M 55 24 L 135 24 C 139 24 140 28 137 33 L 128 45 C 125 48 121 49 116 49 L 98 49 L 87 88 C 86 92 82 94 77 94 L 64 94 C 60 94 58 91 59 87 L 71 49 L 52 49 C 47 49 45 45 47 40 L 50 29 C 51 25 53 24 55 24 Z"
+                        fill="url(#travioTGrad)"
+                        className="anim-travio-t-fill"
+                      />
+                      <path
+                        pathLength={100}
+                        d="M 55 24 L 135 24 C 139 24 140 28 137 33 L 128 45 C 125 48 121 49 116 49 L 98 49 L 87 88 C 86 92 82 94 77 94 L 64 94 C 60 94 58 91 59 87 L 71 49 L 52 49 C 47 49 45 45 47 40 L 50 29 C 51 25 53 24 55 24 Z"
+                        fill="none"
+                        stroke="#38BDF8"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="anim-travio-t-stroke"
+                      />
+
+                      {/* 2) Sweeping Swoosh Curve Drawing Until Reaching Airplane Tip */}
+                      <path
+                        pathLength={100}
+                        d="M 42 78 C 30 116 68 126 112 96 C 134 81 149 62 162 41"
+                        fill="none"
+                        stroke="url(#travioSwooshGrad)"
+                        strokeWidth="8.5"
+                        strokeLinecap="round"
+                        className="anim-travio-swoosh"
+                      />
+
+                      {/* 3) Airplane Landing Right at Tip of Drawn Curve */}
+                      <g className="anim-travio-plane">
+                        <g transform="translate(168, 34) rotate(-42)">
+                          <path
+                            d="M -11 0 L -3 -2.2 L 4 -12.5 L 7.5 -12.5 L 3.8 -2.2 L 10.5 -2 L 13.5 -6 L 16 -6 L 14.2 0 L 16 6 L 13.5 6 L 10.5 2 L 3.8 2.2 L 7.5 12.5 L 4 12.5 L -3 2.2 Z"
+                            fill="#00CEFF"
+                          />
+                        </g>
+                      </g>
+
+                      {/* 4) T R A V I O Typing Live Letter-By-Letter */}
+                      <g
+                        fill="#FFFFFF"
+                        fontFamily="system-ui, -apple-system, sans-serif"
+                        fontWeight="800"
+                        fontSize="26"
+                        textAnchor="middle"
+                      >
+                        <text x="27" y="144" className="anim-travio-l1">T</text>
+                        <text x="55" y="144" className="anim-travio-l2">R</text>
+                        <g className="anim-travio-l3">
+                          <text x="84" y="144">A</text>
+                          <polygon points="84,135 79.5,143.5 88.5,143.5" fill="#6D4AFF" />
+                        </g>
+                        <text x="114" y="144" className="anim-travio-l4">V</text>
+                        <text x="139" y="144" className="anim-travio-l5">I</text>
+                        <text x="166" y="144" className="anim-travio-l6">O</text>
+                      </g>
+
+                      {/* 5) Subtitle Appearing After TRAVIO Completes */}
+                      <g className="anim-travio-sub" textAnchor="middle">
+                        <text
+                          x="45"
+                          y="167"
+                          fill="#E2E8F0"
+                          fontFamily="system-ui, sans-serif"
+                          fontWeight="600"
+                          fontSize="8.2"
+                          letterSpacing="1.6"
+                        >
+                          FLIGHTS
+                        </text>
+                        <circle cx="77" cy="164" r="2.1" fill="#00B4FF" />
+                        <text
+                          x="105"
+                          y="167"
+                          fill="#E2E8F0"
+                          fontFamily="system-ui, sans-serif"
+                          fontWeight="600"
+                          fontSize="8.2"
+                          letterSpacing="1.6"
+                        >
+                          HOTELS
+                        </text>
+                        <circle cx="134" cy="164" r="2.1" fill="#7C4DFF" />
+                        <text
+                          x="157"
+                          y="167"
+                          fill="#E2E8F0"
+                          fontFamily="system-ui, sans-serif"
+                          fontWeight="600"
+                          fontSize="8.2"
+                          letterSpacing="1.6"
+                        >
+                          MORE
+                        </text>
+                      </g>
+                    </svg>
+                  </a>
+
+                  <div className="space-y-2.5 flex-1 min-w-[200px]">
+                    <h2 className="text-2xl sm:text-3xl font-extrabold text-white [text-wrap:balance]">
+                      {isAr ? 'منصة TRAVIO العالمية للسفر المتكامل' : 'TRAVIO — Global All-in-One Travel Hub'}
+                    </h2>
+                    {/* Live Animated Moving Phrase About TRAVIO */}
+                    <div className="min-h-[28px] flex items-center">
+                      <p
+                        key={travioPhraseIdx}
+                        className="text-xs sm:text-sm font-semibold text-amber-300 animate-phrase-reveal leading-snug"
+                      >
+                        {isAr ? TRAVIO_LIVE_PHRASES[travioPhraseIdx].ar : TRAVIO_LIVE_PHRASES[travioPhraseIdx].en}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                  {isAr
+                    ? 'سافر بثقة وذكاء مع منصة TRAVIO التي تجمع لك تحت سقف واحد أكثر من 950 شركة طيران عالمية، وأكثر من 3 مليون فندق ومنتجع، إلى جانب باقات العمرة، الرحلات البحرية الفاخرة، القطارات والتنقلات بين المدن، إنترنت السفر TRAVIO SIM، تتبع الرحلات المباشر، صالات مطار VIP، وتذاكر الملاعب والسينما العالمية — بتأكيد فوري على مدار الساعة.'
+                    : 'Travel smarter with TRAVIO—uniting 950+ global airlines and 3M+ hotels & resorts alongside Umrah packages, luxury cruises, express trains & intercity transfers, TRAVIO eSIM internet, real-time flight tracking, VIP airport lounges, and world stadium & IMAX cinema tickets.'}
+                </p>
+
+                {/* 12 Service Switcher Buttons — Click any service to preview its high-res photo & details */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {TRAVIO_SHOWCASE_SLIDES.map((sl, idx) => {
+                    const Icon = sl.icon;
+                    const active = travioSlideIdx === idx;
+                    return (
+                      <button
+                        key={sl.id}
+                        type="button"
+                        onClick={() => setTravioSlideIdx(idx)}
+                        className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-start transition-all duration-300 ${
+                          active
+                            ? 'bg-sky-500/25 border-sky-400 ring-1 ring-sky-400/60 text-white shadow-md scale-[1.02]'
+                            : 'bg-[#090E20]/85 border-slate-700/60 text-slate-300 hover:border-sky-400/50 hover:text-white'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sky-300' : 'text-sky-400/80'}`} />
+                        <span className="text-xs font-bold truncate">
+                          {isAr ? sl.shortAr : sl.shortEn}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <a
+                  href="https://www.traviobooking.online"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-500 hover:from-sky-300 hover:to-indigo-400 text-[#050814] text-xs sm:text-sm font-extrabold shadow-lg transition-all whitespace-nowrap shrink-0"
+                >
+                  <span>{isAr ? 'احجز عبر TRAVIO الآن' : 'Explore & Book on TRAVIO'}</span>
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+                <a
+                  href="https://traviobooking.online"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  dir="ltr"
+                  className="text-xs font-mono-tabular text-sky-300 hover:text-white underline whitespace-nowrap shrink-0"
+                >
+                  traviobooking.online
+                </a>
+              </div>
+            </div>
+
+            {/* Full-Bleed Animated Photography Showcase Stage */}
+            <div className="lg:col-span-6 flex flex-col">
+              <div className="relative min-h-[340px] sm:min-h-[410px] lg:h-full rounded-2xl overflow-hidden border border-sky-400/35 bg-gradient-to-br from-[#071127] via-[#0B1733] to-[#050814] shadow-xl">
+                {TRAVIO_SHOWCASE_SLIDES.map((sl, idx) => {
+                  const Icon = sl.icon;
+                  const active = travioSlideIdx === idx;
+                  return (
+                    <div
+                      key={sl.id}
+                      className={`absolute inset-0 transition-all duration-700 ${
+                        active
+                          ? 'opacity-100 pointer-events-auto z-10'
+                          : 'opacity-0 pointer-events-none z-0'
+                      }`}
+                    >
+                      {/* High-Resolution Real Photograph Backdrop with smooth slow motion */}
+                      <img
+                        src={sl.imageSrc}
+                        alt={isAr ? sl.titleAr : sl.titleEn}
+                        referrerPolicy="no-referrer"
+                        className={`w-full h-full object-cover transition-transform duration-[4500ms] ease-out ${
+                          sl.id === 'tracking' ? 'object-right' : 'object-center'
+                        } ${active ? 'scale-105' : 'scale-100'}`}
+                      />
+
+                      {/* Measured dark scrim guaranteeing 4.5:1+ contrast across every photo luminance */}
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#040714] via-[#040714]/55 to-[#040714]/30" />
+
+                      {/* Top Index & Live Service Metric Row */}
+                      <div className="absolute top-4 inset-x-4 flex items-center justify-between gap-3">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#050814]/80 border border-sky-400/35 backdrop-blur-sm text-[11px] font-bold text-sky-300">
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{isAr ? sl.metricAr : sl.metricEn}</span>
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-[#050814]/80 border border-white/10 backdrop-blur-sm font-mono-tabular text-xs font-bold text-slate-200">
+                          {String(idx + 1).padStart(2, '0')} / {String(TRAVIO_SHOWCASE_SLIDES.length).padStart(2, '0')}
+                        </span>
+                      </div>
+
+                      {/* Focused Live Details Card specifically for eSIM & Live Tracking */}
+                      {sl.id === 'sim' && (
+                        <div
+                          dir="ltr"
+                          className="absolute top-16 right-4 px-3.5 py-2.5 rounded-xl bg-[#050814]/85 border border-sky-400/45 backdrop-blur-md text-xs text-white shadow-lg"
+                        >
+                          <div className="font-bold text-sky-300">TRAVIO eSIM · 5G</div>
+                          <div className="text-[11px] text-slate-200 font-mono-tabular mt-0.5">
+                            Unlimited Roaming · 190+ Countries
+                          </div>
+                        </div>
+                      )}
+                      {sl.id === 'tracking' && (
+                        <div
+                          dir="ltr"
+                          className="absolute top-16 right-4 px-3.5 py-2.5 rounded-xl bg-[#050814]/85 border border-emerald-400/45 backdrop-blur-md text-xs text-white shadow-lg"
+                        >
+                          <div className="font-bold text-emerald-300 font-mono-tabular">
+                            DXB → LHR · GATE B14
+                          </div>
+                          <div className="text-[11px] text-slate-200 font-mono-tabular mt-0.5">
+                            LIVE STATUS: ON SCHEDULE · 38,000 FT
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Bottom Service Title, Persuasive Copy & Navigation Controls */}
+                      <div className="absolute bottom-0 inset-x-0 p-5 sm:p-6 space-y-3">
+                        <h3 className="text-lg sm:text-2xl font-extrabold text-white leading-snug [text-wrap:balance]">
+                          {isAr ? sl.titleAr : sl.titleEn}
+                        </h3>
+                        <p className="text-xs sm:text-sm text-slate-200 leading-relaxed max-w-xl">
+                          {isAr ? sl.subtitleAr : sl.subtitleEn}
+                        </p>
+
+                        <div className="flex items-center justify-between gap-4 pt-1">
+                          {/* Step dots */}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {TRAVIO_SHOWCASE_SLIDES.map((dot, dIdx) => (
+                              <button
+                                key={dot.id}
+                                type="button"
+                                aria-label={dot.shortEn}
+                                onClick={() => setTravioSlideIdx(dIdx)}
+                                className={`h-2 rounded-full transition-all ${
+                                  travioSlideIdx === dIdx ? 'w-6 bg-sky-400' : 'w-2 bg-slate-500/70 hover:bg-slate-400'
+                                }`}
+                              />
+                            ))}
+                          </div>
+
+                          {/* Explicit Previous / Next Controls to step service by service */}
+                          <div className="flex items-center gap-2 shrink-0" dir="ltr">
+                            <button
+                              type="button"
+                              aria-label={isAr ? 'الخدمة السابقة' : 'Previous Service'}
+                              onClick={() =>
+                                setTravioSlideIdx(
+                                  (prev) => (prev - 1 + TRAVIO_SHOWCASE_SLIDES.length) % TRAVIO_SHOWCASE_SLIDES.length
+                                )
+                              }
+                              className="w-8 h-8 rounded-lg bg-[#050814]/85 border border-white/20 hover:border-sky-400 text-white flex items-center justify-center transition-colors"
+                            >
+                              <ChevronLeft className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={isAr ? 'الخدمة التالية' : 'Next Service'}
+                              onClick={() =>
+                                setTravioSlideIdx((prev) => (prev + 1) % TRAVIO_SHOWCASE_SLIDES.length)
+                              }
+                              className="w-8 h-8 rounded-lg bg-[#050814]/85 border border-white/20 hover:border-sky-400 text-white flex items-center justify-center transition-colors"
+                            >
+                              <ChevronRight className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Quiet Footer with Explicit Privacy Policy & Terms Links */}
       <footer className="border-t border-[#29231B] bg-[#090807]">

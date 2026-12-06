@@ -153,6 +153,7 @@ import {
   type MenuItem,
   type MerchantKycProfile,
   type OrderAcceptanceMode,
+  type OrderNumberMode,
   type OrderStatus,
   type PaymentRecord,
   type PlanId,
@@ -609,6 +610,9 @@ export function RestaurantDashboard({
   const [orderAcceptanceMode, setOrderAcceptanceMode] = useState<OrderAcceptanceMode>(
     restaurant.orderAcceptanceMode === 'auto' ? 'auto' : 'manual'
   );
+  const [orderNumberMode, setOrderNumberMode] = useState<OrderNumberMode>(
+    restaurant.orderNumberMode === 'sequential' ? 'sequential' : 'random'
+  );
   const [socTelegram, setSocTelegram] = useState(restaurant.socialLinks?.telegram || '');
   const [socFacebook, setSocFacebook] = useState(restaurant.socialLinks?.facebook || '');
   const [socInstagram, setSocInstagram] = useState(restaurant.socialLinks?.instagram || '');
@@ -976,6 +980,7 @@ export function RestaurantDashboard({
     setAllowCustomerReviews(restaurant.allowCustomerReviews !== false);
     setAllowFoodQuestions(restaurant.allowFoodQuestions !== false);
     setOrderAcceptanceMode(restaurant.orderAcceptanceMode === 'auto' ? 'auto' : 'manual');
+    setOrderNumberMode(restaurant.orderNumberMode === 'sequential' ? 'sequential' : 'random');
     setSocTelegram(restaurant.socialLinks?.telegram || '');
     setSocFacebook(restaurant.socialLinks?.facebook || '');
     setSocInstagram(restaurant.socialLinks?.instagram || '');
@@ -2298,6 +2303,7 @@ export function RestaurantDashboard({
         allowCustomerReviews,
         allowFoodQuestions,
         orderAcceptanceMode,
+        orderNumberMode,
         ...(isOwner
           ? { orderCancellationCode: brandCancellationCode.trim() || '0000' }
           : {}),
@@ -6035,19 +6041,26 @@ export function RestaurantDashboard({
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                          <div className="space-y-1">
-                            {order.items.map((line) => (
-                              <div key={line.itemId} className="flex items-center justify-between text-[#E6DCCB]">
-                                <span>
-                                  {line.quantity} × {isAr ? line.name : line.nameEn}
-                                  {line.discountPercent > 0 && (
-                                    <span className="text-emerald-400 ms-1">(-{line.discountPercent}%)</span>
-                                  )}
-                                </span>
-                                <span className="font-mono-tabular font-semibold text-[#F5EFE6]">
-                                  {order.currency}
-                                  {line.lineTotal.toFixed(2)}
-                                </span>
+                          <div className="space-y-1.5">
+                            {order.items.map((line, lineIdx) => (
+                              <div key={`${line.itemId}-${lineIdx}`} className="space-y-0.5">
+                                <div className="flex items-center justify-between text-[#E6DCCB]">
+                                  <span>
+                                    {line.quantity} × {isAr ? line.name : line.nameEn}
+                                    {line.discountPercent > 0 && (
+                                      <span className="text-emerald-400 ms-1">(-{line.discountPercent}%)</span>
+                                    )}
+                                  </span>
+                                  <span className="font-mono-tabular font-semibold text-[#F5EFE6]">
+                                    {order.currency}
+                                    {line.lineTotal.toFixed(2)}
+                                  </span>
+                                </div>
+                                {line.notes && (
+                                  <div className="text-[11px] text-[#D4AF6A] ps-3">
+                                    • {line.notes}
+                                  </div>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -6069,6 +6082,17 @@ export function RestaurantDashboard({
                                     : isAr
                                     ? 'توصيل مجاني'
                                     : 'Free Delivery'}
+                                </span>
+                              </div>
+                            )}
+                            {order.updatedAt && order.updatedAt !== order.createdAt && (
+                              <div className="flex justify-between text-[11px] text-sky-300">
+                                <span>{isAr ? 'آخر تعديل:' : 'Updated:'}</span>
+                                <span dir="ltr">
+                                  {new Date(order.updatedAt).toLocaleTimeString(isAr ? 'ar-AE' : 'en-US', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
                                 </span>
                               </div>
                             )}
@@ -8181,6 +8205,63 @@ export function RestaurantDashboard({
                           {isAr
                             ? 'تُقبل الطلبات تلقائياً فور إرسالها من الزبون (توصيل، استلام، أو طاولة).'
                             : 'Orders are accepted immediately upon customer submission.'}
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Order Numbering Policy: Unlimited Non-Repeating Random vs Unlimited Sequential */}
+                  <div className="pt-4 border-t border-[#2D261E] space-y-3">
+                    <div>
+                      <div className="text-sm font-bold text-[#F5EFE6]">
+                        {isAr ? 'نظام ترقيم فواتير وطلبات العملاء' : 'Customer Order Numbering Mode'}
+                      </div>
+                      <p className="text-xs text-[#A89D8D] mt-0.5">
+                        {isAr
+                          ? 'اختر كيف تصدر أرقام الطلبات لزبائن مطعمك — كلا الخيارين مفتوحان إلى لا نهاية دون سقف أو تكرار، ومع تحقق إلزامي برقم الهاتف عند التتبع.'
+                          : 'Choose how customer order numbers are generated — both modes are unlimited with phone-verified order lookup.'}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setOrderNumberMode('random')}
+                        className={`p-3.5 rounded-xl border text-start space-y-1 transition-colors ${
+                          orderNumberMode === 'random'
+                            ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#F5EFE6]'
+                            : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                        }`}
+                      >
+                        <div className="font-bold text-[#D4AF6A]">
+                          {isAr
+                            ? 'أرقام عشوائية غير مكررة (لا نهائية · موصى به)'
+                            : 'Unique Random Numbers (Unlimited · Recommended)'}
+                        </div>
+                        <div className="text-[11px] leading-relaxed">
+                          {isAr
+                            ? 'أرقام فريدة مثل #482915 تتوسع تلقائياً إلى لا نهاية دون تكرار لحماية خصوصية فواتير العملاء.'
+                            : 'Non-repeating random numbers like #482915 scaling infinitely to protect customer privacy.'}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOrderNumberMode('sequential')}
+                        className={`p-3.5 rounded-xl border text-start space-y-1 transition-colors ${
+                          orderNumberMode === 'sequential'
+                            ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#F5EFE6]'
+                            : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                        }`}
+                      >
+                        <div className="font-bold text-[#D4AF6A]">
+                          {isAr
+                            ? 'أرقام تسلسلية مفتوحة (1، 2، 3... بلا حد)'
+                            : 'Unlimited Sequential Numbers (1, 2, 3...)'}
+                        </div>
+                        <div className="text-[11px] leading-relaxed">
+                          {isAr
+                            ? 'ترقيم تصاعدي مستمر إلى لا نهاية (1، 2، 3...) مع إلزام مطابقة رقم الهاتف عند التتبع لحماية كل فاتورة.'
+                            : 'Continuous sequential order numbers with no upper limit + phone verification on lookup.'}
                         </div>
                       </button>
                     </div>

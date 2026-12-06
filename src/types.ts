@@ -208,6 +208,7 @@ export type PosSyncStatus = 'success' | 'failed' | 'pending';
 export type PosSyncEventType =
   | 'order.created'
   | 'order.confirmed'
+  | 'order.updated'
   | 'order.status'
   | 'order.cancelled'
   | 'invoice.issued'
@@ -305,6 +306,7 @@ export interface CloudPrintJob {
 }
 
 export type OrderAcceptanceMode = 'manual' | 'auto';
+export type OrderNumberMode = 'random' | 'sequential';
 
 export interface Restaurant {
   id: string;
@@ -351,6 +353,7 @@ export interface Restaurant {
   printerPairingToken?: string;
   taxNumber?: string;
   orderCancellationCode?: string;
+  orderNumberMode?: OrderNumberMode;
   nextOrderSeq?: number;
   posConfig?: PosConfig;
   kycProfile?: MerchantKycProfile;
@@ -494,6 +497,7 @@ export interface OrderItemSnapshot {
   discountPercent: number;
   finalUnitPrice: number;
   lineTotal: number;
+  notes?: string;
 }
 
 export type PaymentMethod = 'cash' | 'card_pos';
@@ -523,6 +527,7 @@ export interface CustomerOrder {
   grandTotal: number;
   currency: string;
   createdAt: string;
+  updatedAt?: string;
   acceptedAt?: string;
   outForDeliveryAt?: string;
   completedAt?: string;

@@ -9,7 +9,27 @@
       "salt": "5f8fd9eb48a31f57fc1f2537432f642c",
       "provider": "email",
       "role": "restaurant_owner",
-      "createdAt": "2026-11-27T17:33:12.614Z"
+      "createdAt": "2026-11-27T17:33:12.614Z",
+      "linkedFirebaseUids": [],
+      "authProviders": [
+        "email"
+      ]
+    },
+    {
+      "id": "usr_b038a399-c",
+      "email": "verify_1796590356360@example.com",
+      "name": "خالد المنصور",
+      "phone": "+971504829173",
+      "businessType": "restaurant",
+      "passwordHash": "22b57075eac1dfd855b61bd03a5a53c7f6f8b1ea570047d5a92d48a65cd9826becc4bed8fe08ad8338e957a2b9bb43809ecf91d1f6cf5dda13ce9e14e13bb938",
+      "salt": "77da3ee88caa7b207cd78714f06f1872",
+      "provider": "email",
+      "role": "restaurant_owner",
+      "createdAt": "2026-12-06T20:52:36.571Z",
+      "linkedFirebaseUids": [],
+      "authProviders": [
+        "email"
+      ]
     }
   ],
   "restaurants": [
@@ -67,7 +87,9 @@
         "port": 9100,
         "useLocalBridge": true,
         "bridgeUrl": "http://127.0.0.1:9191",
-        "serialBaudRate": 9600
+        "serialBaudRate": 9600,
+        "showRestaurantLogo": true,
+        "ticketMode": "customer"
       },
       "email": "",
       "locationLat": null,
@@ -77,7 +99,42 @@
       "defaultDriverPhone": "",
       "printers": [],
       "nextOrderSeq": 1,
-      "orderCancellationCode": "0000"
+      "orderCancellationCode": "0000",
+      "needsProfileSetup": false,
+      "deliveryFee": 0,
+      "freeDelivery": true,
+      "allowCustomerReviews": true,
+      "allowFoodQuestions": true,
+      "kitchenDepartments": [],
+      "taxNumber": "",
+      "orderNumberMode": "random",
+      "posConfig": {
+        "posEnabled": false,
+        "mode": "webhook_api",
+        "webhookUrl": "",
+        "apiKey": "mp_pk_nroyal_043e11d91150729bf8e1",
+        "secretKey": "mp_sk_81b18196fbb7ebc3312eba5e2c22a134129b81c0",
+        "syncToggles": {
+          "syncMenu": true,
+          "syncNewOrders": true,
+          "syncOrderStatusAndCancel": true,
+          "syncInvoicesAndPayments": true
+        },
+        "updatedAt": "2026-12-06T20:52:06.908Z"
+      },
+      "kycProfile": {
+        "legalBusinessName": "",
+        "registrationNumber": "",
+        "taxNumber": "",
+        "country": "",
+        "city": "",
+        "address": "",
+        "ownerFullName": "",
+        "contactEmail": "",
+        "contactPhone": "+966500000000",
+        "verificationStatus": "unsubmitted",
+        "adminNote": ""
+      }
     },
     {
       "id": "rest_b4c7f553",
@@ -127,7 +184,9 @@
         "port": 9100,
         "useLocalBridge": true,
         "bridgeUrl": "http://127.0.0.1:9191",
-        "serialBaudRate": 9600
+        "serialBaudRate": 9600,
+        "showRestaurantLogo": true,
+        "ticketMode": "customer"
       },
       "planId": "enterprise",
       "billingCycle": "monthly",
@@ -143,7 +202,136 @@
       "locationLng": null,
       "printers": [],
       "nextOrderSeq": 1,
-      "orderCancellationCode": "0000"
+      "orderCancellationCode": "0000",
+      "needsProfileSetup": false,
+      "deliveryFee": 0,
+      "freeDelivery": true,
+      "allowCustomerReviews": true,
+      "allowFoodQuestions": true,
+      "kitchenDepartments": [],
+      "taxNumber": "",
+      "orderNumberMode": "random",
+      "posConfig": {
+        "posEnabled": false,
+        "mode": "webhook_api",
+        "webhookUrl": "",
+        "apiKey": "mp_pk_c7f553_8b418e0d028a14b09156",
+        "secretKey": "mp_sk_e99343b02efb5cc5012f2edd180f8621f1133d64",
+        "syncToggles": {
+          "syncMenu": true,
+          "syncNewOrders": true,
+          "syncOrderStatusAndCancel": true,
+          "syncInvoicesAndPayments": true
+        },
+        "updatedAt": "2026-12-06T20:52:06.909Z"
+      },
+      "kycProfile": {
+        "legalBusinessName": "",
+        "registrationNumber": "",
+        "taxNumber": "",
+        "country": "",
+        "city": "",
+        "address": "",
+        "ownerFullName": "",
+        "contactEmail": "",
+        "contactPhone": "499494665",
+        "verificationStatus": "unsubmitted",
+        "adminNote": ""
+      }
+    },
+    {
+      "id": "rest_7c299aa8",
+      "ownerId": "usr_b038a399-c",
+      "needsProfileSetup": false,
+      "slug": "menu-6455",
+      "name": "مطعم الاختبار السريع",
+      "nameEn": "مطعم الاختبار السريع",
+      "businessType": "restaurant",
+      "tagline": "تجربة ضيافة رقمية فاخرة",
+      "phone": "+971504829173",
+      "whatsappNumber": "+971504829173",
+      "currency": "$",
+      "accentTheme": "gold",
+      "menuBgColor": "#090807",
+      "menuTextColor": "",
+      "menuPriceColor": "",
+      "menuDescColor": "",
+      "logoUrl": "/assets/aistudio/1795612252867_04bc7e00.jpg",
+      "coverImageUrl": "",
+      "socialLinks": {},
+      "workingHours": "",
+      "aboutText": "",
+      "address": "",
+      "allowDelivery": true,
+      "deliveryFee": 0,
+      "freeDelivery": true,
+      "allowPickup": true,
+      "allowDineIn": true,
+      "orderAcceptanceMode": "manual",
+      "orderNumberMode": "random",
+      "nextOrderSeq": 1,
+      "printerConfig": {
+        "id": "prt_primary",
+        "registered": false,
+        "printerName": "",
+        "connectionType": "bridge",
+        "paperWidth": "80mm",
+        "autoPrintNewOrders": true,
+        "autoCut": true,
+        "copies": 1,
+        "isPrimary": true,
+        "categoryIds": [],
+        "orderTypes": [
+          "delivery",
+          "pickup",
+          "dine_in"
+        ],
+        "printTrigger": "on_create",
+        "headerNote": "",
+        "footerNote": "",
+        "ipAddress": "",
+        "port": 9100,
+        "useLocalBridge": true,
+        "bridgeUrl": "http://127.0.0.1:9191",
+        "serialBaudRate": 9600,
+        "showRestaurantLogo": true,
+        "ticketMode": "customer"
+      },
+      "planId": "enterprise",
+      "billingCycle": "monthly",
+      "subscriptionStatus": "trial",
+      "subscriptionExpiresAt": "2026-12-13T20:52:36.572Z",
+      "viewsCount": 1,
+      "createdAt": "2026-12-06T20:52:36.572Z",
+      "email": "",
+      "locationLat": null,
+      "locationLng": null,
+      "googleMapsUrl": "",
+      "defaultDriverName": "",
+      "defaultDriverPhone": "",
+      "allowCustomerReviews": true,
+      "allowFoodQuestions": true,
+      "printers": [],
+      "kitchenDepartments": [],
+      "orderCancellationCode": "0000",
+      "taxNumber": "",
+      "posConfig": {
+        "posEnabled": false,
+        "mode": "webhook_api",
+        "webhookUrl": "",
+        "apiKey": "mp_pk_299aa8_1546275f79593b3607d0",
+        "secretKey": "mp_sk_2f0adfac061513cf04082cb53a3ad10a2fc8fa2c",
+        "syncToggles": {
+          "syncMenu": true,
+          "syncNewOrders": true,
+          "syncOrderStatusAndCancel": true,
+          "syncInvoicesAndPayments": true
+        },
+        "updatedAt": "2026-12-06T20:53:09.940Z"
+      },
+      "kycProfile": {
+        "verificationStatus": "unsubmitted"
+      }
     }
   ],
   "categories": [
@@ -186,6 +374,22 @@
       "nameEn": "Desserts & Drinks",
       "sortOrder": 2,
       "createdAt": "2026-11-27T17:33:12.615Z"
+    },
+    {
+      "id": "cat_dfd46160",
+      "restaurantId": "rest_7c299aa8",
+      "name": "الأطباق الرئيسية",
+      "nameEn": "Main Courses",
+      "sortOrder": 1,
+      "createdAt": "2026-12-06T20:52:36.572Z"
+    },
+    {
+      "id": "cat_683883a1",
+      "restaurantId": "rest_7c299aa8",
+      "name": "الحلويات والمشروبات",
+      "nameEn": "Desserts & Drinks",
+      "sortOrder": 2,
+      "createdAt": "2026-12-06T20:52:36.572Z"
     }
   ],
   "menuItems": [
@@ -326,6 +530,52 @@
       ],
       "calories": null,
       "cookingMethod": ""
+    },
+    {
+      "id": "item_755019ad",
+      "restaurantId": "rest_7c299aa8",
+      "categoryId": "cat_dfd46160",
+      "name": "طبق الشيف الخاص بالزعفران",
+      "nameEn": "Chef Saffron Signature",
+      "description": "طبق محضر طازجاً يومياً بأجود المكونات والبهارات المختارة.",
+      "price": 28,
+      "discountPercent": 10,
+      "discountedPrice": 25.2,
+      "imageUrl": "/src/assets/images/dish_saffron_lamb_1795615468550.jpg",
+      "available": true,
+      "featured": true,
+      "spicy": false,
+      "vegetarian": false,
+      "isNew": true,
+      "createdAt": "2026-12-06T20:52:36.572Z",
+      "imageUrls": [
+        "/src/assets/images/dish_saffron_lamb_1795615468550.jpg"
+      ],
+      "calories": null,
+      "cookingMethod": ""
+    },
+    {
+      "id": "item_83eccee6",
+      "restaurantId": "rest_7c299aa8",
+      "categoryId": "cat_683883a1",
+      "name": "كنافة بالفستق الحلبي",
+      "nameEn": "Pistachio Kunafa",
+      "description": "حلى شرقي مقرمش محشو بالقشطة والفستق الفاخر.",
+      "price": 14,
+      "discountPercent": 0,
+      "discountedPrice": 14,
+      "imageUrl": "/src/assets/images/dish_pistachio_kunafa_1795615469624.jpg",
+      "available": true,
+      "featured": false,
+      "spicy": false,
+      "vegetarian": true,
+      "isNew": false,
+      "createdAt": "2026-12-06T20:52:36.572Z",
+      "imageUrls": [
+        "/src/assets/images/dish_pistachio_kunafa_1795615469624.jpg"
+      ],
+      "calories": null,
+      "cookingMethod": ""
     }
   ],
   "payments": [],
@@ -417,9 +667,147 @@
       "notes": "غرفة كبار الشخصيات الخاصة",
       "imageUrl": "/src/assets/images/table_vip_royal_1795740924586.jpg",
       "createdAt": "2026-11-27T17:33:12.617Z"
+    },
+    {
+      "id": "tbl_b314d51f",
+      "restaurantId": "rest_7c299aa8",
+      "tableNumber": "01",
+      "chairs": 2,
+      "tableType": "indoor",
+      "status": "available",
+      "notes": "قرب النافذة بإطلالة هادئة",
+      "imageUrl": "/src/assets/images/table_indoor_lounge_1795740923553.jpg",
+      "createdAt": "2026-12-06T20:52:36.574Z"
+    },
+    {
+      "id": "tbl_fe971496",
+      "restaurantId": "rest_7c299aa8",
+      "tableNumber": "02",
+      "chairs": 4,
+      "tableType": "family",
+      "status": "available",
+      "notes": "صالة العائلات الهادئة",
+      "imageUrl": "/src/assets/images/table_family_dining_1795740924036.jpg",
+      "createdAt": "2026-12-06T20:52:36.574Z"
+    },
+    {
+      "id": "tbl_086ff00e",
+      "restaurantId": "rest_7c299aa8",
+      "tableNumber": "03",
+      "chairs": 6,
+      "tableType": "outdoor",
+      "status": "available",
+      "notes": "الجلسة الخارجية المفتوحة",
+      "imageUrl": "/src/assets/images/table_outdoor_terrace_1795740924377.jpg",
+      "createdAt": "2026-12-06T20:52:36.574Z"
+    },
+    {
+      "id": "tbl_600824ae",
+      "restaurantId": "rest_7c299aa8",
+      "tableNumber": "VIP-1",
+      "chairs": 8,
+      "tableType": "vip",
+      "status": "available",
+      "notes": "غرفة كبار الشخصيات الخاصة",
+      "imageUrl": "/src/assets/images/table_vip_royal_1795740924586.jpg",
+      "createdAt": "2026-12-06T20:52:36.574Z"
     }
   ],
-  "orders": [],
+  "orders": [
+    {
+      "id": "ord_2dca9537-6",
+      "orderNumber": "376727",
+      "invoiceNumber": "INV-MENU64-376727",
+      "restaurantId": "rest_7c299aa8",
+      "fulfillmentType": "pickup",
+      "status": "pending",
+      "customerName": "عميل اختبار",
+      "customerPhone": "+971504821001",
+      "paymentMethod": "cash",
+      "items": [
+        {
+          "itemId": "item_755019ad",
+          "categoryId": "cat_dfd46160",
+          "name": "طبق الشيف الخاص بالزعفران",
+          "nameEn": "Chef Saffron Signature",
+          "quantity": 1,
+          "unitPrice": 28,
+          "discountPercent": 10,
+          "finalUnitPrice": 25.2,
+          "lineTotal": 25.2
+        }
+      ],
+      "subtotal": 28,
+      "totalDiscount": 2.8,
+      "deliveryFee": 0,
+      "grandTotal": 25.2,
+      "currency": "$",
+      "reminderCount": 0,
+      "createdAt": "2026-12-06T20:52:36.608Z"
+    },
+    {
+      "id": "ord_5a02627a-b",
+      "orderNumber": "505778",
+      "invoiceNumber": "INV-MENU64-505778",
+      "restaurantId": "rest_7c299aa8",
+      "fulfillmentType": "pickup",
+      "status": "pending",
+      "customerName": "عميل اختبار",
+      "customerPhone": "+971504821002",
+      "paymentMethod": "cash",
+      "items": [
+        {
+          "itemId": "item_755019ad",
+          "categoryId": "cat_dfd46160",
+          "name": "طبق الشيف الخاص بالزعفران",
+          "nameEn": "Chef Saffron Signature",
+          "quantity": 1,
+          "unitPrice": 28,
+          "discountPercent": 10,
+          "finalUnitPrice": 25.2,
+          "lineTotal": 25.2
+        }
+      ],
+      "subtotal": 28,
+      "totalDiscount": 2.8,
+      "deliveryFee": 0,
+      "grandTotal": 25.2,
+      "currency": "$",
+      "reminderCount": 0,
+      "createdAt": "2026-12-06T20:52:36.617Z"
+    },
+    {
+      "id": "ord_b3d93d0f-f",
+      "orderNumber": "496046",
+      "invoiceNumber": "INV-MENU64-496046",
+      "restaurantId": "rest_7c299aa8",
+      "fulfillmentType": "pickup",
+      "status": "pending",
+      "customerName": "عميل اختبار",
+      "customerPhone": "+971504821003",
+      "paymentMethod": "cash",
+      "items": [
+        {
+          "itemId": "item_755019ad",
+          "categoryId": "cat_dfd46160",
+          "name": "طبق الشيف الخاص بالزعفران",
+          "nameEn": "Chef Saffron Signature",
+          "quantity": 1,
+          "unitPrice": 28,
+          "discountPercent": 10,
+          "finalUnitPrice": 25.2,
+          "lineTotal": 25.2
+        }
+      ],
+      "subtotal": 28,
+      "totalDiscount": 2.8,
+      "deliveryFee": 0,
+      "grandTotal": 25.2,
+      "currency": "$",
+      "reminderCount": 0,
+      "createdAt": "2026-12-06T20:52:36.623Z"
+    }
+  ],
   "reservations": [],
   "notifications": [
     {
@@ -441,22 +829,104 @@
       "read": false,
       "refId": "ord_d40b1ec7-f",
       "createdAt": "2026-11-27T01:03:15.235Z"
+    },
+    {
+      "id": "ntf_4cf712dd",
+      "restaurantId": "rest_7c299aa8",
+      "type": "order",
+      "title": "طلب بانتظار القبول #376727 (استلام من المطعم)",
+      "message": "العميل عميل اختبار (+971504821001) — الإجمالي $25.20",
+      "read": false,
+      "refId": "ord_2dca9537-6",
+      "createdAt": "2026-12-06T20:52:36.608Z"
+    },
+    {
+      "id": "ntf_2736ecea",
+      "restaurantId": "rest_7c299aa8",
+      "type": "order",
+      "title": "طلب بانتظار القبول #505778 (استلام من المطعم)",
+      "message": "العميل عميل اختبار (+971504821002) — الإجمالي $25.20",
+      "read": false,
+      "refId": "ord_5a02627a-b",
+      "createdAt": "2026-12-06T20:52:36.617Z"
+    },
+    {
+      "id": "ntf_8997f413",
+      "restaurantId": "rest_7c299aa8",
+      "type": "order",
+      "title": "طلب بانتظار القبول #496046 (استلام من المطعم)",
+      "message": "العميل عميل اختبار (+971504821003) — الإجمالي $25.20",
+      "read": false,
+      "refId": "ord_b3d93d0f-f",
+      "createdAt": "2026-12-06T20:52:36.623Z"
     }
   ],
   "supervisors": [],
   "waiters": [],
   "printJobs": [],
+  "posLogs": [],
+  "reviews": [
+    {
+      "id": "rev_e721e502",
+      "restaurantId": "rest_diwan_royal",
+      "customerName": "عبدالله المنصور",
+      "rating": 5,
+      "comment": "موزة الضأن بالزعفران ممتازة والتقديم راقٍ جداً، والطلب وصل ساخناً.",
+      "ownerReply": "سعيدون بتجربتك معنا أستاذ عبدالله، أهلاً بك دائماً.",
+      "repliedAt": "2026-12-06T20:52:06.907Z",
+      "visible": true,
+      "createdAt": "2026-12-06T20:52:06.907Z"
+    },
+    {
+      "id": "rev_582e922a",
+      "restaurantId": "rest_diwan_royal",
+      "customerName": "سارة العتيبي",
+      "rating": 5,
+      "comment": "الكنافة بالفستق طازجة جداً وسرعة التوصيل ممتازة.",
+      "visible": true,
+      "createdAt": "2026-12-06T20:52:06.907Z"
+    }
+  ],
+  "foodFaqs": [
+    {
+      "id": "faq_279f56bb",
+      "restaurantId": "rest_diwan_royal",
+      "question": "هل جميع اللحوم والدجاج حلال وطازجة يومياً؟",
+      "answer": "نعم، جميع اللحوم والدجاج لدينا حلال 100% ومذبوحة وفق الشريعة الإسلامية وتُحضّر طازجة يومياً.",
+      "source": "owner",
+      "answered": true,
+      "visible": true,
+      "createdAt": "2026-12-06T20:52:06.907Z",
+      "answeredAt": "2026-12-06T20:52:06.907Z"
+    },
+    {
+      "id": "faq_4e6b85dc",
+      "restaurantId": "rest_diwan_royal",
+      "question": "هل تتوفر خيارات قليلة البهارات أو خالية من المكسرات عند الطلب؟",
+      "answer": "بالتأكيد، يمكنك كتابة أي ملاحظة حساسية أو تفضيل بدرجة الحرارة في خانة الملاحظات وسيهتم المطبخ بذلك فوراً.",
+      "source": "owner",
+      "answered": true,
+      "visible": true,
+      "createdAt": "2026-12-06T20:52:06.907Z",
+      "answeredAt": "2026-12-06T20:52:06.907Z"
+    }
+  ],
   "platformSettings": {
     "whatsappChannelUrl": "https://whatsapp.com/channel/0029VbE9SQk2UPBMTe418F46",
     "instagramUrl": "https://www.instagram.com/menp.lus?fqnt=Ym5obTdzN214cDU0&utm_source=qr",
+    "facebookUrl": "",
+    "tiktokUrl": "",
     "paypalClientId": "",
     "paypalMode": "sandbox",
     "paypalDetached": false,
     "orderCancellationCode": "0000",
+    "sessionSecret": "0fa8a1cfabee696af544923fb705ffb2ea77f0a4dce94123e17d77e136593ca7",
     "googleClientId": "",
     "firebaseConfig": null,
     "adminPasscodeHash": "5a4ccac6da89662cf57536562d219d426fec84d2ebde89236e63bc4c4f85c43dc8a22d543af043afe575d2359af4d65a7b3fe85aef5ad4f2be8cc2d136a46e53",
     "adminSalt": "5a7956189e34b453b234a1aabf8239ce",
-    "updatedAt": "2026-11-27T00:55:24.581Z"
+    "promoCodes": [],
+    "updatedAt": "2026-11-27T00:55:24.581Z",
+    "supportWhatsAppNumber": "971551608801"
   }
 }

@@ -132,8 +132,15 @@ export function buildPosOrderPayload(
   eventType: PosSyncEventType
 ): Record<string, unknown> {
   const invoiceNumber = generateInvoiceNumber(restaurant, order);
+  const itemsText = order.items
+    .slice(0, 4)
+    .map((it) => `${it.quantity}x ${it.nameEn || it.name}`)
+    .join(', ');
+  const summary = `#${order.orderNumber} (${order.status}) | ${order.customerName} | ${order.currency}${order.grandTotal.toFixed(2)} | ${itemsText}${order.items.length > 4 ? ` +${order.items.length - 4}` : ''}`;
+
   return {
     event: eventType,
+    summary,
     timestamp: new Date().toISOString(),
     restaurant: {
       id: restaurant.id,
@@ -164,7 +171,11 @@ export function buildPosOrderPayload(
               apartmentNumber: order.apartmentNumber || '',
               lat: order.deliveryLat ?? null,
               lng: order.deliveryLng ?? null,
+              mapUrl: order.deliveryMapUrl || '',
               notes: order.deliveryNotes || '',
+              driverName: order.driverName || null,
+              driverPhone: order.driverPhone || null,
+              estimatedMinutes: order.estimatedMinutes ?? null,
             }
           : null,
       notes: order.deliveryNotes || '',
@@ -175,6 +186,7 @@ export function buildPosOrderPayload(
       items: order.items.map((it) => ({
         itemId: it.itemId,
         categoryId: it.categoryId || null,
+        kitchenDepartmentId: it.kitchenDepartmentId || null,
         name: it.name,
         nameEn: it.nameEn,
         quantity: it.quantity,
@@ -182,6 +194,7 @@ export function buildPosOrderPayload(
         discountPercent: it.discountPercent,
         finalUnitPrice: it.finalUnitPrice,
         lineTotal: it.lineTotal,
+        notes: it.notes || '',
       })),
       subtotal: order.subtotal,
       totalDiscount: order.totalDiscount,
@@ -189,7 +202,9 @@ export function buildPosOrderPayload(
       grandTotal: order.grandTotal,
       currency: order.currency,
       createdAt: order.createdAt,
+      updatedAt: order.updatedAt || order.createdAt,
       acceptedAt: order.acceptedAt || null,
+      outForDeliveryAt: order.outForDeliveryAt || null,
       completedAt: order.completedAt || null,
       cancelledAt: order.cancelledAt || null,
       cancelledByName: order.cancelledByName || null,
@@ -235,10 +250,11 @@ export function recordInboundOrFilePosLog(
   params: {
     restaurantId: string;
     eventType: PosSyncEventType;
-    direction: 'inbound' | 'export' | 'import';
+    direction: 'outbound' | 'inbound' | 'export' | 'import';
     refId?: string;
     refNumber?: string;
     status?: 'success' | 'failed';
+    httpStatus?: number;
     errorMessage?: string;
     payloadSnapshot?: string;
   }
@@ -252,15 +268,16 @@ export function recordInboundOrFilePosLog(
     refId: params.refId,
     refNumber: params.refNumber,
     status: params.status || 'success',
+    httpStatus: params.httpStatus,
     errorMessage: params.errorMessage,
-    payloadSnapshot: params.payloadSnapshot ? params.payloadSnapshot.slice(0, 2000) : undefined,
+    payloadSnapshot: params.payloadSnapshot ? params.payloadSnapshot.slice(0, 6000) : undefined,
     attempts: 1,
     createdAt: now,
     lastAttemptAt: now,
   };
   appendPosLogToDraft(draft, log);
   const rest = draft.restaurants.find((r) => r.id === params.restaurantId);
-  if (rest?.posConfig) {
+  if (rest?.posConfig && log.status === 'success') {
     rest.posConfig.lastSyncAt = now;
   }
   return log;
@@ -286,8 +303,12 @@ export async function dispatchPosWebhookForOrder(params: {
   const toggles = pos.syncToggles;
   if (params.eventType === 'order.created' || params.eventType === 'order.confirmed') {
     if (!toggles.syncNewOrders) return null;
-  } else if (params.eventType === 'order.status' || params.eventType === 'order.cancelled') {
-    if (!toggles.syncOrderStatusAndCancel) return null;
+  } else if (
+    params.eventType === 'order.status' ||
+    params.eventType === 'order.cancelled' ||
+    params.eventType === 'order.updated'
+  ) {
+    if (!toggles.syncOrderStatusAndCancel && !toggles.syncNewOrders) return null;
   } else if (params.eventType === 'invoice.issued') {
     if (!toggles.syncInvoicesAndPayments) return null;
   }
@@ -306,7 +327,7 @@ export async function dispatchPosWebhookForOrder(params: {
       refId: params.order.id,
       refNumber: params.order.orderNumber,
       status: 'pending',
-      payloadSnapshot: payloadStr.slice(0, 4000),
+      payloadSnapshot: payloadStr.slice(0, 12000),
       attempts: 1,
       createdAt: now,
       lastAttemptAt: now,
@@ -326,7 +347,6 @@ export async function dispatchPosWebhookForOrder(params: {
   // Webhook API Mode
   const webhookUrl = (pos.webhookUrl || '').trim();
   if (!webhookUrl) {
-    if (!params.forceLogEvenWithoutUrl) return null;
     const log: PosSyncLog = {
       id: `poslog_${crypto.randomUUID().slice(0, 10)}`,
       restaurantId: rest.id,
@@ -335,14 +355,16 @@ export async function dispatchPosWebhookForOrder(params: {
       refId: params.order.id,
       refNumber: params.order.orderNumber,
       status: 'failed',
-      errorMessage: 'لم يتم تعيين رابط Webhook URL الخارجي لنظام الـ POS.',
-      payloadSnapshot: payloadStr.slice(0, 4000),
+      errorMessage: 'لم يتم إدخال رابط Webhook URL الخارجي لنظام الـ POS — أضف الرابط ثم اضغط إعادة إرسال.',
+      payloadSnapshot: payloadStr.slice(0, 12000),
       attempts: 1,
       createdAt: now,
       lastAttemptAt: now,
     };
     await mutateDb((draft) => {
       appendPosLogToDraft(draft, log);
+      const ordDraft = draft.orders.find((o) => o.id === params.order.id);
+      if (ordDraft) ordDraft.posSyncStatus = 'failed';
     });
     return log;
   }
@@ -498,7 +520,7 @@ export async function sendSignedPosWebhook(params: {
       status,
       httpStatus,
       errorMessage,
-      payloadSnapshot: params.payloadStr.slice(0, 4000),
+      payloadSnapshot: params.payloadStr.slice(0, 12000),
       attempts: 1,
       createdAt: now,
       lastAttemptAt: now,
@@ -759,32 +781,57 @@ $outboxDir = $env:MP_OUTBOX
 $doneDir = $env:MP_OUTBOX_DONE
 $failDir = $env:MP_OUTBOX_FAIL
 
+$readmePath = Join-Path $outboxDir 'README-POS-FORMAT.txt'
+if (-not (Test-Path $readmePath)) {
+@"
+MENU PLUS 2-WAY WINDOWS POS BRIDGE
+==================================
+1) Outbox (POS -> Menu Plus): Drop .json files here with any of these events:
+   - Create Order:  {"event":"order.create","externalOrderId":"POS-101","customerName":"Table 4","fulfillmentType":"dine_in","tableNumber":"04","notes":"Extra sauce","items":[{"name":"Grill","quantity":2,"unitPrice":35}]}
+   - Update Order:  {"event":"order.update","orderNumber":"1042","notes":"No onions","items":[{"name":"Grill","quantity":3,"unitPrice":35}],"grandTotal":105,"status":"preparing"}
+   - Change Status: {"event":"order.status","orderNumber":"1042","status":"ready"}
+   - Cancel Order:  {"event":"order.cancel","orderNumber":"1042","cashierName":"Cashier"}
+2) Inbox (Menu Plus -> POS): Live orders, edits, status updates & cancellations arrive automatically inside MenuPlus-POS-Inbox.
+"@ | Set-Content -Path $readmePath -Encoding UTF8
+}
+
 Write-Host '[Bridge] 2-Way POS Sync & Multi-Department Kitchen Printing running every 4s...' -ForegroundColor Green
+Write-Host '[Bridge] Endpoints: GET /api/pos/bridge/poll | POST /api/pos/inbound/'$restId -ForegroundColor DarkCyan
 Write-Host '[Bridge] Drop local cashier JSON payloads into MenuPlus-POS-Outbox to push to Menu Plus.' -ForegroundColor Gray
 
 while ($true) {
   $headers = @{ 'X-POS-API-Key' = $apiKey; 'X-POS-Secret' = $secret }
 
-  # 1. Watch Outbox folder (Local POS JSON -> Menu Plus Inbound)
+  # 1. Watch Outbox folder (Local POS JSON -> Menu Plus Inbound with automatic 1x retry)
   try {
     $outFiles = Get-ChildItem -Path $outboxDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime
     foreach ($f in $outFiles) {
-      try {
-        $jsonText = Get-Content -LiteralPath $f.FullName -Encoding UTF8 -Raw
-        if ([string]::IsNullOrWhiteSpace($jsonText)) {
-          throw 'Empty JSON file'
+      $uploaded = $false
+      $lastErr = ''
+      for ($try = 1; $try -le 2; $try++) {
+        try {
+          $jsonText = Get-Content -LiteralPath $f.FullName -Encoding UTF8 -Raw
+          if ([string]::IsNullOrWhiteSpace($jsonText)) {
+            throw 'Empty JSON file'
+          }
+          $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonText)
+          $res = Invoke-RestMethod -Uri ($server + '/api/pos/inbound/' + $restId) -Headers $headers -Method Post -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 15
+          $dest = Join-Path $doneDir ((Get-Date -Format 'yyyyMMdd_HHmmss_') + $f.Name)
+          Move-Item -LiteralPath $f.FullName -Destination $dest -Force
+          $ordRef = if ($res.order -and $res.order.orderNumber) { ' #' + $res.order.orderNumber } else { '' }
+          Write-Host ('[POS -> Cloud] Synced ' + $f.Name + $ordRef + ' successfully.') -ForegroundColor Magenta
+          $uploaded = $true
+          break
+        } catch {
+          $lastErr = $_.Exception.Message
+          if ($try -eq 1) { Start-Sleep -Seconds 2 }
         }
-        $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonText)
-        $res = Invoke-RestMethod -Uri ($server + '/api/pos/inbound/' + $restId) -Headers $headers -Method Post -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 15
-        $dest = Join-Path $doneDir ((Get-Date -Format 'yyyyMMdd_HHmmss_') + $f.Name)
-        Move-Item -LiteralPath $f.FullName -Destination $dest -Force
-        Write-Host ('[POS -> Cloud] Uploaded ' + $f.Name + ' successfully.') -ForegroundColor Magenta
-      } catch {
-        $errMsg = $_.Exception.Message
+      }
+      if (-not $uploaded) {
         $failDest = Join-Path $failDir ((Get-Date -Format 'yyyyMMdd_HHmmss_') + $f.Name)
         Move-Item -LiteralPath $f.FullName -Destination $failDest -Force
-        Set-Content -Path ($failDest + '.err.txt') -Value $errMsg -Encoding UTF8
-        Write-Host ('[POS -> Cloud] Failed ' + $f.Name + ': ' + $errMsg) -ForegroundColor Red
+        Set-Content -Path ($failDest + '.err.txt') -Value $lastErr -Encoding UTF8
+        Write-Host ('[POS -> Cloud] Failed ' + $f.Name + ' after retry: ' + $lastErr) -ForegroundColor Red
       }
     }
   } catch {}
