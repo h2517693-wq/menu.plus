@@ -502,6 +502,7 @@ export default function App() {
       restaurantId?: string;
       planId?: PlanId;
       billingCycle?: BillingCycle;
+      promoCode?: string;
       createdAt?: number;
     } | null = null;
     try {
@@ -526,6 +527,7 @@ export default function App() {
           restaurantId: targetRestId,
           planId,
           billingCycle,
+          promoCode: pending?.promoCode,
         });
         if (cancelled) return;
         try {
@@ -587,7 +589,7 @@ export default function App() {
       if (fbIdToken) {
         await Promise.race([
           backupWorkspaceToCloud(activeToken, fbIdToken).catch(() => undefined),
-          new Promise((r) => setTimeout(r, 1500)),
+          new Promise((r) => setTimeout(r, 4500)),
         ]);
       }
     }

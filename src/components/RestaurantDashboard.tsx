@@ -334,7 +334,7 @@ const ORDER_STATUS_LABELS: Record<OrderStatus, { ar: string; en: string; cls: st
   },
 };
 
-async function compressImageFile(file: File, maxDim = 640): Promise<string> {
+async function compressImageFile(file: File, maxDim = 520): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -350,7 +350,7 @@ async function compressImageFile(file: File, maxDim = 640): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.8));
+        resolve(canvas.toDataURL('image/jpeg', 0.74));
       };
       img.onerror = () => reject(new Error('Invalid image file'));
       img.src = String(reader.result);
@@ -548,6 +548,7 @@ export function RestaurantDashboard({
   const [itemCategoryId, setItemCategoryId] = useState('');
   const [itemKitchenDepartmentId, setItemKitchenDepartmentId] = useState('');
   const [itemDescription, setItemDescription] = useState('');
+  const [itemDescriptionEn, setItemDescriptionEn] = useState('');
   const [itemPrice, setItemPrice] = useState('25');
   const [itemDiscount, setItemDiscount] = useState('0');
   const [itemImages, setItemImages] = useState<string[]>([PRESET_DISH_IMAGES[0].url]);
@@ -1535,6 +1536,7 @@ export function RestaurantDashboard({
     setItemCategoryId(categories[0]?.id || '');
     setItemKitchenDepartmentId('');
     setItemDescription('');
+    setItemDescriptionEn('');
     setItemPrice('24');
     setItemDiscount('0');
     setItemImages([PRESET_DISH_IMAGES[0].url]);
@@ -1556,6 +1558,7 @@ export function RestaurantDashboard({
     setItemCategoryId(item.categoryId);
     setItemKitchenDepartmentId(item.kitchenDepartmentId || '');
     setItemDescription(item.description);
+    setItemDescriptionEn(item.descriptionEn || '');
     setItemPrice(String(item.price));
     setItemDiscount(String(item.discountPercent));
     const existingImages =
@@ -1607,7 +1610,7 @@ export function RestaurantDashboard({
       await createCategory(token, {
         restaurantId: restaurant.id,
         name: newCatName.trim(),
-        nameEn: newCatNameEn.trim() || newCatName.trim(),
+        nameEn: newCatNameEn.trim(),
         kitchenDepartmentId: newCatDeptId || null,
       });
       setNewCatName('');
@@ -1630,7 +1633,7 @@ export function RestaurantDashboard({
     try {
       await updateCategory(token, editingCatId, {
         name: editCatName.trim(),
-        nameEn: editCatNameEn.trim() || editCatName.trim(),
+        nameEn: editCatNameEn.trim(),
         kitchenDepartmentId: editCatDeptId || null,
       });
       setEditingCatId(null);
@@ -1654,7 +1657,6 @@ export function RestaurantDashboard({
       const res = await createCategory(token, {
         restaurantId: restaurant.id,
         name: inlineModalCatName.trim(),
-        nameEn: inlineModalCatName.trim(),
       });
       setInlineModalCatName('');
       setItemCategoryId(res.category.id);
@@ -1701,8 +1703,9 @@ export function RestaurantDashboard({
         await updateItem(token, editingItem.id, {
           categoryId: itemCategoryId,
           name: itemName.trim(),
-          nameEn: itemNameEn.trim() || itemName.trim(),
+          nameEn: itemNameEn.trim(),
           description: itemDescription.trim(),
+          descriptionEn: itemDescriptionEn.trim(),
           price: parsedPrice,
           discountPercent: parsedDiscount,
           imageUrl: primaryImage,
@@ -1722,8 +1725,9 @@ export function RestaurantDashboard({
           restaurantId: restaurant.id,
           categoryId: itemCategoryId,
           name: itemName.trim(),
-          nameEn: itemNameEn.trim() || itemName.trim(),
+          nameEn: itemNameEn.trim(),
           description: itemDescription.trim(),
+          descriptionEn: itemDescriptionEn.trim(),
           price: parsedPrice,
           discountPercent: parsedDiscount,
           imageUrl: primaryImage,
@@ -6819,9 +6823,9 @@ export function RestaurantDashboard({
                               <div className="text-[11px] text-[#A89D8D] mt-0.5">
                                 {cat ? (isAr ? cat.name : cat.nameEn) : '—'}
                               </div>
-                              {item.description && (
+                              {(isAr ? item.description : item.descriptionEn || item.description) && (
                                 <p className="text-xs text-[#A89D8D] line-clamp-2 mt-1">
-                                  {item.description}
+                                  {isAr ? item.description : item.descriptionEn || item.description}
                                 </p>
                               )}
                             </div>
@@ -6938,7 +6942,7 @@ export function RestaurantDashboard({
                                       )}
                                     </div>
                                     <div className="text-xs text-[#A89D8D] truncate">
-                                      {item.description || '—'}
+                                      {(isAr ? item.description : item.descriptionEn || item.description) || '—'}
                                     </div>
                                     {(item.calories || item.cookingMethod) && (
                                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#D4AF6A]">
@@ -6951,7 +6955,9 @@ export function RestaurantDashboard({
                                           </span>
                                         )}
                                         {item.cookingMethod && (
-                                          <span className="text-[#E6DCCB]">· {item.cookingMethod}</span>
+                                          <span className="text-[#E6DCCB]">
+                                            · {isAr ? item.cookingMethod : item.cookingMethodEn || item.cookingMethod}
+                                          </span>
                                         )}
                                       </div>
                                     )}
@@ -12907,21 +12913,37 @@ export function RestaurantDashboard({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                  {isAr ? 'وصف الصنف والمكونات' : 'Dish Description & Ingredients'}
-                </label>
-                <textarea
-                  rows={3}
-                  value={itemDescription}
-                  onChange={(e) => setItemDescription(e.target.value)}
-                  placeholder={
-                    isAr
-                      ? 'اكتب وصفاً شهياً يوضح المكونات وطريقة التحضير...'
-                      : 'Describe ingredients, preparation, and serving notes...'
-                  }
-                  className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none focus:border-[#D4AF6A]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                    {isAr ? 'وصف الصنف والمكونات (بالعربية / تلقائي)' : 'Dish Description (AR / Auto)'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={itemDescription}
+                    onChange={(e) => setItemDescription(e.target.value)}
+                    placeholder={
+                      isAr
+                        ? 'اكتب وصفاً شهياً يوضح المكونات وطريقة التحضير...'
+                        : 'Describe ingredients, preparation, and serving notes...'
+                    }
+                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                    {isAr
+                      ? 'وصف الصنف بالإنجليزية (اختياري — يُترجم تلقائياً)'
+                      : 'Dish Description (EN, optional — auto-translated)'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={itemDescriptionEn}
+                    onChange={(e) => setItemDescriptionEn(e.target.value)}
+                    placeholder="Auto-translated automatically if left blank..."
+                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                </div>
               </div>
 
               <div>

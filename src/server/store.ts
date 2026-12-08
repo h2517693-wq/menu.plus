@@ -251,6 +251,8 @@ function buildInitialSeed(): DatabaseSchema {
       nameEn: 'Herb-Butter Wagyu Ribeye',
       description:
         'شريحة واغيو مشوية على الفحم مع زبدة إكليل الجبل، ثوم مشوي، وملح البحر الفاخر.',
+      descriptionEn:
+        'Charcoal-grilled Wagyu ribeye finished with rosemary butter, roasted garlic, and flaky sea salt.',
       price: 48,
       discountPercent: 15,
       discountedPrice: 40.8,
@@ -270,6 +272,8 @@ function buildInitialSeed(): DatabaseSchema {
       nameEn: 'Saffron Braised Lamb Shank',
       description:
         'موزة غنم مطهوة ببطء لمدة 6 ساعات مع أرز الزعفران الإيراني، الصنوبر المحمص، وحبوب الرمان.',
+      descriptionEn:
+        'Slow-braised 6-hour lamb shank served over saffron rice, toasted pine nuts, and fresh pomegranate.',
       price: 36,
       discountPercent: 10,
       discountedPrice: 32.4,
@@ -289,6 +293,8 @@ function buildInitialSeed(): DatabaseSchema {
       nameEn: 'Black Truffle Tagliatelle',
       description:
         'باستا إيطالية طازجة محضرة يدوياً بصلصة الكريمة المعتقة وشرائح الكمأة السوداء الفاخرة.',
+      descriptionEn:
+        'Handcrafted fresh Italian tagliatelle tossed in aged parmesan cream sauce and shaved black truffle.',
       price: 29,
       discountPercent: 0,
       discountedPrice: 29,
@@ -308,6 +314,8 @@ function buildInitialSeed(): DatabaseSchema {
       nameEn: 'Royal Pistachio Kunafa',
       description:
         'كنافة ذهبية مقرمشة محشوة بالقشطة الطازجة ومزينة بالفستق الحلبي المجروش وبتلات الورد.',
+      descriptionEn:
+        'Crispy golden kunafa layered with fresh clotted cream, crushed Aleppo pistachios, and rose petals.',
       price: 16,
       discountPercent: 20,
       discountedPrice: 12.8,
@@ -687,6 +695,11 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
       imageUrls: cleanUrls.length > 0 ? cleanUrls : [primary],
       calories: typeof it.calories === 'number' ? it.calories : null,
       cookingMethod: it.cookingMethod || '',
+      descriptionEn: typeof it.descriptionEn === 'string' && it.descriptionEn.trim() ? it.descriptionEn.trim() : undefined,
+      cookingMethodEn:
+        typeof it.cookingMethodEn === 'string' && it.cookingMethodEn.trim()
+          ? it.cookingMethodEn.trim()
+          : undefined,
     };
   });
   const users = Array.isArray(parsed.users)

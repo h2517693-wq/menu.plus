@@ -105,7 +105,14 @@ async function apiRequest<T>(
         return apiRequest<T>(url, options, recoveredToken, true);
       }
     }
-    throw new Error(data.error || 'حدث خطأ غير متوقع في الخادم.');
+    const apiErr = new Error(data.error || 'حدث خطأ غير متوقع في الخادم.') as Error & {
+      issue?: string;
+      instrumentDeclined?: boolean;
+    };
+    const extraData = data as unknown as { issue?: string; instrumentDeclined?: boolean };
+    if (extraData.issue) apiErr.issue = extraData.issue;
+    if (extraData.instrumentDeclined) apiErr.instrumentDeclined = true;
+    throw apiErr;
   }
   return data;
 }
@@ -638,6 +645,7 @@ export function createItem(
     name: string;
     nameEn?: string;
     description: string;
+    descriptionEn?: string;
     price: number;
     discountPercent: number;
     imageUrl: string;
@@ -649,6 +657,7 @@ export function createItem(
     isNew: boolean;
     calories?: number | null;
     cookingMethod?: string;
+    cookingMethodEn?: string;
     kitchenDepartmentId?: string | null;
   }
 ): Promise<{ item: MenuItem }> {
@@ -670,6 +679,7 @@ export function updateItem(
     name: string;
     nameEn: string;
     description: string;
+    descriptionEn: string;
     price: number;
     discountPercent: number;
     imageUrl: string;
@@ -681,6 +691,7 @@ export function updateItem(
     isNew: boolean;
     calories: number | null;
     cookingMethod: string;
+    cookingMethodEn: string;
     kitchenDepartmentId?: string | null;
   }>
 ): Promise<{ item: MenuItem }> {
@@ -1048,6 +1059,7 @@ export function createPayPalOrder(
     planId: PlanId;
     billingCycle: BillingCycle;
     promoCode?: string;
+    inlineSdk?: boolean;
     returnUrl?: string;
     cancelUrl?: string;
   }

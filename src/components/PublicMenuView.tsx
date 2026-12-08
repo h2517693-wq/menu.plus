@@ -491,7 +491,8 @@ export function PublicMenuView({
       return (
         item.name.toLowerCase().includes(q) ||
         item.nameEn.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q)
+        item.description.toLowerCase().includes(q) ||
+        (item.descriptionEn || '').toLowerCase().includes(q)
       );
     });
   }, [items, selectedCategory, search]);
@@ -1064,9 +1065,9 @@ export function PublicMenuView({
                         <h2 className="text-base font-bold" style={customTextStyle}>
                           {isAr ? item.name : item.nameEn}
                         </h2>
-                        {item.description && (
+                        {(isAr ? item.description : item.descriptionEn || item.description) && (
                           <p className={`mt-1 text-xs leading-relaxed line-clamp-2 ${subText}`} style={customDescStyle}>
-                            {item.description}
+                            {isAr ? item.description : item.descriptionEn || item.description}
                           </p>
                         )}
                         {(item.calories || item.cookingMethod) && (
@@ -1083,7 +1084,9 @@ export function PublicMenuView({
                               <span className="inline-flex items-center gap-1">
                                 <UtensilsCrossed className="w-3 h-3 opacity-75" />
                                 <span>
-                                  {isAr ? `طريقة الطهي: ${item.cookingMethod}` : `Prep: ${item.cookingMethod}`}
+                                  {isAr
+                                    ? `طريقة الطهي: ${item.cookingMethod}`
+                                    : `Prep: ${item.cookingMethodEn || item.cookingMethod}`}
                                 </span>
                               </span>
                             )}
@@ -2388,9 +2391,13 @@ export function PublicMenuView({
                   </div>
                 </div>
 
-                {inspectedItem.description && (
+                {(isAr
+                  ? inspectedItem.description
+                  : inspectedItem.descriptionEn || inspectedItem.description) && (
                   <p className="text-sm text-[#E6DCCB] leading-relaxed">
-                    {inspectedItem.description}
+                    {isAr
+                      ? inspectedItem.description
+                      : inspectedItem.descriptionEn || inspectedItem.description}
                   </p>
                 )}
 
@@ -2406,7 +2413,9 @@ export function PublicMenuView({
                     )}
                     {inspectedItem.cookingMethod && (
                       <span>
-                        {isAr ? `طريقة الطهي: ${inspectedItem.cookingMethod}` : `Prep: ${inspectedItem.cookingMethod}`}
+                        {isAr
+                          ? `طريقة الطهي: ${inspectedItem.cookingMethod}`
+                          : `Prep: ${inspectedItem.cookingMethodEn || inspectedItem.cookingMethod}`}
                       </span>
                     )}
                     {inspectedItem.spicy && <span className="text-rose-400 font-semibold">{isAr ? 'حار' : 'Spicy'}</span>}

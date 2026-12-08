@@ -40,7 +40,7 @@ declare global {
     paypal?: {
       Buttons: (opts: {
         createOrder: () => Promise<string>;
-        onApprove: (data: { orderID: string }) => Promise<void>;
+        onApprove: (data: { orderID: string }, actions?: { restart?: () => Promise<void> }) => Promise<void>;
         onCancel?: () => void;
         onError: (err: unknown) => void;
         style?: Record<string, string | number>;
@@ -184,8 +184,8 @@ export function CheckoutModal({
     setShowAltCheckout(false);
     setPaymentGateway('paypal');
     setPromoError('');
-    prepareHostedCheckout();
-  }, [open, planId, billingCycle, prepareHostedCheckout]);
+    setHostedOrder(null);
+  }, [open, planId, billingCycle]);
 
   const handleApplyPromo = async () => {
     const clean = promoInput.trim().toUpperCase();
@@ -332,29 +332,22 @@ export function CheckoutModal({
           createOrder: async () => {
             setError('');
             setNotice('');
-            const originUrl =
-              typeof window !== 'undefined' && /^https?:/.test(window.location.origin)
-                ? window.location.origin
-                : undefined;
             const res = await createPayPalOrder(token, {
               restaurantId: restaurant.id,
               planId,
               billingCycle,
               promoCode: activePromoCode,
-              returnUrl: originUrl ? `${originUrl}/?paypal_return=1` : undefined,
-              cancelUrl: originUrl ? `${originUrl}/?paypal_cancel=1` : undefined,
+              inlineSdk: true,
             });
             if (res.orderId) {
               savePendingPayPalOrder(res.orderId, activePromoCode);
             }
-            if (res.orderId && res.approvalUrl) {
-              setHostedOrder({ orderId: res.orderId, approvalUrl: res.approvalUrl });
-            }
             return res.orderId;
           },
-          onApprove: async (data) => {
+          onApprove: async (data, actions) => {
             setLoading(true);
             setError('');
+            setNotice('');
             try {
               const captured = await capturePayPalOrder(token, {
                 orderId: data.orderID,
@@ -367,25 +360,43 @@ export function CheckoutModal({
               setDone(true);
               onSuccessRef.current(captured.restaurant);
             } catch (err) {
+              const typed = err as Error & { instrumentDeclined?: boolean };
+              if (typed?.instrumentDeclined && actions?.restart) {
+                setError(
+                  isAr
+                    ? 'تم رفض البطاقة أو وسيلة الدفع من البنك، يرجى تجربة بطاقة أخرى.'
+                    : 'Card was declined by issuer. Please try another card.'
+                );
+                await actions.restart();
+                return;
+              }
               setError(err instanceof Error ? err.message : 'تعذر تأكيد الدفع عبر PayPal.');
             } finally {
               setLoading(false);
             }
           },
           onCancel: () => {
-            setShowAltCheckout(true);
             setNotice(
               isAr
-                ? 'تم إيقاف النافذة مؤقتاً. يمكنك إعادة الضغط على زر الدفع أعلاه أو استخدام رابط المتصفح البديل بالأسفل.'
-                : 'Payment window closed. Click PayPal / Card above again or use the alternative checkout button below.'
+                ? 'تم إلغاء أو إغلاق نافذة الدفع. يمكنك الضغط مجدداً على PayPal أو البطاقة البنكية لإتمام الدفع هنا مباشرة.'
+                : 'Payment cancelled. Click PayPal or Debit/Credit Card above again to pay directly.'
             );
           },
-          onError: () => {
-            setShowAltCheckout(true);
-            setNotice(
-              isAr
-                ? 'إذا لم تفتح نافذة البطاقة داخل متصفحك، يمكنك إتمام الدفع عبر الرابط السريع بالأسفل وسيتم تفعيل باقتك تلقائياً.'
-                : 'If the inline card popup is blocked on your browser, use the quick link below and your plan will unlock automatically.'
+          onError: (err) => {
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : typeof err === 'string' && err.trim()
+                ? err
+                : '';
+            setError(
+              msg
+                ? isAr
+                  ? `تعذر إتمام الدفع عبر بوابة PayPal: ${msg}`
+                  : `PayPal checkout error: ${msg}`
+                : isAr
+                ? 'تعذر إتمام الدفع عبر نموذج PayPal حالياً، تحقق من بيانات البطاقة وحاول مجدداً.'
+                : 'Could not complete checkout in PayPal form. Please verify card details and retry.'
             );
           },
         })
@@ -402,7 +413,7 @@ export function CheckoutModal({
 
     const expectedSrc = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(
       config.paypalClientId
-    )}&currency=USD&intent=capture&enable-funding=card&disable-funding=paylater,venmo`;
+    )}&currency=USD&intent=capture&components=buttons&enable-funding=card&disable-funding=paylater,venmo`;
     const existingScript = document.querySelector<HTMLScriptElement>('script[data-mp-paypal="true"]');
 
     if (window.paypal && existingScript?.src === expectedSrc) {
@@ -602,15 +613,12 @@ export function CheckoutModal({
                         : 'bg-[#191612] border-[#2D261E] hover:border-emerald-500/45'
                     }`}
                   >
-                    <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-600 to-teal-800 flex items-center justify-center shrink-0 border border-emerald-400/40">
-                      <svg viewBox="0 0 36 36" className="w-6 h-6" fill="none" aria-hidden="true">
-                        <rect x="2" y="2" width="32" height="32" rx="8" fill="#064E3B" stroke="#34D399" strokeWidth="1.5" />
-                        <path
-                          d="M11 14C11 11.8 12.8 10 15 10H23C24.1 10 25 10.9 25 12C25 13.1 24.1 14 23 14H15.5C14.7 14 14 14.7 14 15.5C14 16.3 14.7 17 15.5 17H20.5C23 17 25 19 25 21.5C25 24 23 26 20.5 26H13C11.9 26 11 25.1 11 24C11 22.9 11.9 22 13 22H20.2C21 22 21.6 21.4 21.6 20.6C21.6 19.8 21 19.2 20.2 19.2H15C12.8 19.2 11 17.4 11 15.2V14Z"
-                          fill="#FDE68A"
-                        />
-                        <circle cx="25.5" cy="9.5" r="2.2" fill="#34D399" />
-                      </svg>
+                    <div className="w-9 h-9 rounded-lg bg-white p-1 flex items-center justify-center shrink-0 border border-emerald-400/40 overflow-hidden shadow-sm">
+                      <img
+                        src="/assets/shamcash-logo.jpg"
+                        alt="Sham Cash"
+                        className="w-full h-full object-contain"
+                      />
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-extrabold text-[#F5EFE6] truncate">
@@ -627,15 +635,12 @@ export function CheckoutModal({
               {/* Sham Cash (Syria) Coming Soon Notice */}
               {paymentGateway === 'shamcash' && (
                 <div className="p-5 rounded-2xl bg-gradient-to-br from-[#0E1D17] to-[#12100E] border border-emerald-500/45 space-y-4 text-center">
-                  <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-900 border border-emerald-400/50 flex items-center justify-center shadow-lg">
-                    <svg viewBox="0 0 48 48" className="w-10 h-10" fill="none" aria-label="Sham Cash Logo">
-                      <rect x="3" y="3" width="42" height="42" rx="11" fill="#064E3B" stroke="#34D399" strokeWidth="2" />
-                      <path
-                        d="M15 18.5C15 15.5 17.5 13 20.5 13H30.5C32 13 33.2 14.2 33.2 15.7C33.2 17.2 32 18.4 30.5 18.4H21C19.8 18.4 19 19.3 19 20.4C19 21.5 19.8 22.3 21 22.3H27.5C30.8 22.3 33.5 25 33.5 28.3C33.5 31.6 30.8 34.3 27.5 34.3H17.5C16 34.3 14.8 33.1 14.8 31.6C14.8 30.1 16 28.9 17.5 28.9H27.1C28.2 28.9 29 28.1 29 27C29 25.9 28.2 25.1 27.1 25.1H20.5C17.5 25.1 15 22.6 15 19.6V18.5Z"
-                        fill="#FDE68A"
-                      />
-                      <circle cx="34.5" cy="12" r="3" fill="#34D399" />
-                    </svg>
+                  <div className="mx-auto w-16 h-16 rounded-2xl bg-white p-1.5 border border-emerald-400/50 flex items-center justify-center shadow-lg overflow-hidden">
+                    <img
+                      src="/assets/shamcash-logo.jpg"
+                      alt="Sham Cash Logo"
+                      className="w-full h-full object-contain"
+                    />
                   </div>
                   <div className="space-y-1.5">
                     <div className="text-xs font-extrabold text-emerald-300 tracking-wide">
@@ -764,7 +769,8 @@ export function CheckoutModal({
 
                   <div
                     ref={paypalContainerRef}
-                    className="min-h-[96px] rounded-xl bg-white/95 p-2.5 sm:p-3 overflow-x-hidden"
+                    dir="ltr"
+                    className="min-h-[110px] rounded-xl bg-white p-3"
                   />
 
                   {autoPollingHosted && (
@@ -793,7 +799,12 @@ export function CheckoutModal({
                     {!showAltCheckout ? (
                       <button
                         type="button"
-                        onClick={() => setShowAltCheckout(true)}
+                        onClick={() => {
+                          setShowAltCheckout(true);
+                          if (!hostedOrder && !preparingHosted) {
+                            void prepareHostedCheckout();
+                          }
+                        }}
                         className="text-[11px] text-[#A89D8D] hover:text-[#D4AF6A] underline"
                       >
                         {isAr

@@ -58,6 +58,10 @@ import {
   type FirestoreWorkspaceSnapshot,
 } from './src/server/firestoreSync.ts';
 import {
+  backfillRestaurantMenuTranslations,
+  resolveBilingualPair,
+} from './src/server/translator.ts';
+import {
   BUSINESS_ACTIVITIES,
   FREE_TRIAL_LIMITS,
   FULL_SUPERVISOR_PERMISSIONS,
@@ -1206,12 +1210,36 @@ interface ActiveFirebaseSession {
   idToken: string;
   email: string;
   verifiedAtMs: number;
+  expiresAtMs: number;
+}
+
+function decodeFirebaseJwtExpMs(idToken: string): number {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length < 2) return Date.now() + 55 * 60 * 1000;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as {
+      exp?: number;
+    };
+    if (typeof payload.exp === 'number' && Number.isFinite(payload.exp) && payload.exp > 1_000_000_000) {
+      return payload.exp * 1000;
+    }
+  } catch {
+    // Fallback below
+  }
+  return Date.now() + 55 * 60 * 1000;
+}
+
+function isFirebaseTokenUsable(sess?: ActiveFirebaseSession | null): boolean {
+  if (!sess?.idToken) return false;
+  return Date.now() < sess.expiresAtMs - 15_000;
 }
 
 const activeFirebaseSessions = new Map<string, ActiveFirebaseSession>();
 const ownerCloudSaveTimers = new Map<string, NodeJS.Timeout>();
 const ownerCloudRetryTimers = new Map<string, NodeJS.Timeout>();
 const ownerCloudRetryCounts = new Map<string, number>();
+const inFlightUserCloudSaves = new Map<string, Promise<boolean>>();
+const dirtyUserCloudSaves = new Set<string>();
 let platformCloudSaveTimer: NodeJS.Timeout | null = null;
 let platformCloudRetryTimer: NodeJS.Timeout | null = null;
 let platformCloudRetryCount = 0;
@@ -1276,7 +1304,7 @@ async function captureFirebaseHeaderSession(
     if (
       existing &&
       existing.idToken === headerToken &&
-      Date.now() - existing.verifiedAtMs < 45 * 60 * 1000
+      isFirebaseTokenUsable(existing)
     ) {
       return existing;
     }
@@ -1293,6 +1321,7 @@ async function captureFirebaseHeaderSession(
     idToken: headerToken,
     email: fbUser.email.toLowerCase(),
     verifiedAtMs: Date.now(),
+    expiresAtMs: decodeFirebaseJwtExpMs(headerToken),
   };
   if (userId) {
     activeFirebaseSessions.set(userId, sess);
@@ -1317,9 +1346,7 @@ function hasSyncTargetForUser(
   if (!user) return false;
   const sess = activeFirebaseSessions.get(userId);
   const uid = overrideUid || user.firebaseUid || sess?.firebaseUid;
-  const tok =
-    overrideIdToken ||
-    (sess && Date.now() - sess.verifiedAtMs < 55 * 60 * 1000 ? sess.idToken : '');
+  const tok = overrideIdToken || (isFirebaseTokenUsable(sess) ? sess!.idToken : '');
   return Boolean(uid && tok);
 }
 
@@ -1369,7 +1396,7 @@ function schedulePlatformCloudRetry(): void {
   }, delayMs);
 }
 
-async function persistUserCloudNow(
+async function executeUserCloudPersist(
   userId?: string,
   overrideUid?: string,
   overrideIdToken?: string
@@ -1383,9 +1410,7 @@ async function persistUserCloudNow(
     if (user) {
       const sess = activeFirebaseSessions.get(userId);
       const uid = overrideUid || user.firebaseUid || sess?.firebaseUid;
-      const tok =
-        overrideIdToken ||
-        (sess && Date.now() - sess.verifiedAtMs < 55 * 60 * 1000 ? sess.idToken : '');
+      const tok = overrideIdToken || (isFirebaseTokenUsable(sess) ? sess!.idToken : '');
       if (uid && tok) {
         userAttempted = true;
         const res = await saveUserWorkspaceToFirestore(uid, tok, fbCfg, db, user);
@@ -1411,6 +1436,40 @@ async function persistUserCloudNow(
     }
   }
   return userOk;
+}
+
+async function persistUserCloudNow(
+  userId?: string,
+  overrideUid?: string,
+  overrideIdToken?: string
+): Promise<boolean> {
+  if (!userId) {
+    return executeUserCloudPersist(undefined, overrideUid, overrideIdToken);
+  }
+  const existingFlight = inFlightUserCloudSaves.get(userId);
+  if (existingFlight) {
+    dirtyUserCloudSaves.add(userId);
+    await existingFlight.catch(() => false);
+    if (dirtyUserCloudSaves.delete(userId)) {
+      return persistUserCloudNow(userId, overrideUid, overrideIdToken);
+    }
+    return true;
+  }
+
+  const runPromise = (async (): Promise<boolean> => {
+    let ok = await executeUserCloudPersist(userId, overrideUid, overrideIdToken);
+    while (dirtyUserCloudSaves.delete(userId)) {
+      ok = await executeUserCloudPersist(userId, overrideUid, overrideIdToken);
+    }
+    return ok;
+  })();
+
+  inFlightUserCloudSaves.set(userId, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    inFlightUserCloudSaves.delete(userId);
+  }
 }
 
 function scheduleCloudSyncForUser(userId?: string): void {
@@ -1452,7 +1511,7 @@ function scheduleCloudSyncForUser(userId?: string): void {
 
 async function awaitCloudSyncBounded(
   userId?: string,
-  timeoutMs = 2000,
+  timeoutMs = 4500,
   overrideUid?: string,
   overrideIdToken?: string
 ): Promise<void> {
@@ -1856,6 +1915,11 @@ async function startServer(): Promise<void> {
       const found = draft.restaurants.find((r) => r.id === target.id);
       if (found) found.viewsCount += 1;
     });
+
+    await Promise.race([
+      backfillRestaurantMenuTranslations(target.id, readDb(), mutateDb, 24).catch(() => false),
+      new Promise<void>((resolve) => setTimeout(resolve, 2600)),
+    ]);
 
     const latestDb = readDb();
     const rawRestaurant = latestDb.restaurants.find((r) => r.id === target.id)!;
@@ -3118,6 +3182,7 @@ async function startServer(): Promise<void> {
         idToken: firebaseIdToken,
         email: fbUser.email.toLowerCase(),
         verifiedAtMs: Date.now(),
+        expiresAtMs: decodeFirebaseJwtExpMs(firebaseIdToken),
       });
       const result = await saveUserWorkspaceToFirestore(
         fbUser.localId,
@@ -3351,6 +3416,7 @@ async function startServer(): Promise<void> {
           idToken,
           email,
           verifiedAtMs: Date.now(),
+          expiresAtMs: decodeFirebaseJwtExpMs(idToken),
         });
       }
 
@@ -3524,6 +3590,21 @@ async function startServer(): Promise<void> {
         activateSupervisorsForUser(draft, uDraft);
         relinkUserRestaurants(draft, uDraft);
       });
+    }
+
+    const activeRestForBackfill =
+      (sanitizeString(req.query?.restaurantId, 60) &&
+        readDb().restaurants.find(
+          (r) => r.id === sanitizeString(req.query?.restaurantId, 60) && canManageRestaurant(readDb(), r, user!.id)
+        )) ||
+      readDb().restaurants.find((r) => canManageRestaurant(readDb(), r, user!.id));
+    if (activeRestForBackfill) {
+      await Promise.race([
+        backfillRestaurantMenuTranslations(activeRestForBackfill.id, readDb(), mutateDb, 20).catch(
+          () => false
+        ),
+        new Promise<void>((resolve) => setTimeout(resolve, 1800)),
+      ]);
     }
 
     const freshDb = readDb();
@@ -4518,10 +4599,10 @@ async function startServer(): Promise<void> {
   app.post('/api/categories', requireAuth, async (req: AuthedRequest, res) => {
     const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
-    const name = sanitizeString(req.body?.name, 60);
-    const nameEn = sanitizeString(req.body?.nameEn, 60) || name;
+    const rawName = sanitizeString(req.body?.name, 80);
+    const rawNameEn = sanitizeString(req.body?.nameEn, 80);
 
-    if (!restaurantId || !name) {
+    if (!restaurantId || !rawName) {
       res.status(400).json({ error: 'اسم التصنيف ومعرف المطعم مطلوبان.' });
       return;
     }
@@ -4561,6 +4642,10 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const translatedCatName = await resolveBilingualPair(rawName, rawNameEn);
+    const name = translatedCatName.ar || rawName;
+    const nameEn = translatedCatName.en || rawNameEn || rawName;
+
     const rawDeptId = sanitizeString(req.body?.kitchenDepartmentId, 60);
     const kitchenDepartmentId =
       rawDeptId && (rest.kitchenDepartments || []).some((d) => d.id === rawDeptId)
@@ -4583,7 +4668,7 @@ async function startServer(): Promise<void> {
 
     await awaitCloudSyncBounded(
       rest.ownerId,
-      1500,
+      4500,
       rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
       rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
     );
@@ -4591,11 +4676,12 @@ async function startServer(): Promise<void> {
   });
 
   app.patch('/api/categories/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const id = sanitizeString(req.params.id, 60);
-    const name = sanitizeString(req.body?.name, 60);
-    const nameEn = sanitizeString(req.body?.nameEn, 60) || name;
+    const rawName = sanitizeString(req.body?.name, 80);
+    const rawNameEn = sanitizeString(req.body?.nameEn, 80);
 
-    if (!id || !name) {
+    if (!id || !rawName) {
       res.status(400).json({ error: 'اسم القسم مطلوب.' });
       return;
     }
@@ -4616,6 +4702,10 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const translatedCatName = await resolveBilingualPair(rawName, rawNameEn);
+    const name = translatedCatName.ar || rawName;
+    const nameEn = translatedCatName.en || rawNameEn || rawName;
+
     const hasDeptField = req.body?.kitchenDepartmentId !== undefined;
     const rawDeptId = hasDeptField ? sanitizeString(req.body.kitchenDepartmentId, 60) : '';
     const nextDeptId = hasDeptField
@@ -4635,11 +4725,17 @@ async function startServer(): Promise<void> {
       }
     });
 
-    scheduleCloudSyncForUser(rest.ownerId);
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      4500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
     res.json({ category: updated });
   });
 
   app.delete('/api/categories/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const id = sanitizeString(req.params.id, 60);
     const db = readDb();
     const cat = db.categories.find((c) => c.id === id);
@@ -4662,7 +4758,12 @@ async function startServer(): Promise<void> {
       draft.menuItems = draft.menuItems.filter((i) => i.categoryId !== id);
     });
 
-    scheduleCloudSyncForUser(rest.ownerId);
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      4500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
     res.json({ deleted: true });
   });
 
@@ -4671,9 +4772,10 @@ async function startServer(): Promise<void> {
     const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
     const categoryId = sanitizeString(req.body?.categoryId, 60);
-    const name = sanitizeString(req.body?.name, 90);
-    const nameEn = sanitizeString(req.body?.nameEn, 90) || name;
-    const description = sanitizeString(req.body?.description, 320);
+    const rawName = sanitizeString(req.body?.name, 110);
+    const rawNameEn = sanitizeString(req.body?.nameEn, 110);
+    const rawDescription = sanitizeString(req.body?.description, 400);
+    const rawDescriptionEn = sanitizeString(req.body?.descriptionEn, 400);
     const price = Number(req.body?.price);
     const discountPercentRaw = Number(req.body?.discountPercent || 0);
     const discountPercent = Number.isFinite(discountPercentRaw)
@@ -4681,7 +4783,7 @@ async function startServer(): Promise<void> {
       : 0;
     const imageUrl = isSafeImageUrl(req.body?.imageUrl) ? String(req.body.imageUrl).trim() : '';
 
-    if (!restaurantId || !categoryId || !name || !Number.isFinite(price) || price <= 0 || price > 100000) {
+    if (!restaurantId || !categoryId || !rawName || !Number.isFinite(price) || price <= 0 || price > 100000) {
       res.status(400).json({ error: 'يرجى التحقق من اسم الصنف والتصنيف والسعر الصحيح.' });
       return;
     }
@@ -4736,7 +4838,18 @@ async function startServer(): Promise<void> {
         : Number.isFinite(Number(caloriesRaw)) && Number(caloriesRaw) >= 0 && Number(caloriesRaw) <= 20000
         ? Math.round(Number(caloriesRaw))
         : null;
-    const cookingMethod = sanitizeString(req.body?.cookingMethod, 120);
+    const rawCookingMethod = sanitizeString(req.body?.cookingMethod, 120);
+    const rawCookingMethodEn = sanitizeString(req.body?.cookingMethodEn, 120);
+
+    const [namePair, descPair, cookPair] = await Promise.all([
+      resolveBilingualPair(rawName, rawNameEn),
+      rawDescription || rawDescriptionEn
+        ? resolveBilingualPair(rawDescription, rawDescriptionEn)
+        : Promise.resolve({ ar: '', en: '' }),
+      rawCookingMethod || rawCookingMethodEn
+        ? resolveBilingualPair(rawCookingMethod, rawCookingMethodEn)
+        : Promise.resolve({ ar: '', en: '' }),
+    ]);
 
     const rawImageUrls: unknown[] = Array.isArray(req.body?.imageUrls) ? req.body.imageUrls : [];
     const sanitizedUrls = Array.from(
@@ -4762,9 +4875,10 @@ async function startServer(): Promise<void> {
       restaurantId: rest.id,
       categoryId: cat.id,
       kitchenDepartmentId: itemKitchenDepartmentId,
-      name,
-      nameEn,
-      description,
+      name: namePair.ar || rawName,
+      nameEn: namePair.en || rawNameEn || rawName,
+      description: descPair.ar,
+      ...(descPair.en ? { descriptionEn: descPair.en } : {}),
       price: Number(price.toFixed(2)),
       discountPercent,
       discountedPrice,
@@ -4776,7 +4890,8 @@ async function startServer(): Promise<void> {
       vegetarian: Boolean(req.body?.vegetarian),
       isNew: Boolean(req.body?.isNew),
       calories,
-      cookingMethod,
+      cookingMethod: cookPair.ar,
+      ...(cookPair.en ? { cookingMethodEn: cookPair.en } : {}),
       posUpdatedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
     };
@@ -4790,7 +4905,7 @@ async function startServer(): Promise<void> {
 
     await awaitCloudSyncBounded(
       rest.ownerId,
-      1500,
+      4500,
       rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
       rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
     );
@@ -4832,10 +4947,30 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const name = req.body?.name !== undefined ? sanitizeString(req.body.name, 90) : existing.name;
-    const nameEn = req.body?.nameEn !== undefined ? sanitizeString(req.body.nameEn, 90) : existing.nameEn;
-    const description =
-      req.body?.description !== undefined ? sanitizeString(req.body.description, 320) : existing.description;
+    const hasNameUpdate = req.body?.name !== undefined || req.body?.nameEn !== undefined;
+    const rawName = req.body?.name !== undefined ? sanitizeString(req.body.name, 110) : existing.name;
+    const rawNameEn = req.body?.nameEn !== undefined ? sanitizeString(req.body.nameEn, 110) : existing.nameEn;
+
+    const hasDescUpdate =
+      req.body?.description !== undefined || req.body?.descriptionEn !== undefined;
+    const rawDescription =
+      req.body?.description !== undefined ? sanitizeString(req.body.description, 400) : existing.description;
+    const rawDescriptionEn =
+      req.body?.descriptionEn !== undefined
+        ? sanitizeString(req.body.descriptionEn, 400)
+        : existing.descriptionEn || '';
+
+    const hasCookUpdate =
+      req.body?.cookingMethod !== undefined || req.body?.cookingMethodEn !== undefined;
+    const rawCook =
+      req.body?.cookingMethod !== undefined
+        ? sanitizeString(req.body.cookingMethod, 120)
+        : existing.cookingMethod || '';
+    const rawCookEn =
+      req.body?.cookingMethodEn !== undefined
+        ? sanitizeString(req.body.cookingMethodEn, 120)
+        : existing.cookingMethodEn || '';
+
     const price = req.body?.price !== undefined ? Number(req.body.price) : existing.price;
     const discountPercentRaw =
       req.body?.discountPercent !== undefined ? Number(req.body.discountPercent) : existing.discountPercent;
@@ -4843,10 +4978,26 @@ async function startServer(): Promise<void> {
       ? Math.min(95, Math.max(0, Math.round(discountPercentRaw)))
       : existing.discountPercent;
 
-    if (!name || !Number.isFinite(price) || price <= 0 || price > 100000) {
+    if (!rawName || !Number.isFinite(price) || price <= 0 || price > 100000) {
       res.status(400).json({ error: 'يرجى التحقق من اسم الصنف والسعر.' });
       return;
     }
+
+    const [namePair, descPair, cookPair] = await Promise.all([
+      hasNameUpdate
+        ? resolveBilingualPair(rawName, rawNameEn)
+        : Promise.resolve({ ar: existing.name, en: existing.nameEn }),
+      hasDescUpdate
+        ? rawDescription || rawDescriptionEn
+          ? resolveBilingualPair(rawDescription, rawDescriptionEn)
+          : Promise.resolve({ ar: '', en: '' })
+        : Promise.resolve({ ar: existing.description, en: existing.descriptionEn || '' }),
+      hasCookUpdate
+        ? rawCook || rawCookEn
+          ? resolveBilingualPair(rawCook, rawCookEn)
+          : Promise.resolve({ ar: '', en: '' })
+        : Promise.resolve({ ar: existing.cookingMethod || '', en: existing.cookingMethodEn || '' }),
+    ]);
 
     const imageUrl =
       req.body?.imageUrl !== undefined && isSafeImageUrl(req.body.imageUrl)
@@ -4869,9 +5020,10 @@ async function startServer(): Promise<void> {
     const updated = await mutateDb((draft) => {
       const target = draft.menuItems.find((i) => i.id === id)!;
       target.categoryId = categoryId;
-      target.name = name;
-      target.nameEn = nameEn || name;
-      target.description = description;
+      target.name = namePair.ar || rawName;
+      target.nameEn = namePair.en || rawNameEn || rawName;
+      target.description = descPair.ar;
+      target.descriptionEn = descPair.en || undefined;
       target.price = Number(price.toFixed(2));
       target.discountPercent = discountPercent;
       target.discountedPrice = discountedPrice;
@@ -4900,8 +5052,9 @@ async function startServer(): Promise<void> {
             ? Math.round(Number(cRaw))
             : target.calories ?? null;
       }
-      if (req.body?.cookingMethod !== undefined) {
-        target.cookingMethod = sanitizeString(req.body.cookingMethod, 120);
+      if (hasCookUpdate) {
+        target.cookingMethod = cookPair.ar;
+        target.cookingMethodEn = cookPair.en || undefined;
       }
       if (req.body?.kitchenDepartmentId !== undefined) {
         const rawDeptId = sanitizeString(req.body.kitchenDepartmentId, 60);
@@ -4919,7 +5072,7 @@ async function startServer(): Promise<void> {
 
     await awaitCloudSyncBounded(
       rest.ownerId,
-      1500,
+      4500,
       rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
       rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
     );
@@ -4927,6 +5080,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/items/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const id = sanitizeString(req.params.id, 60);
     const db = readDb();
     const existing = db.menuItems.find((i) => i.id === id);
@@ -4948,7 +5102,12 @@ async function startServer(): Promise<void> {
       draft.menuItems = draft.menuItems.filter((i) => i.id !== id);
     });
 
-    scheduleCloudSyncForUser(rest.ownerId);
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      4500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
     res.json({ deleted: true });
   });
 
@@ -6357,12 +6516,15 @@ async function startServer(): Promise<void> {
     try {
       const accessToken = await getPayPalAccessToken(clientId, clientSecret, mode);
       const base = mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
-      const returnUrl = typeof req.body?.returnUrl === 'string' && isSafeHttpUrl(req.body.returnUrl)
-        ? req.body.returnUrl.trim()
-        : undefined;
-      const cancelUrl = typeof req.body?.cancelUrl === 'string' && isSafeHttpUrl(req.body.cancelUrl)
-        ? req.body.cancelUrl.trim()
-        : returnUrl;
+      const inlineSdk = Boolean(req.body?.inlineSdk);
+      const returnUrl =
+        !inlineSdk && typeof req.body?.returnUrl === 'string' && isSafeHttpUrl(req.body.returnUrl)
+          ? req.body.returnUrl.trim()
+          : undefined;
+      const cancelUrl =
+        !inlineSdk && typeof req.body?.cancelUrl === 'string' && isSafeHttpUrl(req.body.cancelUrl)
+          ? req.body.cancelUrl.trim()
+          : returnUrl;
 
       const referenceId = pricing.promo
         ? `${rest.id}:${pricing.planId}:${pricing.billingCycle}:${pricing.promo.code}`
@@ -6371,11 +6533,23 @@ async function startServer(): Promise<void> {
         ? `Menu Plus ${pricing.planId.toUpperCase()} (${pricing.billingCycle}) - ${pricing.promo.code}`
         : `Menu Plus ${pricing.planId.toUpperCase()} (${pricing.billingCycle})`;
 
+      const applicationContext: Record<string, string> = {
+        brand_name: 'Menu Plus',
+        shipping_preference: 'NO_SHIPPING',
+        user_action: 'PAY_NOW',
+      };
+      if (returnUrl) {
+        applicationContext.landing_page = 'BILLING';
+        applicationContext.return_url = returnUrl;
+        applicationContext.cancel_url = cancelUrl || returnUrl;
+      }
+
       const orderRes = await fetch(`${base}/v2/checkout/orders`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
+          Prefer: 'return=representation',
         },
         body: JSON.stringify({
           intent: 'CAPTURE',
@@ -6389,23 +6563,23 @@ async function startServer(): Promise<void> {
               },
             },
           ],
-          application_context: {
-            brand_name: 'Menu Plus',
-            landing_page: 'BILLING',
-            shipping_preference: 'NO_SHIPPING',
-            user_action: 'PAY_NOW',
-            ...(returnUrl ? { return_url: returnUrl, cancel_url: cancelUrl || returnUrl } : {}),
-          },
+          application_context: applicationContext,
         }),
       });
 
       const orderData = (await orderRes.json()) as {
         id?: string;
+        message?: string;
+        details?: Array<{ issue?: string; description?: string }>;
         links?: { rel: string; href: string }[];
       };
 
       if (!orderRes.ok || !orderData.id) {
-        res.status(502).json({ error: 'تعذر إنشاء طلب الدفع عبر PayPal.' });
+        const ppMsg =
+          orderData.details?.[0]?.description ||
+          orderData.message ||
+          'تعذر إنشاء طلب الدفع عبر PayPal.';
+        res.status(502).json({ error: ppMsg, issue: orderData.details?.[0]?.issue });
         return;
       }
 
@@ -6454,6 +6628,8 @@ async function startServer(): Promise<void> {
   interface PayPalOrderPayload {
     id?: string;
     status?: string;
+    message?: string;
+    details?: Array<{ issue?: string; description?: string }>;
     purchase_units?: PayPalPurchaseUnit[];
   }
 
@@ -6608,12 +6784,25 @@ async function startServer(): Promise<void> {
           headers: {
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
+            Prefer: 'return=representation',
           },
+          body: '{}',
         }
       );
       const capData = (await capRes.json()) as PayPalOrderPayload;
       if (!capRes.ok || capData.status !== 'COMPLETED') {
-        throw new Error('لم تكتمل عملية تأكيد الدفع في PayPal بعد.');
+        const issue = capData.details?.[0]?.issue || '';
+        const detailDesc = capData.details?.[0]?.description || capData.message || '';
+        const err = new Error(
+          issue === 'INSTRUMENT_DECLINED'
+            ? 'تم رفض البطاقة أو وسيلة الدفع من البنك، يرجى استخدام بطاقة أخرى أو المحاولة مجدداً.'
+            : detailDesc
+            ? `لم تكتمل عملية تأكيد الدفع في PayPal (${detailDesc}).`
+            : 'لم تكتمل عملية تأكيد الدفع في PayPal بعد.'
+        ) as Error & { issue?: string; instrumentDeclined?: boolean };
+        err.issue = issue;
+        err.instrumentDeclined = issue === 'INSTRUMENT_DECLINED';
+        throw err;
       }
       assertPayPalOrderMatchesPlan(capData, params.restaurantId, expectedCheck);
     }
@@ -6709,8 +6898,11 @@ async function startServer(): Promise<void> {
       );
       res.json(result);
     } catch (err) {
+      const typedErr = err as Error & { issue?: string; instrumentDeclined?: boolean };
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'حدث خطأ أثناء تأكيد الدفع مع PayPal.',
+        error: typedErr instanceof Error ? typedErr.message : 'حدث خطأ أثناء تأكيد الدفع مع PayPal.',
+        issue: typedErr?.issue,
+        instrumentDeclined: Boolean(typedErr?.instrumentDeclined),
       });
     }
   });
@@ -9426,6 +9618,16 @@ async function startServer(): Promise<void> {
       'menu-plus-promo-ad-2.mp4',
       'MenuPlus-Promo-Ad-2-30s.mp4',
       'الفيديو الإعلاني الترويجي الثاني غير متوفر حالياً.'
+    );
+  });
+
+  app.get('/api/travio-logo-video', (req, res) => {
+    sendMp4VideoResponse(
+      req,
+      res,
+      'travio-logo-animation.mp4',
+      'TRAVIO-Logo-Animated-5s.mp4',
+      'فيديو شعار TRAVIO المتحرك غير متوفر حالياً.'
     );
   });
 

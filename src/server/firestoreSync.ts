@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import type { DatabaseSchema, StoredUser, FirebaseWebConfig } from './store.ts';
 import type {
   CustomerOrder,
@@ -53,8 +54,9 @@ interface ServiceAccountCreds {
   projectId: string;
 }
 
-const CHUNK_SIZE_BYTES = 580_000;
-const MAX_CHUNKS = 30;
+const CHUNK_SIZE_BYTES = 520_000;
+const MAX_CHUNKS = 200;
+const CHUNK_BATCH_CONCURRENCY = 4;
 
 let cachedServiceToken: { token: string; expiresAtMs: number } | null = null;
 let lastFirestoreSyncStatus: {
@@ -69,6 +71,26 @@ let lastFirestoreSyncStatus: {
 
 export function getFirestoreSyncStatus() {
   return { ...lastFirestoreSyncStatus };
+}
+
+export function encodeFirestoreGzipPayload(jsonStr: string): string {
+  return zlib.gzipSync(Buffer.from(jsonStr, 'utf-8')).toString('base64');
+}
+
+export function decodeFirestorePayload<T>(
+  rawPayload: string,
+  encoding?: string
+): T | null {
+  if (!rawPayload) return null;
+  try {
+    if (encoding === 'gzip+base64') {
+      const gunzipped = zlib.gunzipSync(Buffer.from(rawPayload, 'base64')).toString('utf-8');
+      return JSON.parse(gunzipped) as T;
+    }
+    return JSON.parse(rawPayload) as T;
+  } catch {
+    return null;
+  }
 }
 
 function getServiceAccountCredentials(fallbackProjectId?: string): ServiceAccountCreds | null {
@@ -162,7 +184,7 @@ async function fetchWithRetry(
     try {
       const res = await fetch(url, {
         ...init,
-        signal: AbortSignal.timeout(6500),
+        signal: AbortSignal.timeout(8000),
       });
       if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429)) {
         return res;
@@ -200,15 +222,16 @@ export function buildOwnerWorkspaceSnapshot(
   const restIds = new Set(ownedRests.map((r) => r.id));
   const { passwordHash: _ph, salt: _s, ...safeUser } = user;
   return {
-    version: 2,
+    version: 3,
     updatedAt: new Date().toISOString(),
     user: safeUser,
     restaurants: ownedRests,
+    // Always preserve ALL categories & menuItems (supports 1,000+ items & 100+ categories cleanly)
     categories: db.categories.filter((c) => restIds.has(c.restaurantId)),
     menuItems: db.menuItems.filter((i) => restIds.has(i.restaurantId)),
     payments: db.payments.filter((p) => p.userId === user.id || restIds.has(p.restaurantId)),
     tables: db.tables.filter((t) => restIds.has(t.restaurantId)),
-    orders: db.orders.filter((o) => restIds.has(o.restaurantId)).slice(-250),
+    orders: db.orders.filter((o) => restIds.has(o.restaurantId)).slice(-300),
     reservations: db.reservations.filter((r) => restIds.has(r.restaurantId)).slice(-200),
     notifications: db.notifications.filter((n) => restIds.has(n.restaurantId)).slice(-100),
     supervisors: db.supervisors.filter((s) => restIds.has(s.restaurantId)),
@@ -220,25 +243,27 @@ export function buildOwnerWorkspaceSnapshot(
 }
 
 function buildCompactFallbackSnapshot(snapshot: FirestoreWorkspaceSnapshot): FirestoreWorkspaceSnapshot {
-  const stripOversizedDataUri = (url?: string): string => {
+  // Strip heavy base64 data URIs cleanly while keeping EVERY category and EVERY menuItem intact (valid JSON!)
+  const stripDataUri = (url?: string): string => {
     if (!url) return '';
-    if (url.startsWith('data:image/') && url.length > 40_000) return '';
+    if (url.startsWith('data:image/') && url.length > 12_000) return '';
     return url;
   };
   return {
     ...snapshot,
-    orders: snapshot.orders.slice(-40),
+    orders: snapshot.orders.slice(-50),
     notifications: snapshot.notifications.slice(-15),
+    posLogs: (snapshot.posLogs || []).slice(-40),
     restaurants: snapshot.restaurants.map((r) => ({
       ...r,
-      logoUrl: stripOversizedDataUri(r.logoUrl) || '/assets/aistudio/1795612252867_04bc7e00.jpg',
-      coverImageUrl: stripOversizedDataUri(r.coverImageUrl),
+      logoUrl: stripDataUri(r.logoUrl) || '/assets/aistudio/1795612252867_04bc7e00.jpg',
+      coverImageUrl: stripDataUri(r.coverImageUrl),
     })),
     menuItems: snapshot.menuItems.map((it) => ({
       ...it,
-      imageUrl: stripOversizedDataUri(it.imageUrl) || '/src/assets/images/dish_wagyu_steak_1795615468930.jpg',
+      imageUrl: stripDataUri(it.imageUrl) || '/src/assets/images/dish_wagyu_steak_1795615468930.jpg',
       imageUrls: (it.imageUrls || [])
-        .map((u) => stripOversizedDataUri(u))
+        .map((u) => stripDataUri(u))
         .filter((u) => u.length > 0),
     })),
   };
@@ -250,6 +275,38 @@ function chunkString(str: string, chunkSize: number): string[] {
     out.push(str.slice(i, i + chunkSize));
   }
   return out;
+}
+
+async function runBatchedChunkUploads<T>(
+  items: T[],
+  batchSize: number,
+  worker: (item: T, index: number) => Promise<Response>
+): Promise<Response[]> {
+  const results: Response[] = [];
+  for (let start = 0; start < items.length; start += batchSize) {
+    const slice = items.slice(start, start + batchSize);
+    const batchOut = await Promise.all(
+      slice.map((item, offset) => worker(item, start + offset))
+    );
+    results.push(...batchOut);
+  }
+  return results;
+}
+
+async function runBatchedChunkReads(
+  urls: string[],
+  headers: Record<string, string>,
+  batchSize = 6
+): Promise<Response[]> {
+  const results: Response[] = [];
+  for (let start = 0; start < urls.length; start += batchSize) {
+    const slice = urls.slice(start, start + batchSize);
+    const batchOut = await Promise.all(
+      slice.map((url) => fetchWithRetry(url, { method: 'GET', headers }))
+    );
+    results.push(...batchOut);
+  }
+  return results;
 }
 
 export async function saveUserWorkspaceToFirestore(
@@ -270,8 +327,9 @@ export async function saveUserWorkspaceToFirestore(
   try {
     const snapshot = buildOwnerWorkspaceSnapshot(db, user);
     const fullJson = JSON.stringify(snapshot);
+    const compressedPayload = encodeFirestoreGzipPayload(fullJson);
 
-    if (fullJson.length <= CHUNK_SIZE_BYTES) {
+    if (compressedPayload.length <= CHUNK_SIZE_BYTES) {
       const res = await fetchWithRetry(mainDocUrl, {
         method: 'PATCH',
         headers: {
@@ -284,7 +342,9 @@ export async function saveUserWorkspaceToFirestore(
             email: { stringValue: user.email },
             updatedAt: { stringValue: snapshot.updatedAt },
             chunkCount: { integerValue: '0' },
-            payloadJson: { stringValue: fullJson },
+            payloadEncoding: { stringValue: 'gzip+base64' },
+            payloadGzipBase64: { stringValue: compressedPayload },
+            payloadJson: { stringValue: '' },
           },
         }),
       });
@@ -299,10 +359,12 @@ export async function saveUserWorkspaceToFirestore(
         lastMode: 'user_token',
       };
     } else {
-      // Sharded write into subcollection chunks (eliminates 1 MB Firestore document ceiling)
-      const chunks = chunkString(fullJson, CHUNK_SIZE_BYTES).slice(0, MAX_CHUNKS);
-      const chunkResults = await Promise.all(
-        chunks.map((chunkStr, idx) =>
+      // Sharded write of the gzip+base64 stream across batched chunks (up to ~100MB compressed capacity)
+      const chunks = chunkString(compressedPayload, CHUNK_SIZE_BYTES).slice(0, MAX_CHUNKS);
+      const chunkResults = await runBatchedChunkUploads(
+        chunks,
+        CHUNK_BATCH_CONCURRENCY,
+        (chunkStr, idx) =>
           fetchWithRetry(`${mainDocUrl}/chunks/part_${idx}`, {
             method: 'PATCH',
             headers: {
@@ -311,17 +373,23 @@ export async function saveUserWorkspaceToFirestore(
             },
             body: JSON.stringify({
               fields: {
+                ownerUid: { stringValue: firebaseUid },
+                email: { stringValue: user.email },
                 index: { integerValue: String(idx) },
                 data: { stringValue: chunkStr },
+                payloadEncoding: { stringValue: 'gzip+base64' },
                 updatedAt: { stringValue: snapshot.updatedAt },
               },
             }),
           })
-        )
       );
 
       const allChunksOk = chunkResults.every((r) => r.ok);
-      const compactJson = JSON.stringify(buildCompactFallbackSnapshot(snapshot)).slice(0, 700_000);
+      // Build a valid compressed compact fallback (NEVER slice JSON strings mid-character)
+      const compactSnapshot = buildCompactFallbackSnapshot(snapshot);
+      const compactCompressed = encodeFirestoreGzipPayload(JSON.stringify(compactSnapshot));
+      const mainFallbackGzip = compactCompressed.length <= 760_000 ? compactCompressed : '';
+
       const manifestRes = await fetchWithRetry(mainDocUrl, {
         method: 'PATCH',
         headers: {
@@ -334,7 +402,9 @@ export async function saveUserWorkspaceToFirestore(
             email: { stringValue: user.email },
             updatedAt: { stringValue: snapshot.updatedAt },
             chunkCount: { integerValue: allChunksOk ? String(chunks.length) : '0' },
-            payloadJson: { stringValue: compactJson },
+            payloadEncoding: { stringValue: 'gzip+base64' },
+            payloadGzipBase64: { stringValue: mainFallbackGzip },
+            payloadJson: { stringValue: '' },
           },
         }),
       });
@@ -345,12 +415,12 @@ export async function saveUserWorkspaceToFirestore(
       }
       lastFirestoreSyncStatus = {
         lastSuccessAt: new Date().toISOString(),
-        lastError: null,
+        lastError: allChunksOk ? null : 'partial_chunk_fallback',
         lastMode: 'user_token',
       };
     }
 
-    // Also mirror safe public menu snapshots so customer QR links survive Render restarts
+    // Mirror safe public menu snapshots compressed with gzip+base64 so 1,000+ item QR menus survive Render restarts
     const publicMirrorJobs: Promise<unknown>[] = [];
     for (const rest of snapshot.restaurants) {
       if (!rest.slug || rest.ownerId === 'system_showcase') continue;
@@ -363,7 +433,7 @@ export async function saveUserWorkspaceToFirestore(
         kycProfile: undefined,
       };
       const pubPayload: PublicMenuCloudSnapshot = {
-        version: 1,
+        version: 2,
         updatedAt: snapshot.updatedAt,
         restaurant: safeRest,
         categories: snapshot.categories.filter((c) => c.restaurantId === rest.id),
@@ -372,30 +442,30 @@ export async function saveUserWorkspaceToFirestore(
         reviews: snapshot.reviews.filter((rv) => rv.restaurantId === rest.id),
         foodFaqs: snapshot.foodFaqs.filter((fq) => fq.restaurantId === rest.id),
       };
-      let pubJson = JSON.stringify(pubPayload);
-      if (pubJson.length > 750_000) {
+      let pubGzip = encodeFirestoreGzipPayload(JSON.stringify(pubPayload));
+      if (pubGzip.length > 760_000) {
         const compactPub: PublicMenuCloudSnapshot = {
           ...pubPayload,
           restaurant: {
             ...safeRest,
             coverImageUrl: '',
             logoUrl:
-              safeRest.logoUrl?.startsWith('data:') && safeRest.logoUrl.length > 40_000
+              safeRest.logoUrl?.startsWith('data:') && safeRest.logoUrl.length > 20_000
                 ? '/assets/aistudio/1795612252867_04bc7e00.jpg'
                 : safeRest.logoUrl,
           },
           menuItems: pubPayload.menuItems.map((it) => ({
             ...it,
             imageUrl:
-              it.imageUrl?.startsWith('data:') && it.imageUrl.length > 40_000
+              it.imageUrl?.startsWith('data:') && it.imageUrl.length > 20_000
                 ? '/src/assets/images/dish_wagyu_steak_1795615468930.jpg'
                 : it.imageUrl,
             imageUrls: [],
           })),
         };
-        pubJson = JSON.stringify(compactPub);
+        pubGzip = encodeFirestoreGzipPayload(JSON.stringify(compactPub));
       }
-      if (pubJson.length <= 850_000) {
+      if (pubGzip.length <= 850_000) {
         publicMirrorJobs.push(
           fetchWithRetry(
             `${projectBase}/menuplus_public_menus/${encodeURIComponent(rest.slug)}`,
@@ -410,7 +480,9 @@ export async function saveUserWorkspaceToFirestore(
                   slug: { stringValue: rest.slug },
                   ownerUid: { stringValue: firebaseUid },
                   updatedAt: { stringValue: snapshot.updatedAt },
-                  payloadJson: { stringValue: pubJson },
+                  payloadEncoding: { stringValue: 'gzip+base64' },
+                  payloadGzipBase64: { stringValue: pubGzip },
+                  payloadJson: { stringValue: '' },
                 },
               }),
             },
@@ -466,31 +538,44 @@ export async function loadUserWorkspaceDetailed(
     const doc = (await res.json()) as {
       fields?: {
         chunkCount?: { integerValue?: string };
+        payloadEncoding?: { stringValue?: string };
+        payloadGzipBase64?: { stringValue?: string };
         payloadJson?: { stringValue?: string };
       };
     };
 
+    const encoding = doc.fields?.payloadEncoding?.stringValue;
     const chunkCount = Number.parseInt(doc.fields?.chunkCount?.integerValue || '0', 10);
     if (Number.isFinite(chunkCount) && chunkCount > 0 && chunkCount <= MAX_CHUNKS) {
-      const partResponses = await Promise.all(
-        Array.from({ length: chunkCount }, (_, idx) =>
-          fetchWithRetry(`${mainDocUrl}/chunks/part_${idx}`, {
-            method: 'GET',
-            headers: {
-              Authorization: `Bearer ${idToken}`,
-            },
-          })
-        )
+      const chunkUrls = Array.from(
+        { length: chunkCount },
+        (_, idx) => `${mainDocUrl}/chunks/part_${idx}`
+      );
+      const partResponses = await runBatchedChunkReads(
+        chunkUrls,
+        { Authorization: `Bearer ${idToken}` },
+        6
       );
       if (partResponses.every((r) => r.ok)) {
-        const partJsons = await Promise.all(
+        const partDocs = await Promise.all(
           partResponses.map(
-            (r) => r.json() as Promise<{ fields?: { data?: { stringValue?: string } } }>
+            (r) =>
+              r.json() as Promise<{
+                fields?: {
+                  data?: { stringValue?: string };
+                  payloadEncoding?: { stringValue?: string };
+                };
+              }>
           )
         );
-        const reassembled = partJsons.map((p) => p.fields?.data?.stringValue || '').join('');
+        const reassembled = partDocs.map((p) => p.fields?.data?.stringValue || '').join('');
+        const chunkEncoding =
+          partDocs[0]?.fields?.payloadEncoding?.stringValue || encoding;
         if (reassembled) {
-          const parsed = JSON.parse(reassembled) as FirestoreWorkspaceSnapshot;
+          const parsed = decodeFirestorePayload<FirestoreWorkspaceSnapshot>(
+            reassembled,
+            chunkEncoding
+          );
           if (parsed?.user?.id && parsed?.user?.email) {
             return { status: 'found', snapshot: parsed };
           }
@@ -498,9 +583,20 @@ export async function loadUserWorkspaceDetailed(
       }
     }
 
+    const rawGzip = doc.fields?.payloadGzipBase64?.stringValue;
+    if (rawGzip) {
+      const parsedGzip = decodeFirestorePayload<FirestoreWorkspaceSnapshot>(
+        rawGzip,
+        'gzip+base64'
+      );
+      if (parsedGzip?.user?.id && parsedGzip?.user?.email) {
+        return { status: 'found', snapshot: parsedGzip };
+      }
+    }
+
     const raw = doc.fields?.payloadJson?.stringValue;
     if (!raw) return { status: 'not_found' };
-    const parsed = JSON.parse(raw) as FirestoreWorkspaceSnapshot;
+    const parsed = decodeFirestorePayload<FirestoreWorkspaceSnapshot>(raw, encoding);
     if (!parsed || !parsed.user || !parsed.user.id || !parsed.user.email) {
       return { status: 'not_found' };
     }
@@ -543,11 +639,25 @@ export async function loadPublicMenuFromFirestore(
     );
     if (!res.ok) return null;
     const doc = (await res.json()) as {
-      fields?: { payloadJson?: { stringValue?: string } };
+      fields?: {
+        payloadEncoding?: { stringValue?: string };
+        payloadGzipBase64?: { stringValue?: string };
+        payloadJson?: { stringValue?: string };
+      };
     };
+    const rawGzip = doc.fields?.payloadGzipBase64?.stringValue;
+    if (rawGzip) {
+      const parsedGzip = decodeFirestorePayload<PublicMenuCloudSnapshot>(rawGzip, 'gzip+base64');
+      if (parsedGzip?.restaurant?.id && parsedGzip?.restaurant?.slug) {
+        return parsedGzip;
+      }
+    }
     const raw = doc.fields?.payloadJson?.stringValue;
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as PublicMenuCloudSnapshot;
+    const parsed = decodeFirestorePayload<PublicMenuCloudSnapshot>(
+      raw,
+      doc.fields?.payloadEncoding?.stringValue
+    );
     if (!parsed?.restaurant?.id || !parsed?.restaurant?.slug) return null;
     return parsed;
   } catch {
@@ -645,7 +755,6 @@ export function mergeSnapshotIntoDb(
     }));
 
   upsertById(draft.restaurants, normalizedRests, (existing, next) => {
-    // Prefer whichever copy has completed profile or higher order sequence / fresher active paid expiration
     if (existing.needsProfileSetup && !next.needsProfileSetup) return true;
     const existingExpMs = new Date(existing.subscriptionExpiresAt || 0).getTime() || 0;
     const nextExpMs = new Date(next.subscriptionExpiresAt || 0).getTime() || 0;
@@ -678,7 +787,6 @@ export function mergeSnapshotIntoDb(
   return targetUser;
 }
 
-// Optional Full-Platform Service Account Sync (runs automatically if Service Account env vars exist)
 export async function loadFullPlatformFromFirestore(
   fbCfg: FirebaseWebConfig | null
 ): Promise<Partial<DatabaseSchema> | null> {
@@ -699,31 +807,59 @@ export async function loadFullPlatformFromFirestore(
     const doc = (await res.json()) as {
       fields?: {
         chunkCount?: { integerValue?: string };
+        payloadEncoding?: { stringValue?: string };
+        payloadGzipBase64?: { stringValue?: string };
         payloadJson?: { stringValue?: string };
       };
     };
+    const encoding = doc.fields?.payloadEncoding?.stringValue;
     const chunkCount = Number.parseInt(doc.fields?.chunkCount?.integerValue || '0', 10);
-    let rawJson = doc.fields?.payloadJson?.stringValue || '';
+    let parsed: Partial<DatabaseSchema> | null = null;
+
     if (Number.isFinite(chunkCount) && chunkCount > 0 && chunkCount <= MAX_CHUNKS) {
-      const partRes = await Promise.all(
-        Array.from({ length: chunkCount }, (_, idx) =>
-          fetchWithRetry(`${mainUrl}/chunks/part_${idx}`, {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${accessToken}` },
-          })
-        )
+      const chunkUrls = Array.from(
+        { length: chunkCount },
+        (_, idx) => `${mainUrl}/chunks/part_${idx}`
+      );
+      const partRes = await runBatchedChunkReads(
+        chunkUrls,
+        { Authorization: `Bearer ${accessToken}` },
+        6
       );
       if (partRes.every((r) => r.ok)) {
         const parts = await Promise.all(
           partRes.map(
-            (r) => r.json() as Promise<{ fields?: { data?: { stringValue?: string } } }>
+            (r) =>
+              r.json() as Promise<{
+                fields?: {
+                  data?: { stringValue?: string };
+                  payloadEncoding?: { stringValue?: string };
+                };
+              }>
           )
         );
-        rawJson = parts.map((p) => p.fields?.data?.stringValue || '').join('');
+        const rawCombined = parts.map((p) => p.fields?.data?.stringValue || '').join('');
+        const chunkEncoding =
+          parts[0]?.fields?.payloadEncoding?.stringValue || encoding;
+        parsed = decodeFirestorePayload<Partial<DatabaseSchema>>(rawCombined, chunkEncoding);
       }
     }
-    if (!rawJson) return null;
-    const parsed = JSON.parse(rawJson) as Partial<DatabaseSchema>;
+
+    if (!parsed && doc.fields?.payloadGzipBase64?.stringValue) {
+      parsed = decodeFirestorePayload<Partial<DatabaseSchema>>(
+        doc.fields.payloadGzipBase64.stringValue,
+        'gzip+base64'
+      );
+    }
+
+    if (!parsed && doc.fields?.payloadJson?.stringValue) {
+      parsed = decodeFirestorePayload<Partial<DatabaseSchema>>(
+        doc.fields.payloadJson.stringValue,
+        encoding
+      );
+    }
+
+    if (!parsed) return null;
     lastFirestoreSyncStatus = {
       lastSuccessAt: new Date().toISOString(),
       lastError: null,
@@ -754,8 +890,10 @@ export async function saveFullPlatformToFirestore(
 
   try {
     const payload = JSON.stringify(db);
+    const compressed = encodeFirestoreGzipPayload(payload);
     const now = new Date().toISOString();
-    if (payload.length <= CHUNK_SIZE_BYTES) {
+
+    if (compressed.length <= CHUNK_SIZE_BYTES) {
       const res = await fetchWithRetry(mainUrl, {
         method: 'PATCH',
         headers: {
@@ -766,7 +904,9 @@ export async function saveFullPlatformToFirestore(
           fields: {
             updatedAt: { stringValue: now },
             chunkCount: { integerValue: '0' },
-            payloadJson: { stringValue: payload },
+            payloadEncoding: { stringValue: 'gzip+base64' },
+            payloadGzipBase64: { stringValue: compressed },
+            payloadJson: { stringValue: '' },
           },
         }),
       });
@@ -780,9 +920,11 @@ export async function saveFullPlatformToFirestore(
       return res.ok;
     }
 
-    const chunks = chunkString(payload, CHUNK_SIZE_BYTES).slice(0, MAX_CHUNKS);
-    const chunkRes = await Promise.all(
-      chunks.map((c, idx) =>
+    const chunks = chunkString(compressed, CHUNK_SIZE_BYTES).slice(0, MAX_CHUNKS);
+    const chunkRes = await runBatchedChunkUploads(
+      chunks,
+      CHUNK_BATCH_CONCURRENCY,
+      (c, idx) =>
         fetchWithRetry(`${mainUrl}/chunks/part_${idx}`, {
           method: 'PATCH',
           headers: {
@@ -793,11 +935,11 @@ export async function saveFullPlatformToFirestore(
             fields: {
               index: { integerValue: String(idx) },
               data: { stringValue: c },
+              payloadEncoding: { stringValue: 'gzip+base64' },
               updatedAt: { stringValue: now },
             },
           }),
         })
-      )
     );
     if (!chunkRes.every((r) => r.ok)) return false;
 
@@ -811,6 +953,8 @@ export async function saveFullPlatformToFirestore(
         fields: {
           updatedAt: { stringValue: now },
           chunkCount: { integerValue: String(chunks.length) },
+          payloadEncoding: { stringValue: 'gzip+base64' },
+          payloadGzipBase64: { stringValue: '' },
           payloadJson: { stringValue: '' },
         },
       }),

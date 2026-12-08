@@ -383,6 +383,7 @@ export interface MenuItem {
   name: string;
   nameEn: string;
   description: string;
+  descriptionEn?: string;
   price: number;
   discountPercent: number;
   discountedPrice: number;
@@ -395,6 +396,7 @@ export interface MenuItem {
   isNew: boolean;
   calories?: number | null;
   cookingMethod?: string;
+  cookingMethodEn?: string;
   posExternalId?: string;
   posUpdatedAt?: string;
   createdAt: string;
