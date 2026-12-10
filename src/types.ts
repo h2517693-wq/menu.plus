@@ -399,6 +399,7 @@ export interface MenuItem {
   cookingMethodEn?: string;
   posExternalId?: string;
   posUpdatedAt?: string;
+  sortOrder?: number;
   createdAt: string;
 }
 

@@ -1109,6 +1109,7 @@ function createStarterRestaurantData(
       spicy: false,
       vegetarian: false,
       isNew: true,
+      sortOrder: 1,
       createdAt: now,
     },
     {
@@ -1127,6 +1128,7 @@ function createStarterRestaurantData(
       spicy: false,
       vegetarian: true,
       isNew: false,
+      sortOrder: 1,
       createdAt: now,
     },
   ];
@@ -1952,7 +1954,10 @@ async function startServer(): Promise<void> {
         const rankDiff =
           (visibleCatRank.get(a.categoryId) ?? 999) - (visibleCatRank.get(b.categoryId) ?? 999);
         if (rankDiff !== 0) return rankDiff;
-        return a.createdAt.localeCompare(b.createdAt);
+        const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+        const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+        if (sa !== sb) return sa - sb;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
       });
     const items = caps.maxItems !== -1 ? itemsInVisibleCats.slice(0, caps.maxItems) : itemsInVisibleCats;
     const hiddenCategoriesCount = Math.max(0, allCategories.length - categories.length);
@@ -3651,8 +3656,18 @@ async function startServer(): Promise<void> {
           .filter((c) => c.restaurantId === activeRestaurant.id)
           .sort((a, b) => a.sortOrder - b.sortOrder)
       : [];
+    const catRankMap = new Map(categories.map((c, idx) => [c.id, idx]));
     const items = activeRestaurant
-      ? freshDb.menuItems.filter((i) => i.restaurantId === activeRestaurant.id)
+      ? freshDb.menuItems
+          .filter((i) => i.restaurantId === activeRestaurant.id)
+          .sort((a, b) => {
+            const rDiff = (catRankMap.get(a.categoryId) ?? 999999) - (catRankMap.get(b.categoryId) ?? 999999);
+            if (rDiff !== 0) return rDiff;
+            const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+            const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+            if (sa !== sb) return sa - sb;
+            return (a.createdAt || '').localeCompare(b.createdAt || '');
+          })
       : [];
     const payments = freshDb.payments
       .filter((p) => p.userId === user!.id || (activeRestaurant && p.restaurantId === activeRestaurant.id))
@@ -4635,6 +4650,44 @@ async function startServer(): Promise<void> {
     return sorted;
   }
 
+  function normalizeCategoryItemSortOrders(
+    draft: DatabaseSchema,
+    restaurantId: string,
+    categoryId: string
+  ): MenuItem[] {
+    const catItems = draft.menuItems
+      .filter((i) => i.restaurantId === restaurantId && i.categoryId === categoryId)
+      .sort((a, b) => {
+        const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+        const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+        if (sa !== sb) return sa - sb;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
+      });
+    catItems.forEach((i, idx) => {
+      i.sortOrder = idx + 1;
+    });
+    return catItems;
+  }
+
+  function moveItemToPosition(
+    draft: DatabaseSchema,
+    restaurantId: string,
+    categoryId: string,
+    itemId: string,
+    targetPosition: number
+  ): MenuItem[] {
+    const sorted = normalizeCategoryItemSortOrders(draft, restaurantId, categoryId);
+    const idx = sorted.findIndex((i) => i.id === itemId);
+    if (idx === -1) return sorted;
+    const [moved] = sorted.splice(idx, 1);
+    const clampedIndex = Math.max(0, Math.min(sorted.length, Math.round(targetPosition) - 1));
+    sorted.splice(clampedIndex, 0, moved);
+    sorted.forEach((i, pos) => {
+      i.sortOrder = pos + 1;
+    });
+    return sorted;
+  }
+
   // Categories CRUD & Explicit Ordering
   app.post('/api/categories', requireAuth, async (req: AuthedRequest, res) => {
     const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
@@ -4984,6 +5037,15 @@ async function startServer(): Promise<void> {
         ? rawItemDeptId
         : undefined;
 
+    const currentCatCount = db.menuItems.filter(
+      (i) => i.restaurantId === rest.id && i.categoryId === cat.id
+    ).length;
+    const requestedSortRaw = Number(req.body?.sortOrder);
+    const desiredPos =
+      Number.isFinite(requestedSortRaw) && requestedSortRaw >= 1
+        ? Math.min(currentCatCount + 1, Math.max(1, Math.round(requestedSortRaw)))
+        : currentCatCount + 1;
+
     const discountedPrice = Number((price * (1 - discountPercent / 100)).toFixed(2));
     const item: MenuItem = {
       id: `item_${crypto.randomUUID().slice(0, 8)}`,
@@ -5007,12 +5069,17 @@ async function startServer(): Promise<void> {
       calories,
       cookingMethod: cookPair.ar,
       ...(cookPair.en ? { cookingMethodEn: cookPair.en } : {}),
+      sortOrder: currentCatCount + 1,
       posUpdatedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
     };
 
-    await mutateDb((draft) => {
+    const sortedCategoryItems = await mutateDb((draft) => {
       draft.menuItems.push(item);
+      if (desiredPos <= currentCatCount) {
+        return moveItemToPosition(draft, rest.id, cat.id, item.id, desiredPos);
+      }
+      return normalizeCategoryItemSortOrders(draft, rest.id, cat.id);
     });
 
     const latestItems = readDb().menuItems.filter((i) => i.restaurantId === rest.id);
@@ -5024,7 +5091,61 @@ async function startServer(): Promise<void> {
       rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
       rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
     );
-    res.status(201).json({ item });
+    const savedItem = sortedCategoryItems.find((i) => i.id === item.id) || item;
+    res.status(201).json({ item: savedItem, items: sortedCategoryItems });
+  });
+
+  app.post('/api/items/reorder', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const categoryId = sanitizeString(req.body?.categoryId, 60);
+    const rawOrderedIds: unknown[] = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [];
+    const orderedIds = rawOrderedIds
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+
+    if (!restaurantId || !categoryId || orderedIds.length === 0) {
+      res.status(400).json({ error: 'بيانات ترتيب الأصناف غير مكتملة.' });
+      return;
+    }
+
+    const db = readDb();
+    const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
+    const cat = db.categories.find((c) => c.id === categoryId && c.restaurantId === restaurantId);
+    if (!rest || !cat || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
+      res.status(403).json({ error: 'غير مصرح لك بترتيب أصناف هذا القسم.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(402).json({ error: 'انتهت الفترة التجريبية (7 أيام). يرجى الاشتراك لاستعادة التعديل.' });
+      return;
+    }
+
+    const sortedItems = await mutateDb((draft) => {
+      const catItems = normalizeCategoryItemSortOrders(draft, rest.id, cat.id);
+      const rankMap = new Map<string, number>();
+      orderedIds.forEach((id, idx) => {
+        if (!rankMap.has(id)) rankMap.set(id, idx);
+      });
+      const reordered = [...catItems].sort((a, b) => {
+        const ra = rankMap.has(a.id) ? rankMap.get(a.id)! : 999999;
+        const rb = rankMap.has(b.id) ? rankMap.get(b.id)! : 999999;
+        if (ra !== rb) return ra - rb;
+        return (a.sortOrder || 0) - (b.sortOrder || 0);
+      });
+      reordered.forEach((it, idx) => {
+        it.sortOrder = idx + 1;
+      });
+      return reordered;
+    });
+
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      4500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
+    res.json({ items: sortedItems });
   });
 
   app.patch('/api/items/:id', requireAuth, async (req: AuthedRequest, res) => {
@@ -5131,10 +5252,18 @@ async function startServer(): Promise<void> {
       : null;
 
     const discountedPrice = Number((price * (1 - discountPercent / 100)).toFixed(2));
+    const hasSortOrderField = req.body?.sortOrder !== undefined;
+    const nextSortOrderNum = hasSortOrderField ? Number(req.body?.sortOrder) : NaN;
+    const prevCategoryId = existing.categoryId;
 
     const updated = await mutateDb((draft) => {
       const target = draft.menuItems.find((i) => i.id === id)!;
+      const movedCategory = prevCategoryId !== categoryId;
       target.categoryId = categoryId;
+      if (movedCategory && !hasSortOrderField) {
+        target.sortOrder =
+          draft.menuItems.filter((i) => i.restaurantId === rest.id && i.categoryId === categoryId).length + 1;
+      }
       target.name = namePair.ar || rawName;
       target.nameEn = namePair.en || rawNameEn || rawName;
       target.description = descPair.ar;
@@ -5179,7 +5308,16 @@ async function startServer(): Promise<void> {
             : undefined;
       }
       target.posUpdatedAt = new Date().toISOString();
-      return target;
+
+      if (movedCategory) {
+        normalizeCategoryItemSortOrders(draft, rest.id, prevCategoryId);
+      }
+      if (hasSortOrderField && Number.isFinite(nextSortOrderNum) && nextSortOrderNum >= 1) {
+        moveItemToPosition(draft, rest.id, categoryId, id, nextSortOrderNum);
+      } else {
+        normalizeCategoryItemSortOrders(draft, rest.id, categoryId);
+      }
+      return draft.menuItems.find((i) => i.id === id) || target;
     });
 
     const latestItems = readDb().menuItems.filter((i) => i.restaurantId === rest.id);
@@ -5215,6 +5353,7 @@ async function startServer(): Promise<void> {
 
     await mutateDb((draft) => {
       draft.menuItems = draft.menuItems.filter((i) => i.id !== id);
+      normalizeCategoryItemSortOrders(draft, rest.id, existing.categoryId);
     });
 
     await awaitCloudSyncBounded(

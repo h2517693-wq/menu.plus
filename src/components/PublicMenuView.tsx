@@ -550,7 +550,11 @@ export function PublicMenuView({
       .sort((a, b) => {
         const oa = orderIndex.get(a.categoryId) ?? 999999;
         const ob = orderIndex.get(b.categoryId) ?? 999999;
-        return oa - ob;
+        if (oa !== ob) return oa - ob;
+        const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+        const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+        if (sa !== sb) return sa - sb;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
       });
   }, [items, sortedCategories, selectedCategory, search]);
 

@@ -686,13 +686,30 @@ export function createItem(
     cookingMethod?: string;
     cookingMethodEn?: string;
     kitchenDepartmentId?: string | null;
+    sortOrder?: number;
   }
-): Promise<{ item: MenuItem }> {
+): Promise<{ item: MenuItem; items?: MenuItem[] }> {
   return apiRequest(
     '/api/items',
     {
       method: 'POST',
       body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function reorderItems(
+  token: string,
+  restaurantId: string,
+  categoryId: string,
+  orderedIds: string[]
+): Promise<{ items: MenuItem[] }> {
+  return apiRequest(
+    '/api/items/reorder',
+    {
+      method: 'POST',
+      body: JSON.stringify({ restaurantId, categoryId, orderedIds }),
     },
     token
   );
@@ -720,8 +737,9 @@ export function updateItem(
     cookingMethod: string;
     cookingMethodEn: string;
     kitchenDepartmentId?: string | null;
+    sortOrder?: number;
   }>
-): Promise<{ item: MenuItem }> {
+): Promise<{ item: MenuItem; items?: MenuItem[] }> {
   return apiRequest(
     `/api/items/${encodeURIComponent(id)}`,
     {

@@ -97,6 +97,7 @@ import {
   releaseTableEarly,
   removeSupervisor,
   reorderCategories,
+  reorderItems,
   testNetworkPrinter,
   updateCategory,
   updateItem,
@@ -567,7 +568,9 @@ export function RestaurantDashboard({
   const [itemIsNew, setItemIsNew] = useState(false);
   const [itemCalories, setItemCalories] = useState('');
   const [itemCookingMethod, setItemCookingMethod] = useState('');
+  const [itemSortOrder, setItemSortOrder] = useState('');
   const [itemBusy, setItemBusy] = useState(false);
+  const [itemOrderBusy, setItemOrderBusy] = useState(false);
 
   // Settings & Branding state
   const [brandName, setBrandName] = useState(restaurant.name);
@@ -1423,24 +1426,65 @@ export function RestaurantDashboard({
       .sort((a, b) => {
         const rankDiff = (rankMap.get(a.categoryId) ?? 999) - (rankMap.get(b.categoryId) ?? 999);
         if (rankDiff !== 0) return rankDiff;
-        return a.createdAt.localeCompare(b.createdAt);
+        const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+        const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+        if (sa !== sb) return sa - sb;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
       })
       .slice(0, FREE_TRIAL_LIMITS.maxItems);
     return new Set(eligible.map((i) => i.id));
   }, [items, sortedCategories]);
 
+  const itemsByCategorySorted = useMemo(() => {
+    const grouped = new Map<string, MenuItem[]>();
+    for (const item of items) {
+      const list = grouped.get(item.categoryId) || [];
+      list.push(item);
+      grouped.set(item.categoryId, list);
+    }
+    for (const [, list] of grouped) {
+      list.sort((a, b) => {
+        const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+        const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+        if (sa !== sb) return sa - sb;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
+      });
+    }
+    return grouped;
+  }, [items]);
+
+  const itemPositionMap = useMemo(() => {
+    const posMap = new Map<string, { pos: number; total: number }>();
+    for (const [, list] of itemsByCategorySorted) {
+      list.forEach((it, idx) => {
+        posMap.set(it.id, { pos: idx + 1, total: list.length });
+      });
+    }
+    return posMap;
+  }, [itemsByCategorySorted]);
+
   const filteredItems = useMemo(() => {
     const q = (searchQuery || globalSearch).trim().toLowerCase();
-    return items.filter((item) => {
-      if (catFilter !== 'all' && item.categoryId !== catFilter) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.nameEn.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q)
-      );
-    });
-  }, [items, catFilter, searchQuery, globalSearch]);
+    const catRankMap = new Map(sortedCategories.map((c, idx) => [c.id, idx]));
+    return items
+      .filter((item) => {
+        if (catFilter !== 'all' && item.categoryId !== catFilter) return false;
+        if (!q) return true;
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.nameEn.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const rDiff = (catRankMap.get(a.categoryId) ?? 999999) - (catRankMap.get(b.categoryId) ?? 999999);
+        if (rDiff !== 0) return rDiff;
+        const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+        const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+        if (sa !== sb) return sa - sb;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
+      });
+  }, [items, sortedCategories, catFilter, searchQuery, globalSearch]);
 
   const filteredOrders = useMemo(() => {
     const q = (orderSearchQuery || globalSearch).trim().toLowerCase();
@@ -1585,6 +1629,7 @@ export function RestaurantDashboard({
     setItemIsNew(true);
     setItemCalories('');
     setItemCookingMethod('');
+    setItemSortOrder('');
     setItemModalOpen(true);
   };
 
@@ -1613,6 +1658,8 @@ export function RestaurantDashboard({
     setItemIsNew(item.isNew);
     setItemCalories(typeof item.calories === 'number' && item.calories > 0 ? String(item.calories) : '');
     setItemCookingMethod(item.cookingMethod || '');
+    const posInfo = itemPositionMap.get(item.id);
+    setItemSortOrder(posInfo ? String(posInfo.pos) : '');
     setItemModalOpen(true);
   };
 
@@ -1806,6 +1853,12 @@ export function RestaurantDashboard({
     const finalImages = sanitizedImages.length > 0 ? sanitizedImages : [PRESET_DISH_IMAGES[0].url];
     const primaryImage = finalImages[0];
 
+    const parsedOrder = Number(itemSortOrder);
+    const sortOrderPayload =
+      itemSortOrder.trim() && Number.isFinite(parsedOrder) && parsedOrder >= 1
+        ? Math.round(parsedOrder)
+        : undefined;
+
     try {
       if (editingItem) {
         await updateItem(token, editingItem.id, {
@@ -1826,8 +1879,9 @@ export function RestaurantDashboard({
           calories: parsedCalories,
           cookingMethod: itemCookingMethod.trim(),
           kitchenDepartmentId: itemKitchenDepartmentId || null,
+          sortOrder: sortOrderPayload,
         });
-        showNotice(isAr ? 'تم تحديث الصنف.' : 'Dish updated.');
+        showNotice(isAr ? 'تم تحديث الصنف وترتيبه بنجاح.' : 'Dish & order updated.');
       } else {
         await createItem(token, {
           restaurantId: restaurant.id,
@@ -1848,8 +1902,9 @@ export function RestaurantDashboard({
           calories: parsedCalories,
           cookingMethod: itemCookingMethod.trim(),
           kitchenDepartmentId: itemKitchenDepartmentId || null,
+          sortOrder: sortOrderPayload,
         });
-        showNotice(isAr ? 'تمت إضافة الصنف إلى المنيو.' : 'Dish added to menu.');
+        showNotice(isAr ? 'تمت إضافة الصنف وترتيبه داخل القسم بنجاح.' : 'Dish added & ordered in category.');
       }
       setItemModalOpen(false);
       await onRefresh(restaurant.id);
@@ -1857,6 +1912,36 @@ export function RestaurantDashboard({
       setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الصنف.');
     } finally {
       setItemBusy(false);
+    }
+  };
+
+  const handleMoveItemToPosition = async (item: MenuItem, position1Based: number) => {
+    if (guardExpired() || itemOrderBusy) return;
+    const catList = itemsByCategorySorted.get(item.categoryId) || [];
+    if (catList.length <= 1) return;
+    const currentIndex = catList.findIndex((i) => i.id === item.id);
+    if (currentIndex === -1) return;
+    const clampedTargetIndex = Math.max(0, Math.min(catList.length - 1, Math.round(position1Based) - 1));
+    if (clampedTargetIndex === currentIndex) return;
+    const orderedIds = catList.map((i) => i.id);
+    const [movedId] = orderedIds.splice(currentIndex, 1);
+    orderedIds.splice(clampedTargetIndex, 0, movedId);
+
+    setItemOrderBusy(true);
+    setStatusError('');
+    try {
+      await reorderItems(token, restaurant.id, item.categoryId, orderedIds);
+      await onRefresh(restaurant.id);
+      const cat = categories.find((c) => c.id === item.categoryId);
+      showNotice(
+        isAr
+          ? `تم حفظ ترتيب الصنف «${item.name}» ليصبح رقم ${clampedTargetIndex + 1} من ${orderedIds.length} داخل قسم «${cat?.name || ''}».`
+          : `Saved dish order: "${item.nameEn || item.name}" is now #${clampedTargetIndex + 1} of ${orderedIds.length}.`
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حفظ ترتيب الصنف.');
+    } finally {
+      setItemOrderBusy(false);
     }
   };
 
@@ -7090,11 +7175,12 @@ export function RestaurantDashboard({
                 </div>
               ) : (
                 <>
-                  {/* Mobile cards with always-visible Edit/Save & Delete actions */}
+                  {/* Mobile cards with always-visible Order (1..N), Edit/Save & Delete actions */}
                   <div className="grid grid-cols-1 gap-3 md:hidden">
                     {filteredItems.map((item) => {
                       const cat = categories.find((c) => c.id === item.categoryId);
                       const hiddenByExpiry = isExpired && !activeFreeItemIds.has(item.id);
+                      const posInfo = itemPositionMap.get(item.id) || { pos: 1, total: 1 };
                       return (
                         <div
                           key={`m_${item.id}`}
@@ -7115,8 +7201,11 @@ export function RestaurantDashboard({
                             />
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center justify-between gap-2">
-                                <div className="font-bold text-sm text-[#F5EFE6] truncate">
-                                  {isAr ? item.name : item.nameEn}
+                                <div className="font-bold text-sm text-[#F5EFE6] truncate flex items-center gap-1.5">
+                                  <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-[#090807] border border-[#2D261E] text-[#D4AF6A] shrink-0">
+                                    #{posInfo.pos}
+                                  </span>
+                                  <span className="truncate">{isAr ? item.name : item.nameEn}</span>
                                 </div>
                                 <div className="text-sm font-extrabold font-mono-tabular text-[#D4AF6A] shrink-0">
                                   {restaurant.currency}
@@ -7140,24 +7229,69 @@ export function RestaurantDashboard({
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2D261E]">
-                            <button
-                              type="button"
-                              disabled={isExpired}
-                              onClick={() => handleToggleAvailable(item)}
-                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
-                                item.available
-                                  ? 'bg-[#D4AF6A]/15 border-[#D4AF6A]/40 text-[#D4AF6A]'
-                                  : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
-                              }`}
-                            >
-                              {item.available
-                                ? isAr
-                                  ? 'ظاهر بالمنيو'
-                                  : 'Visible'
-                                : isAr
-                                ? 'موقوف مؤقتاً'
-                                : 'Paused'}
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isExpired}
+                                onClick={() => handleToggleAvailable(item)}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
+                                  item.available
+                                    ? 'bg-[#D4AF6A]/15 border-[#D4AF6A]/40 text-[#D4AF6A]'
+                                    : 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                                }`}
+                              >
+                                {item.available
+                                  ? isAr
+                                    ? 'ظاهر بالمنيو'
+                                    : 'Visible'
+                                  : isAr
+                                  ? 'موقوف مؤقتاً'
+                                  : 'Paused'}
+                              </button>
+                              {posInfo.total > 1 && (
+                                <div className="inline-flex items-center gap-1">
+                                  <select
+                                    aria-label={isAr ? `ترتيب ${item.name}` : `Order ${item.nameEn}`}
+                                    disabled={itemOrderBusy || isExpired}
+                                    value={String(posInfo.pos)}
+                                    onChange={(e) => handleMoveItemToPosition(item, Number(e.target.value))}
+                                    className="bg-[#090807] border border-[#2D261E] rounded-lg px-2 py-1 text-[11px] font-mono-tabular font-bold text-[#D4AF6A] disabled:opacity-45"
+                                  >
+                                    {Array.from({ length: posInfo.total }, (_, idx) => idx + 1).map((n) => (
+                                      <option key={n} value={String(n)}>
+                                        {n === 1
+                                          ? isAr
+                                            ? '1 (أول)'
+                                            : '#1'
+                                          : n === posInfo.total
+                                          ? isAr
+                                            ? `${n} (أخير)`
+                                            : `#${n} Last`
+                                          : `#${n}`}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={itemOrderBusy || isExpired || posInfo.pos <= 1}
+                                    onClick={() => handleMoveItemToPosition(item, posInfo.pos - 1)}
+                                    title={isAr ? 'تقديم للأعلى' : 'Move up'}
+                                    className="p-1 rounded-lg bg-[#090807] border border-[#2D261E] text-[#A89D8D] hover:text-[#D4AF6A] disabled:opacity-30"
+                                  >
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={itemOrderBusy || isExpired || posInfo.pos >= posInfo.total}
+                                    onClick={() => handleMoveItemToPosition(item, posInfo.pos + 1)}
+                                    title={isAr ? 'تأخير للأسفل' : 'Move down'}
+                                    className="p-1 rounded-lg bg-[#090807] border border-[#2D261E] text-[#A89D8D] hover:text-[#D4AF6A] disabled:opacity-30"
+                                  >
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
 
                             <div className="flex items-center gap-2">
                               <button
@@ -7176,7 +7310,7 @@ export function RestaurantDashboard({
                                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-bold"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
-                                <span>{isAr ? 'حذف الصنف' : 'Delete'}</span>
+                                <span>{isAr ? 'حذف' : 'Delete'}</span>
                               </button>
                             </div>
                           </div>
@@ -7198,6 +7332,9 @@ export function RestaurantDashboard({
                             {isAr ? 'القسم' : 'Category'}
                           </th>
                           <th className="py-3 px-4 font-semibold text-start">
+                            {isAr ? 'الترتيب بالقسم' : 'Dish Order'}
+                          </th>
+                          <th className="py-3 px-4 font-semibold text-start">
                             {isAr ? 'السعر والخصم' : 'Price & Discount'}
                           </th>
                           <th className="py-3 px-4 font-semibold text-start">
@@ -7212,6 +7349,7 @@ export function RestaurantDashboard({
                         {filteredItems.map((item) => {
                           const cat = categories.find((c) => c.id === item.categoryId);
                           const hiddenByExpiry = isExpired && !activeFreeItemIds.has(item.id);
+                          const posInfo = itemPositionMap.get(item.id) || { pos: 1, total: 1 };
                           return (
                             <tr
                               key={item.id}
@@ -7274,6 +7412,55 @@ export function RestaurantDashboard({
                               </td>
                               <td className="py-3.5 px-4 text-xs text-[#E6DCCB] whitespace-nowrap">
                                 {cat ? (isAr ? cat.name : cat.nameEn) : '—'}
+                              </td>
+                              <td className="py-3.5 px-4 whitespace-nowrap">
+                                {posInfo.total <= 1 ? (
+                                  <span className="inline-flex items-center px-2 py-1 rounded-lg bg-[#090807] border border-[#2D261E] text-xs font-mono-tabular font-bold text-[#D4AF6A]">
+                                    #1
+                                  </span>
+                                ) : (
+                                  <div className="inline-flex items-center gap-1">
+                                    <select
+                                      aria-label={isAr ? `ترتيب ${item.name}` : `Order ${item.nameEn}`}
+                                      disabled={itemOrderBusy || isExpired}
+                                      value={String(posInfo.pos)}
+                                      onChange={(e) => handleMoveItemToPosition(item, Number(e.target.value))}
+                                      className="bg-[#090807] border border-[#2D261E] rounded-lg px-2 py-1 text-xs font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A] disabled:opacity-45"
+                                    >
+                                      {Array.from({ length: posInfo.total }, (_, idx) => idx + 1).map((n) => (
+                                        <option key={n} value={String(n)}>
+                                          {n === 1
+                                            ? isAr
+                                              ? '1 (أول)'
+                                              : '#1 First'
+                                            : n === posInfo.total
+                                            ? isAr
+                                              ? `${n} (أخير)`
+                                              : `#${n} Last`
+                                            : `#${n}`}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={itemOrderBusy || isExpired || posInfo.pos <= 1}
+                                      onClick={() => handleMoveItemToPosition(item, posInfo.pos - 1)}
+                                      title={isAr ? 'تقديم للأعلى' : 'Move up'}
+                                      className="p-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-[#A89D8D] hover:text-[#D4AF6A] disabled:opacity-30"
+                                    >
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={itemOrderBusy || isExpired || posInfo.pos >= posInfo.total}
+                                      onClick={() => handleMoveItemToPosition(item, posInfo.pos + 1)}
+                                      title={isAr ? 'تأخير للأسفل' : 'Move down'}
+                                      className="p-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-[#A89D8D] hover:text-[#D4AF6A] disabled:opacity-30"
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3.5 px-4 font-mono-tabular whitespace-nowrap">
                                 <div className="text-sm font-bold text-[#D4AF6A]">
@@ -13113,7 +13300,7 @@ export function RestaurantDashboard({
                 </div>
               ) : null}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
                     {isAr ? 'القسم' : 'Category'}
@@ -13121,7 +13308,12 @@ export function RestaurantDashboard({
                   <select
                     required
                     value={itemCategoryId}
-                    onChange={(e) => setItemCategoryId(e.target.value)}
+                    onChange={(e) => {
+                      setItemCategoryId(e.target.value);
+                      if (!editingItem || editingItem.categoryId !== e.target.value) {
+                        setItemSortOrder('');
+                      }
+                    }}
                     className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
                   >
                     {sortedCategories.map((cat, idx) => (
@@ -13131,6 +13323,40 @@ export function RestaurantDashboard({
                     ))}
                   </select>
                 </div>
+                {(() => {
+                  const targetCatCount = (itemsByCategorySorted.get(itemCategoryId) || []).length;
+                  const isEditingSameCat = Boolean(editingItem && editingItem.categoryId === itemCategoryId);
+                  const maxPositions = Math.max(1, isEditingSameCat ? targetCatCount : targetCatCount + 1);
+                  return (
+                    <div>
+                      <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                        {isAr ? 'ترتيب الصنف بالقسم' : 'Dish Order in Category'}
+                      </label>
+                      <select
+                        value={itemSortOrder}
+                        onChange={(e) => setItemSortOrder(e.target.value)}
+                        className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      >
+                        <option value="">
+                          {isAr ? `الأخير (${maxPositions})` : `Last (#${maxPositions})`}
+                        </option>
+                        {Array.from({ length: maxPositions }, (_, idx) => idx + 1).map((pos) => (
+                          <option key={pos} value={String(pos)}>
+                            {pos === 1
+                              ? isAr
+                                ? '1 (الأول)'
+                                : '1 (First)'
+                              : pos === maxPositions
+                              ? isAr
+                                ? `${pos} (الأخير)`
+                                : `${pos} (Last)`
+                              : String(pos)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })()}
                 <div>
                   <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
                     {isAr ? 'قسم المطبخ للطباعة (اختياري)' : 'Kitchen Station (Optional)'}
