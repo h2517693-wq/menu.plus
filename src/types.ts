@@ -44,7 +44,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
       'فتح تسجيل وربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة التلقائي',
-      'حتى 30 صنفاً في المنيو الرقمي و7 تصنيفات منظمة',
+      'إضافة حتى 30 صنفاً و 7 أقسام مرتبة (تبقى محفوظة دائماً بدون حذف)',
       'باركود QR فوري قابل للطباعة وإدارة الأسعار والخصومات',
       'طلبات التوصيل والاستلام المباشر عبر لوحة التحكم (فرع واحد، بدون طاولات)',
       'المساعد الذكي لإرشاد مطعمك وتخصيص الألوان والخريطة',
@@ -52,7 +52,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
       'Unlock 1 cashier thermal printer (80mm/58mm) + Print Bridge auto-printing',
-      'Up to 30 digital menu dishes & 7 organized categories',
+      'Up to 30 dishes & 7 ordered categories (permanently preserved)',
       'Instant printable QR code, dynamic pricing & discounts',
       'Delivery & pickup orders directly in your dashboard (1 branch, no tables)',
       'Built-in Smart Assistant, custom colors & delivery map pin',
@@ -74,7 +74,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
       'فتح ربط أنظمة نقاط البيع العالمية POS (API / Webhook / الجسر المحلي / CSV-JSON)',
-      'حتى 75 صنفاً مع صور متعددة وحتى 9 تصنيفات منظمة',
+      'إضافة حتى 75 صنفاً و 9 أقسام مع صور متعددة وترتيب مرن للأقسام',
       'إدارة حتى 20 طاولة مع شبكة الحجز التفاعلي بالصور والمؤقت',
       'ربط عدة طابعات حرارية 80mm / 58mm وتوجيه أقسام المطبخ + محطة أندرويد QR',
       'خصومات ذكية، تنبيهات أطباق الشيف، وحتى 3 فروع + تتبع GPS للدلفري',
@@ -82,7 +82,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     featuresEn: [
       'Remove "Powered by Menu Plus" footer branding',
       'Unlock Universal POS Hub (Cloud API/Webhook, 2-Way Windows Bridge & CSV/JSON)',
-      'Up to 75 dishes with multi-photo galleries & up to 9 categories',
+      'Up to 75 dishes & 9 categories with multi-photo galleries & custom sort order',
       'Manage up to 20 interactive tables & timed reservations',
       'Multi-printer POS (80mm/58mm), kitchen department routing & Android QR station',
       'Chef’s Special badges, smart discounts, up to 3 branches & live GPS tracking',
@@ -92,8 +92,8 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     id: 'enterprise',
     nameAr: 'باقة الأعمال',
     nameEn: 'Enterprise Royal',
-    audienceAr: 'للسلاسل والفنادق والمطاعم الكبرى',
-    audienceEn: 'For restaurant groups & hospitality',
+    audienceAr: 'للسلاسل والفنادق والمطاعم الكبرى (بلا حدود)',
+    audienceEn: 'For restaurant groups & hospitality (Unlimited)',
     monthlyPrice: 19.99,
     annualPrice: 199.99,
     maxItems: -1,
@@ -101,16 +101,16 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     maxBranches: 15,
     maxTables: -1,
     featuresAr: [
+      'أقسام وأصناف وطاولات وحجوزات بلا حدود نهائياً (مفتوحة بالكامل خاصة في الاشتراك السنوي)',
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
       'ربط مفتوح كامل لأنظمة الكاشير POS (API / Webhook / الجسر المحلي ثنائي الاتجاه)',
-      'أصناف، تصنيفات، وطاولات وحجوزات غير محدودة بالكامل',
       'تعدد الطابعات الحرارية وتوزيع تلقائي حسب كل قسم (مشاوي / مقبلات / مشروبات / كاشير)',
       'إضافة وإدارة حتى 15 مطعماً أو فرعاً مع مشرفين وويتر متعددين وأولوية دعم قصوى',
     ],
     featuresEn: [
+      'Unlimited categories, dishes & interactive tables (full unlimited access, ideal on Annual)',
       'Remove "Powered by Menu Plus" footer branding',
       'Full Universal POS Integration Hub (API/Webhook, 2-Way Windows Bridge & CSV/JSON)',
-      'Unlimited dishes, categories & interactive tables',
       'Multi-printer routing across kitchen, bar & cashier departments',
       'Up to 15 branches with multi-admin supervisors, analytics & priority onboarding',
     ],
@@ -708,6 +708,7 @@ export interface AdminSubscriberRow {
 
 export interface AdminPaymentRow extends PaymentRecord {
   restaurantName: string;
+  ownerName: string;
   ownerEmail: string;
   ownerPhone: string;
 }

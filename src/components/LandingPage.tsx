@@ -13,18 +13,21 @@ import {
   Compass,
   CreditCard,
   Crown,
+  Download,
   ExternalLink,
   FileCheck2,
   Film,
   Globe2,
   Hotel,
   Instagram,
+  Loader2,
   Lock,
   MapPin,
   MessageCircle,
   MoonStar,
   Navigation,
   Plane,
+  PlayCircle,
   Printer,
   QrCode,
   Radar,
@@ -398,8 +401,8 @@ const PLATFORM_FAQS = [
   {
     qAr: 'ما الفرق بين الباقات الشهرية والسنوية وهل توجد فترة مجانية؟',
     qEn: 'What are the plan limits and trial details?',
-    aAr: 'تبدأ بتجربة مجانية 7 أيام لتجربة المنيو والطلبات (حتى 15 صنفاً و5 أقسام). وعند الاشتراك في أي باقة تفتح لك ميزة تسجيل الطابعة الحرارية: الأساسية ($9.99: حتى 30 صنفاً وطابعة واحدة)، الاحترافية ($14.99: حتى 75 صنفاً + 20 طاولة + تعدد الطابعات + ربط أنظمة POS)، والأعمال ($19.99: أصناف وطاولات لا محدودة + ربط POS كامل + 15 فرعاً).',
-    aEn: 'Start with a 7-day free trial (15 dishes, 5 categories). Subscribe to Starter ($9.99) to unlock 1 thermal printer, Pro ($14.99) for multi-printers, tables & Universal POS Hub, or Enterprise ($19.99) for unlimited scale & full POS sync.',
+    aAr: 'تبدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً و 5 أقسام و 5 طاولات تبقى محفوظة دائماً بدون حذف). وعند الاشتراك: الأساسية ($9.99 شهرياً / $99.99 سنوياً: حتى 30 صنفاً و 7 أقسام وطابعة واحدة)، الاحترافية ($14.99 شهرياً / $149.99 سنوياً: حتى 75 صنفاً و 9 أقسام و 20 طاولة + تعدد الطابعات + ربط POS)، وباقة الأعمال ($19.99 شهرياً / $199.99 سنوياً: أقسام وأصناف وطاولات بلا حدود + ربط POS كامل + 15 فرعاً).',
+    aEn: 'Start with a 7-day free trial (up to 15 dishes, 5 categories, 5 tables — always preserved). Paid plans: Starter ($9.99/mo or $99.99/yr: 30 dishes, 7 categories, 1 printer), Pro ($14.99/mo or $149.99/yr: 75 dishes, 9 categories, 20 tables + POS hub), and Enterprise ($19.99/mo or $199.99/yr: unlimited dishes, categories & tables + 15 branches).',
   },
   {
     qAr: 'أين يقع المقر الرئيسي للمنصة وهل تدعم العملات المتعددة والنطاق الخاص؟',
@@ -637,6 +640,35 @@ export function LandingPage({
   const [roiDailyOrders, setRoiDailyOrders] = useState<number>(45);
   const [travioSlideIdx, setTravioSlideIdx] = useState(0);
   const [travioPhraseIdx, setTravioPhraseIdx] = useState(0);
+  const [travioVideoOpen, setTravioVideoOpen] = useState(false);
+  const [travioVideoDownloading, setTravioVideoDownloading] = useState(false);
+
+  const handleDownloadTravioVideo = async () => {
+    if (travioVideoDownloading) return;
+    setTravioVideoDownloading(true);
+    try {
+      const resp = await fetch('/api/travio-logo-video/download');
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objUrl;
+      link.download = 'TRAVIO-Logo-Animated-5s.mp4';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    } catch {
+      const fallback = document.createElement('a');
+      fallback.href = '/api/travio-logo-video/download';
+      fallback.download = 'TRAVIO-Logo-Animated-5s.mp4';
+      document.body.appendChild(fallback);
+      fallback.click();
+      document.body.removeChild(fallback);
+    } finally {
+      setTravioVideoDownloading(false);
+    }
+  };
 
   const isAr = lang === 'ar';
 
@@ -1775,8 +1807,8 @@ export function LandingPage({
             </h2>
             <p className="mt-1.5 text-sm text-[#A89D8D]">
               {isAr
-                ? 'ابدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً)، وعند الاشتراك في أي باقة تفتح ميزة تسجيل الطابعات وتختفي عبارة «طُوّر بواسطة Menu Plus»، وتفتح ميزة ربط أنظمة POS في الباقتين الاحترافية والأعمال.'
-                : 'Start with a 7-day free trial (up to 15 dishes). Any paid plan unlocks thermal printer registration & removes branding; Pro & Enterprise unlock Universal POS Integration.'}
+                ? 'ابدأ بتجربة مجانية 7 أيام (حتى 15 صنفاً و 5 أقسام تبقى محفوظة دائماً)، أو اختر الباقة الأساسية (30 صنفاً / 7 أقسام)، أو الاحترافية (75 صنفاً / 9 أقسام)، أو باقة الأعمال السنوية لأقسام وأصناف وطاولات بلا حدود مع إزالة عبارة Menu Plus وربط أنظمة POS.'
+                : 'Start with a 7-day free trial (15 dishes & 5 categories preserved forever), choose Starter (30/7), Pro (75/9), or Enterprise Annual for unlimited categories, dishes & tables plus white-label & Universal POS.'}
             </p>
           </div>
 
@@ -2262,26 +2294,90 @@ export function LandingPage({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
                   href="https://www.traviobooking.online"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-500 hover:from-sky-300 hover:to-indigo-400 text-[#050814] text-xs sm:text-sm font-extrabold shadow-lg transition-all whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-500 hover:from-sky-300 hover:to-indigo-400 text-[#050814] text-xs sm:text-sm font-extrabold shadow-lg transition-all whitespace-nowrap shrink-0"
                 >
                   <span>{isAr ? 'احجز عبر TRAVIO الآن' : 'Explore & Book on TRAVIO'}</span>
                   <ExternalLink className="w-4 h-4" />
                 </a>
-                <a
-                  href="https://traviobooking.online"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  dir="ltr"
-                  className="text-xs font-mono-tabular text-sky-300 hover:text-white underline whitespace-nowrap shrink-0"
+
+                <button
+                  type="button"
+                  disabled={travioVideoDownloading}
+                  onClick={handleDownloadTravioVideo}
+                  className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#0C1734] hover:bg-[#13224A] border border-sky-400/50 text-sky-200 text-xs sm:text-sm font-extrabold transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
                 >
-                  traviobooking.online
+                  {travioVideoDownloading ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
+                  ) : (
+                    <Download className="w-4 h-4 text-sky-300" />
+                  )}
+                  <span>
+                    {travioVideoDownloading
+                      ? isAr
+                        ? 'جاري التنزيل...'
+                        : 'Downloading...'
+                      : isAr
+                      ? 'تنزيل فيديو TRAVIO (5 ثواني MP4)'
+                      : 'Download TRAVIO 5s Video (MP4)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTravioVideoOpen((p) => !p)}
+                  className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#090E20] hover:bg-[#101A38] border border-slate-600/70 text-slate-200 text-xs font-bold transition-all whitespace-nowrap shrink-0"
+                >
+                  <PlayCircle className="w-4 h-4 text-sky-300" />
+                  <span>
+                    {travioVideoOpen
+                      ? isAr
+                        ? 'إخفاء الفيديو'
+                        : 'Hide Video'
+                      : isAr
+                      ? 'مشاهدة الفيديو (5 ثواني)'
+                      : 'Watch 5s Video'}
+                  </span>
+                </button>
+
+                <a
+                  href="/travio-video"
+                  className="text-xs font-semibold text-sky-300 hover:text-white underline whitespace-nowrap shrink-0"
+                >
+                  {isAr ? 'صفحة الفيديو المباشرة' : 'Direct Video Page'}
                 </a>
               </div>
+
+              {travioVideoOpen && (
+                <div className="p-3 rounded-2xl bg-[#050814] border border-sky-400/40 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-sky-300">
+                      {isAr ? 'فيديو شعار TRAVIO الرسمي — 5 ثواني (MP4)' : 'TRAVIO Official 5s Logo Video (MP4)'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleDownloadTravioVideo}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-[#050814] font-extrabold text-[11px]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'حفظ على جهازك' : 'Save MP4'}</span>
+                    </button>
+                  </div>
+                  <video
+                    src="/api/travio-logo-video"
+                    controls
+                    autoPlay
+                    loop
+                    playsInline
+                    preload="auto"
+                    className="w-full max-h-64 rounded-xl bg-black border border-slate-800"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Full-Bleed Animated Photography Showcase Stage */}

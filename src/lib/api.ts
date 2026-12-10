@@ -86,7 +86,11 @@ async function apiRequest<T>(
       }
     }
   }
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, {
+    ...options,
+    cache: options.cache || 'no-store',
+    headers,
+  });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
     const canRecover =
@@ -129,6 +133,8 @@ export function fetchPublicMenu(slug: string): Promise<{
   reviews?: CustomerReview[];
   foodFaqs?: FoodFaqItem[];
   menuLimited?: boolean;
+  hiddenCategoriesCount?: number;
+  hiddenItemsCount?: number;
 }> {
   return apiRequest(`/api/public/menu/${encodeURIComponent(slug)}`);
 }
@@ -606,8 +612,14 @@ export function changeOrderCancellationCode(
 
 export function createCategory(
   token: string,
-  payload: { restaurantId: string; name: string; nameEn?: string; kitchenDepartmentId?: string | null }
-): Promise<{ category: MenuCategory }> {
+  payload: {
+    restaurantId: string;
+    name: string;
+    nameEn?: string;
+    kitchenDepartmentId?: string | null;
+    sortOrder?: number;
+  }
+): Promise<{ category: MenuCategory; categories?: MenuCategory[] }> {
   return apiRequest(
     '/api/categories',
     {
@@ -621,13 +633,28 @@ export function createCategory(
 export function updateCategory(
   token: string,
   id: string,
-  payload: { name: string; nameEn?: string; kitchenDepartmentId?: string | null }
-): Promise<{ category: MenuCategory }> {
+  payload: { name?: string; nameEn?: string; kitchenDepartmentId?: string | null; sortOrder?: number }
+): Promise<{ category: MenuCategory; categories?: MenuCategory[] }> {
   return apiRequest(
     `/api/categories/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function reorderCategories(
+  token: string,
+  restaurantId: string,
+  orderedIds: string[]
+): Promise<{ categories: MenuCategory[] }> {
+  return apiRequest(
+    '/api/categories/reorder',
+    {
+      method: 'POST',
+      body: JSON.stringify({ restaurantId, orderedIds }),
     },
     token
   );
@@ -1168,6 +1195,28 @@ export function updateAdminSettings(
 
 export function fetchAdminOverview(adminToken: string): Promise<AdminOverviewResponse> {
   return apiRequest('/api/admin/overview', {}, adminToken);
+}
+
+export function adminRecoverPayment(
+  adminToken: string,
+  payload: {
+    mode: 'verify_paypal' | 'manual_ledger';
+    paypalOrderId?: string;
+    restaurantId?: string;
+    planId?: PlanId;
+    billingCycle?: BillingCycle;
+    amount?: number;
+    createdAt?: string;
+  }
+): Promise<{ payment: import('../types').PaymentRecord }> {
+  return apiRequest(
+    '/api/admin/payments/recover',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
 }
 
 export function adminUpdateRestaurant(

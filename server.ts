@@ -820,8 +820,8 @@ function getRestaurantPlanCapabilities(rest: Restaurant): {
   if (access.isExpired) {
     return {
       effectiveTier: 'starter',
-      maxItems: 4,
-      maxCategories: 2,
+      maxItems: FREE_TRIAL_LIMITS.maxItems,
+      maxCategories: FREE_TRIAL_LIMITS.maxCategories,
       maxBranches: 1,
       maxTables: 0,
       canUseTablesAndReservations: false,
@@ -847,12 +847,13 @@ function getRestaurantPlanCapabilities(rest: Restaurant): {
   }
   const effectiveTier: PlanId = rest.planId || 'starter';
   const plan = SUBSCRIPTION_PLANS.find((p) => p.id === effectiveTier) || SUBSCRIPTION_PLANS[0];
+  const isEnterprise = effectiveTier === 'enterprise';
   return {
     effectiveTier,
-    maxItems: plan.maxItems,
-    maxCategories: plan.maxCategories,
+    maxItems: isEnterprise ? -1 : plan.maxItems,
+    maxCategories: isEnterprise ? -1 : plan.maxCategories,
     maxBranches: plan.maxBranches,
-    maxTables: plan.maxTables,
+    maxTables: isEnterprise ? -1 : plan.maxTables,
     canUseTablesAndReservations: effectiveTier === 'pro' || effectiveTier === 'enterprise',
     canUseThermalPrinter: true,
     canUseMultiPrinter: effectiveTier === 'pro' || effectiveTier === 'enterprise',
@@ -1573,13 +1574,17 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(
     express.json({
-      limit: '8mb',
+      limit: '24mb',
       verify: (req, _res, buf) => {
         (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
       },
     })
   );
-  app.use('/api', async (req, _res, next) => {
+  app.use('/api', async (req, res, next) => {
+    if (!req.path.startsWith('/travio-logo-video')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
     if (req.path === '/health' || serverReady) {
       next();
       return;
@@ -1934,15 +1939,24 @@ async function startServer(): Promise<void> {
       subscriptionStatus: access.effectiveStatus,
     };
     const allItems = latestDb.menuItems.filter((i) => i.restaurantId === restaurant.id && i.available);
-    const items = access.isExpired ? allItems.slice(0, 4) : allItems;
-    const visibleCategoryIds = new Set(items.map((i) => i.categoryId));
     const allCategories = latestDb.categories
       .filter((c) => c.restaurantId === restaurant.id)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    const categories = access.isExpired
-      ? allCategories.filter((c) => visibleCategoryIds.has(c.id))
-      : allCategories;
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0) || a.createdAt.localeCompare(b.createdAt));
     const caps = getRestaurantPlanCapabilities(rawRestaurant);
+    const categories =
+      caps.maxCategories !== -1 ? allCategories.slice(0, caps.maxCategories) : allCategories;
+    const visibleCatRank = new Map(categories.map((c, idx) => [c.id, idx]));
+    const itemsInVisibleCats = allItems
+      .filter((i) => visibleCatRank.has(i.categoryId))
+      .sort((a, b) => {
+        const rankDiff =
+          (visibleCatRank.get(a.categoryId) ?? 999) - (visibleCatRank.get(b.categoryId) ?? 999);
+        if (rankDiff !== 0) return rankDiff;
+        return a.createdAt.localeCompare(b.createdAt);
+      });
+    const items = caps.maxItems !== -1 ? itemsInVisibleCats.slice(0, caps.maxItems) : itemsInVisibleCats;
+    const hiddenCategoriesCount = Math.max(0, allCategories.length - categories.length);
+    const hiddenItemsCount = Math.max(0, allItems.length - items.length);
     const activeResByTableId = new Map<string, { endsAt: string; time?: string; endTime?: string }>();
     for (const rsv of latestDb.reservations) {
       if (
@@ -1989,6 +2003,8 @@ async function startServer(): Promise<void> {
       reviews,
       foodFaqs,
       menuLimited: access.isExpired,
+      hiddenCategoriesCount,
+      hiddenItemsCount,
     });
   });
 
@@ -3184,17 +3200,8 @@ async function startServer(): Promise<void> {
         verifiedAtMs: Date.now(),
         expiresAtMs: decodeFirebaseJwtExpMs(firebaseIdToken),
       });
-      const result = await saveUserWorkspaceToFirestore(
-        fbUser.localId,
-        firebaseIdToken,
-        fbCfg,
-        db,
-        user
-      );
-      if (hasFirestoreServiceAccount(fbCfg.projectId)) {
-        void saveFullPlatformToFirestore(db, fbCfg);
-      }
-      res.json({ ok: result.ok });
+      const ok = await persistUserCloudNow(user.id, fbUser.localId, firebaseIdToken);
+      res.json({ ok });
     } catch {
       res.json({ ok: false });
     }
@@ -4595,7 +4602,40 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Categories CRUD
+  function normalizeRestaurantCategorySortOrders(draft: DatabaseSchema, restaurantId: string): MenuCategory[] {
+    const restCats = draft.categories
+      .filter((c) => c.restaurantId === restaurantId)
+      .sort((a, b) => {
+        const sa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : 999999;
+        const sb = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : 999999;
+        if (sa !== sb) return sa - sb;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
+      });
+    restCats.forEach((c, idx) => {
+      c.sortOrder = idx + 1;
+    });
+    return restCats;
+  }
+
+  function moveCategoryToPosition(
+    draft: DatabaseSchema,
+    restaurantId: string,
+    categoryId: string,
+    targetPosition: number
+  ): MenuCategory[] {
+    const sorted = normalizeRestaurantCategorySortOrders(draft, restaurantId);
+    const idx = sorted.findIndex((c) => c.id === categoryId);
+    if (idx === -1) return sorted;
+    const [moved] = sorted.splice(idx, 1);
+    const clampedIndex = Math.max(0, Math.min(sorted.length, Math.round(targetPosition) - 1));
+    sorted.splice(clampedIndex, 0, moved);
+    sorted.forEach((c, pos) => {
+      c.sortOrder = pos + 1;
+    });
+    return sorted;
+  }
+
+  // Categories CRUD & Explicit Ordering
   app.post('/api/categories', requireAuth, async (req: AuthedRequest, res) => {
     const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
@@ -4626,16 +4666,15 @@ async function startServer(): Promise<void> {
     const plan = SUBSCRIPTION_PLANS.find((p) => p.id === caps.effectiveTier) || SUBSCRIPTION_PLANS[0];
     const currentCount = db.categories.filter((c) => c.restaurantId === rest.id).length;
     if (caps.maxCategories !== -1 && currentCount >= caps.maxCategories) {
-      const nextPlanId: PlanId =
-        caps.effectiveTier === 'starter'
-          ? 'pro'
-          : caps.effectiveTier === 'pro'
-          ? 'enterprise'
-          : 'starter';
+      const nextPlanId: PlanId = access.isTrial
+        ? 'starter'
+        : caps.effectiveTier === 'starter'
+        ? 'pro'
+        : 'enterprise';
       res.status(403).json({
         error: access.isTrial
-          ? `وصلت للحد الأقصى للأقسام (${caps.maxCategories}) في الخطة المجانية. اشترك في الباقة المبدئية (7 أقسام) أو الاحترافية (9 أقسام) أو المؤسسات (لا محدود).`
-          : `وصلت للحد الأقصى للأقسام (${caps.maxCategories}) في ${plan.nameAr}. قم بالترقية إلى الباقة الأعلى للحصول على أقسام أكثر أو لا محدودة.`,
+          ? `وصلت للحد الأقصى للأقسام (${caps.maxCategories} أقسام) في التجربة المجانية. اشترك في الباقة الأساسية (7 أقسام) أو الاحترافية (9 أقسام) أو باقة الأعمال السنوية (أقسام وأصناف بلا حدود).`
+          : `وصلت للحد الأقصى للأقسام (${caps.maxCategories} أقسام) في ${plan.nameAr}. قم بالترقية لإضافة أقسام جديدة (أو اختر باقة الأعمال السنوية لأقسام وأصناف بلا حدود).`,
         upgradeRequired: true,
         recommendedPlan: nextPlanId,
       });
@@ -4652,6 +4691,12 @@ async function startServer(): Promise<void> {
         ? rawDeptId
         : undefined;
 
+    const requestedSortRaw = Number(req.body?.sortOrder);
+    const desiredPos =
+      Number.isFinite(requestedSortRaw) && requestedSortRaw >= 1
+        ? Math.min(currentCount + 1, Math.max(1, Math.round(requestedSortRaw)))
+        : currentCount + 1;
+
     const category: MenuCategory = {
       id: `cat_${crypto.randomUUID().slice(0, 8)}`,
       restaurantId: rest.id,
@@ -4662,8 +4707,12 @@ async function startServer(): Promise<void> {
       createdAt: new Date().toISOString(),
     };
 
-    await mutateDb((draft) => {
+    const sortedCategories = await mutateDb((draft) => {
       draft.categories.push(category);
+      if (desiredPos <= currentCount) {
+        return moveCategoryToPosition(draft, rest.id, category.id, desiredPos);
+      }
+      return normalizeRestaurantCategorySortOrders(draft, rest.id);
     });
 
     await awaitCloudSyncBounded(
@@ -4672,16 +4721,71 @@ async function startServer(): Promise<void> {
       rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
       rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
     );
-    res.status(201).json({ category });
+    const savedCategory = sortedCategories.find((c) => c.id === category.id) || category;
+    res.status(201).json({ category: savedCategory, categories: sortedCategories });
+  });
+
+  app.post('/api/categories/reorder', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const rawOrderedIds: unknown[] = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [];
+    const orderedIds = rawOrderedIds
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+
+    if (!restaurantId || orderedIds.length === 0) {
+      res.status(400).json({ error: 'بيانات ترتيب الأقسام غير مكتملة.' });
+      return;
+    }
+
+    const db = readDb();
+    const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageMenu')) {
+      res.status(403).json({ error: 'غير مصرح لك بترتيب أقسام هذا المطعم.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(402).json({ error: 'انتهت الفترة التجريبية (7 أيام). يرجى الاشتراك لاستعادة التعديل.' });
+      return;
+    }
+
+    const sortedCategories = await mutateDb((draft) => {
+      const restCats = normalizeRestaurantCategorySortOrders(draft, rest.id);
+      const rankMap = new Map<string, number>();
+      orderedIds.forEach((id, idx) => {
+        if (!rankMap.has(id)) rankMap.set(id, idx);
+      });
+      const reordered = [...restCats].sort((a, b) => {
+        const ra = rankMap.has(a.id) ? rankMap.get(a.id)! : 999999;
+        const rb = rankMap.has(b.id) ? rankMap.get(b.id)! : 999999;
+        if (ra !== rb) return ra - rb;
+        return a.sortOrder - b.sortOrder;
+      });
+      reordered.forEach((cat, idx) => {
+        cat.sortOrder = idx + 1;
+      });
+      return reordered;
+    });
+
+    await awaitCloudSyncBounded(
+      rest.ownerId,
+      4500,
+      rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
+      rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
+    );
+    res.json({ categories: sortedCategories });
   });
 
   app.patch('/api/categories/:id', requireAuth, async (req: AuthedRequest, res) => {
     const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
     const id = sanitizeString(req.params.id, 60);
-    const rawName = sanitizeString(req.body?.name, 80);
+    const hasNameField = req.body?.name !== undefined;
+    const rawName = hasNameField ? sanitizeString(req.body?.name, 80) : '';
     const rawNameEn = sanitizeString(req.body?.nameEn, 80);
+    const hasSortOrderField = req.body?.sortOrder !== undefined;
+    const nextSortOrderNum = hasSortOrderField ? Number(req.body?.sortOrder) : NaN;
 
-    if (!id || !rawName) {
+    if (!id || (hasNameField && !rawName && !hasSortOrderField)) {
       res.status(400).json({ error: 'اسم القسم مطلوب.' });
       return;
     }
@@ -4702,9 +4806,12 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const translatedCatName = await resolveBilingualPair(rawName, rawNameEn);
-    const name = translatedCatName.ar || rawName;
-    const nameEn = translatedCatName.en || rawNameEn || rawName;
+    const effectiveRawName = rawName || cat.name;
+    const translatedCatName = hasNameField
+      ? await resolveBilingualPair(effectiveRawName, rawNameEn)
+      : { ar: cat.name, en: cat.nameEn };
+    const name = translatedCatName.ar || effectiveRawName;
+    const nameEn = translatedCatName.en || rawNameEn || cat.nameEn || effectiveRawName;
 
     const hasDeptField = req.body?.kitchenDepartmentId !== undefined;
     const rawDeptId = hasDeptField ? sanitizeString(req.body.kitchenDepartmentId, 60) : '';
@@ -4715,14 +4822,21 @@ async function startServer(): Promise<void> {
       : cat.kitchenDepartmentId;
 
     let updated: MenuCategory | null = null;
-    await mutateDb((draft) => {
+    const sortedCategories = await mutateDb((draft) => {
       const target = draft.categories.find((c) => c.id === id);
       if (target) {
-        target.name = name;
-        target.nameEn = nameEn;
+        if (hasNameField) {
+          target.name = name;
+          target.nameEn = nameEn;
+        }
         if (hasDeptField) target.kitchenDepartmentId = nextDeptId;
-        updated = target;
       }
+      const nextList =
+        hasSortOrderField && Number.isFinite(nextSortOrderNum) && nextSortOrderNum >= 1
+          ? moveCategoryToPosition(draft, rest.id, id, nextSortOrderNum)
+          : normalizeRestaurantCategorySortOrders(draft, rest.id);
+      updated = nextList.find((c) => c.id === id) || draft.categories.find((c) => c.id === id) || null;
+      return nextList;
     });
 
     await awaitCloudSyncBounded(
@@ -4731,7 +4845,7 @@ async function startServer(): Promise<void> {
       rest.ownerId === req.auth!.sub ? fbSess?.firebaseUid : undefined,
       rest.ownerId === req.auth!.sub ? fbSess?.idToken : undefined
     );
-    res.json({ category: updated });
+    res.json({ category: updated, categories: sortedCategories });
   });
 
   app.delete('/api/categories/:id', requireAuth, async (req: AuthedRequest, res) => {
@@ -4756,6 +4870,7 @@ async function startServer(): Promise<void> {
     await mutateDb((draft) => {
       draft.categories = draft.categories.filter((c) => c.id !== id);
       draft.menuItems = draft.menuItems.filter((i) => i.categoryId !== id);
+      normalizeRestaurantCategorySortOrders(draft, rest.id);
     });
 
     await awaitCloudSyncBounded(
@@ -7321,10 +7436,11 @@ async function startServer(): Promise<void> {
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
       .map((p) => {
         const rest = db.restaurants.find((r) => r.id === p.restaurantId);
-        const owner = db.users.find((u) => u.id === p.userId);
+        const owner = db.users.find((u) => u.id === p.userId || (rest && u.id === rest.ownerId));
         return {
           ...p,
           restaurantName: rest?.name || 'مطعم',
+          ownerName: owner?.name || rest?.name || 'مشترك',
           ownerEmail: owner?.email || '',
           ownerPhone: rest?.whatsappNumber || rest?.phone || owner?.phone || '',
         };
@@ -7353,6 +7469,166 @@ async function startServer(): Promise<void> {
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       ),
     });
+  });
+
+  // Platform Owner: Verify Live PayPal Order ID or Permanently Recover Historical PayPal Ledger Record
+  app.post('/api/admin/payments/recover', requireAdmin, async (req: AuthedRequest, res) => {
+    const mode = req.body?.mode === 'verify_paypal' ? 'verify_paypal' : 'manual_ledger';
+    const rawOrderId = sanitizeString(req.body?.paypalOrderId, 100);
+    const requestedRestId = sanitizeString(req.body?.restaurantId, 60);
+    const rawPlanId = String(req.body?.planId || 'pro');
+    const rawCycle = String(req.body?.billingCycle || 'monthly');
+    const db = readDb();
+
+    if (mode === 'verify_paypal') {
+      if (!rawOrderId) {
+        res.status(400).json({ error: 'يرجى إدخال رقم عملية PayPal (Order ID).' });
+        return;
+      }
+      const alreadyExists = db.payments.find((p) => p.paypalOrderId === rawOrderId && p.status === 'completed');
+      if (alreadyExists) {
+        res.status(409).json({ error: 'هذه العملية مسجلة بالفعل في سجل الأرباح المحمي.' });
+        return;
+      }
+
+      const { clientId, clientSecret, mode: ppMode } = getEffectivePayPalConfig();
+      if (!clientId || !clientSecret) {
+        res.status(400).json({
+          error: 'مفاتيح PayPal غير مكونة على الخادم حالياً للتحقق المباشر — استخدم خيار التثبيت بالسجل المالي أدناه.',
+        });
+        return;
+      }
+
+      try {
+        const accessToken = await getPayPalAccessToken(clientId, clientSecret, ppMode);
+        const base = ppMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+        const ppRes = await fetch(`${base}/v2/checkout/orders/${encodeURIComponent(rawOrderId)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const ppData = (await ppRes.json().catch(() => ({}))) as PayPalOrderPayload & {
+          create_time?: string;
+        };
+        if (!ppRes.ok || !ppData.id) {
+          res.status(404).json({ error: 'تعذر العثور على هذا الرقم في PayPal. تأكد من رقم العملية وبيئة Live/Sandbox.' });
+          return;
+        }
+        if (ppData.status !== 'COMPLETED') {
+          res.status(400).json({ error: `حالة العملية في PayPal هي ${ppData.status || 'غير مكتملة'} وليست COMPLETED.` });
+          return;
+        }
+
+        const pu = ppData.purchase_units?.[0];
+        const refParts = String(pu?.reference_id || '').split(':');
+        const resolvedRest =
+          db.restaurants.find((r) => r.id === (requestedRestId || refParts[0])) ||
+          db.restaurants.find((r) => r.ownerId !== 'system_showcase');
+        const planCheck =
+          isValidPlanAndCycle(refParts[1] || rawPlanId, refParts[2] || rawCycle) ||
+          { planId: 'pro' as PlanId, billingCycle: 'monthly' as BillingCycle, amount: 14.99 };
+        const capturedVal = Number(
+          pu?.payments?.captures?.[0]?.amount?.value || pu?.amount?.value || planCheck.amount
+        );
+        const createdAt =
+          ppData.create_time && !Number.isNaN(Date.parse(ppData.create_time))
+            ? new Date(ppData.create_time).toISOString()
+            : new Date().toISOString();
+
+        const rec: PaymentRecord = {
+          id: `pay_${crypto.randomUUID().slice(0, 8)}`,
+          userId: resolvedRest?.ownerId || 'platform_recovered',
+          restaurantId: resolvedRest?.id || requestedRestId || 'platform_recovered',
+          planId: planCheck.planId,
+          billingCycle: planCheck.billingCycle,
+          amount: Number((Number.isFinite(capturedVal) && capturedVal > 0 ? capturedVal : planCheck.amount).toFixed(2)),
+          currency: 'USD',
+          provider: 'paypal',
+          paypalOrderId: ppData.id,
+          status: 'completed',
+          createdAt,
+        };
+
+        await mutateDb((draft) => {
+          draft.payments.push(rec);
+          if (resolvedRest) {
+            const target = draft.restaurants.find((r) => r.id === resolvedRest.id);
+            if (target && target.ownerId !== 'system_showcase') {
+              target.planId = planCheck.planId;
+              target.billingCycle = planCheck.billingCycle;
+              target.subscriptionStatus = 'active';
+              const days = planCheck.billingCycle === 'annual' ? 365 : 30;
+              const baseMs = Math.max(Date.now(), new Date(target.subscriptionExpiresAt).getTime() || Date.now());
+              const nextExp = new Date(Date.now() + days * 24 * 60 * 60 * 1000).getTime();
+              if (nextExp > baseMs) {
+                target.subscriptionExpiresAt = new Date(nextExp).toISOString();
+              }
+            }
+          }
+        });
+
+        const fbCfg = getEffectiveFirebaseConfig();
+        if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+          await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+        }
+        res.status(201).json({ payment: rec });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'فشل التحقق من عملية PayPal.',
+        });
+        return;
+      }
+    }
+
+    // Mode 2: Manual / Historical Verified PayPal Ledger Recovery
+    const amountNum = Number(req.body?.amount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0 || amountNum > 50000) {
+      res.status(400).json({ error: 'يرجى إدخال مبلغ صحيح أكبر من 0 دولار.' });
+      return;
+    }
+    const planCheck = isValidPlanAndCycle(rawPlanId, rawCycle) || {
+      planId: 'pro' as PlanId,
+      billingCycle: 'monthly' as BillingCycle,
+      amount: amountNum,
+    };
+    const resolvedRest = db.restaurants.find((r) => r.id === requestedRestId && r.ownerId !== 'system_showcase');
+    const orderRef = rawOrderId || `PP-LEDGER-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    if (db.payments.some((p) => p.paypalOrderId === orderRef && p.status === 'completed')) {
+      res.status(409).json({ error: 'رقم المرجع هذا مسجل مسبقاً في السجل المالي المحمي.' });
+      return;
+    }
+
+    let createdAt = new Date().toISOString();
+    if (typeof req.body?.createdAt === 'string' && req.body.createdAt.trim()) {
+      const rawDt = req.body.createdAt.trim();
+      const isoCandidate = /^\d{4}-\d{2}-\d{2}$/.test(rawDt) ? `${rawDt}T12:00:00.000Z` : rawDt;
+      if (!Number.isNaN(Date.parse(isoCandidate))) {
+        createdAt = new Date(isoCandidate).toISOString();
+      }
+    }
+
+    const rec: PaymentRecord = {
+      id: `pay_${crypto.randomUUID().slice(0, 8)}`,
+      userId: resolvedRest?.ownerId || 'platform_ledger',
+      restaurantId: resolvedRest?.id || 'platform_ledger',
+      planId: planCheck.planId,
+      billingCycle: planCheck.billingCycle,
+      amount: Number(amountNum.toFixed(2)),
+      currency: 'USD',
+      provider: 'paypal',
+      paypalOrderId: orderRef,
+      status: 'completed',
+      createdAt,
+    };
+
+    await mutateDb((draft) => {
+      draft.payments.push(rec);
+    });
+
+    const fbCfg = getEffectiveFirebaseConfig();
+    if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
+      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+    }
+    res.status(201).json({ payment: rec });
   });
 
   // Platform Owner Promo Codes CRUD (Admin only)
@@ -9629,6 +9905,58 @@ async function startServer(): Promise<void> {
       'TRAVIO-Logo-Animated-5s.mp4',
       'فيديو شعار TRAVIO المتحرك غير متوفر حالياً.'
     );
+  });
+
+  app.get(['/api/travio-logo-video/download', '/travio-logo-animation.mp4'], (req, res) => {
+    sendMp4VideoResponse(
+      req,
+      res,
+      'travio-logo-animation.mp4',
+      'TRAVIO-Logo-Animated-5s.mp4',
+      'فيديو شعار TRAVIO المتحرك غير متوفر حالياً.',
+      true
+    );
+  });
+
+  app.get(['/travio-video', '/travio-video/'], (req, res) => {
+    const origin = resolvePosPublicOrigin(req);
+    const mp4Url = `${origin}/api/travio-logo-video`;
+    const downloadUrl = `${origin}/api/travio-logo-video/download`;
+    res.status(200).type('html').send(`<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TRAVIO — فيديو الشعار المتحرك (5 ثواني · MP4)</title>
+  <meta property="og:title" content="TRAVIO — فيديو الشعار المتحرك (5 ثواني)" />
+  <meta property="og:video" content="${mp4Url}" />
+  <meta property="og:video:type" content="video/mp4" />
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#06091A; color:#F8FAFC; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
+    .card { width:100%; max-width:720px; background:#0B122A; border:1px solid rgba(56,189,248,0.45); border-radius:20px; padding:24px; box-shadow:0 24px 60px rgba(0,0,0,0.65); }
+    .badge { display:inline-block; background:rgba(56,189,248,0.15); color:#38BDF8; border:1px solid rgba(56,189,248,0.4); border-radius:999px; padding:5px 14px; font-size:12px; font-weight:700; margin-bottom:12px; }
+    h1 { margin:0 0 8px; font-size:21px; color:#FFFFFF; }
+    p { margin:0 0 18px; font-size:14px; color:#CBD5E1; line-height:1.6; }
+    video { width:100%; max-height:420px; border-radius:14px; background:#050814; border:1px solid rgba(56,189,248,0.3); display:block; }
+    .actions { display:flex; flex-wrap:wrap; gap:12px; margin-top:18px; align-items:center; }
+    .btn { display:inline-flex; align-items:center; gap:8px; padding:12px 20px; border-radius:12px; font-weight:800; font-size:13px; text-decoration:none; cursor:pointer; }
+    .btn-primary { background:#38BDF8; color:#050814; }
+    .btn-secondary { background:#090E20; color:#F8FAFC; border:1px solid rgba(148,163,184,0.35); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">TRAVIO · فيديو الشعار المتحرك الرسمي (5 ثواني · MP4)</span>
+    <h1>فيديو شعار TRAVIO المتحرك (5 ثواني)</h1>
+    <p>شاهد الفيديو مباشرة أو اضغط زر التنزيل لحفظ ملف MP4 فوراً على جهازك.</p>
+    <video controls autoplay loop playsinline preload="metadata" src="/api/travio-logo-video"></video>
+    <div class="actions">
+      <a class="btn btn-primary" href="${downloadUrl}" download="TRAVIO-Logo-Animated-5s.mp4">تنزيل فيديو TRAVIO الآن (MP4)</a>
+      <a class="btn btn-secondary" href="/">العودة إلى Menu Plus</a>
+    </div>
+  </div>
+</body>
+</html>`);
   });
 
   const renderSinglePromoPageHtml = (origin: string, adNum: 1 | 2) => {

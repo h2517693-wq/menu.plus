@@ -108,8 +108,8 @@ export function LegalPoliciesModal({
                 </li>
                 <li>
                   {isAr
-                    ? 'يُمنح كل حساب مطعم جديد تجربة مجانية 7 أيام (حتى 15 صنفاً)، وعند الاشتراك تتفعل حدود الباقة فوراً لمدة 30 يوماً (شهري) أو 365 يوماً (سنوي).'
-                    : 'Every new account includes a 7-day free trial (15 dishes max); paid subscriptions activate immediately upon payment for 30 days (monthly) or 365 days (annual).'}
+                    ? 'يُمنح كل حساب مطعم جديد تجربة مجانية 7 أيام (حتى 15 صنفاً و 5 أقسام)، وعند الاشتراك تتفعل مزايا الباقة المختارة (الأساسية 30/7، الاحترافية 75/9، وباقة الأعمال بلا حدود خاصة السنوية) فوراً لمدة 30 يوماً (شهري) أو 365 يوماً (سنوي).'
+                    : 'Every new account includes a 7-day free trial (up to 15 dishes & 5 categories); paid plans (Starter 30/7, Pro 75/9, Enterprise unlimited especially Annual) activate immediately upon payment for 30 days (monthly) or 365 days (annual).'}
                 </li>
               </ul>
             </>

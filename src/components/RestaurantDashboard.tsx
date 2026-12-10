@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  ArrowUpDown,
   ArrowUpRight,
   Award,
   Banknote,
@@ -95,6 +96,7 @@ import {
   queueOrderDepartmentPrint,
   releaseTableEarly,
   removeSupervisor,
+  reorderCategories,
   testNetworkPrinter,
   updateCategory,
   updateItem,
@@ -520,17 +522,23 @@ export function RestaurantDashboard({
   const [catFilter, setCatFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Category creation & editing
+  // Category creation, ordering & editing (with explicit delete protection)
   const [newCatName, setNewCatName] = useState('');
   const [newCatNameEn, setNewCatNameEn] = useState('');
   const [newCatDeptId, setNewCatDeptId] = useState('');
+  const [newCatSortOrder, setNewCatSortOrder] = useState('');
   const [catBusy, setCatBusy] = useState(false);
+  const [catOrderBusy, setCatOrderBusy] = useState(false);
+  const [catOrderEditorOpen, setCatOrderEditorOpen] = useState(true);
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [editCatName, setEditCatName] = useState('');
   const [editCatNameEn, setEditCatNameEn] = useState('');
   const [editCatDeptId, setEditCatDeptId] = useState('');
+  const [editCatSortOrder, setEditCatSortOrder] = useState('');
   const [inlineModalCatName, setInlineModalCatName] = useState('');
   const [inlineModalCatBusy, setInlineModalCatBusy] = useState(false);
+  const [confirmDeleteCat, setConfirmDeleteCat] = useState<MenuCategory | null>(null);
+  const [confirmDeleteItemTarget, setConfirmDeleteItemTarget] = useState<MenuItem | null>(null);
 
   // Table creation
   const [newTableNumber, setNewTableNumber] = useState('');
@@ -1156,7 +1164,12 @@ export function RestaurantDashboard({
   const basePlanLimits =
     SUBSCRIPTION_PLANS.find((p) => p.id === effectivePlanId) || SUBSCRIPTION_PLANS[0];
   const effectivePlanLimits = isExpired
-    ? { maxItems: 4, maxCategories: 2, maxBranches: 1, maxTables: 0 }
+    ? {
+        maxItems: FREE_TRIAL_LIMITS.maxItems,
+        maxCategories: FREE_TRIAL_LIMITS.maxCategories,
+        maxBranches: 1,
+        maxTables: 0,
+      }
     : isTrial
     ? FREE_TRIAL_LIMITS
     : basePlanLimits;
@@ -1386,10 +1399,35 @@ export function RestaurantDashboard({
     return [...counts.values()].sort((a, b) => b.qty - a.qty).slice(0, 4);
   }, [orders, isAr]);
 
-  const activeFourItemIds = useMemo(() => {
-    const ordered = [...items.filter((i) => i.available), ...items.filter((i) => !i.available)];
-    return new Set(ordered.slice(0, 4).map((i) => i.id));
-  }, [items]);
+  const sortedCategories = useMemo(
+    () =>
+      [...categories].sort((a, b) => {
+        const diff = (a.sortOrder || 0) - (b.sortOrder || 0);
+        if (diff !== 0) return diff;
+        return a.name.localeCompare(b.name);
+      }),
+    [categories]
+  );
+
+  const activeFreeCategoryIds = useMemo(
+    () => new Set(sortedCategories.slice(0, FREE_TRIAL_LIMITS.maxCategories).map((c) => c.id)),
+    [sortedCategories]
+  );
+
+  const activeFreeItemIds = useMemo(() => {
+    const rankMap = new Map(
+      sortedCategories.slice(0, FREE_TRIAL_LIMITS.maxCategories).map((c, idx) => [c.id, idx])
+    );
+    const eligible = items
+      .filter((it) => it.available && rankMap.has(it.categoryId))
+      .sort((a, b) => {
+        const rankDiff = (rankMap.get(a.categoryId) ?? 999) - (rankMap.get(b.categoryId) ?? 999);
+        if (rankDiff !== 0) return rankDiff;
+        return a.createdAt.localeCompare(b.createdAt);
+      })
+      .slice(0, FREE_TRIAL_LIMITS.maxItems);
+    return new Set(eligible.map((i) => i.id));
+  }, [items, sortedCategories]);
 
   const filteredItems = useMemo(() => {
     const q = (searchQuery || globalSearch).trim().toLowerCase();
@@ -1533,7 +1571,7 @@ export function RestaurantDashboard({
     setEditingItem(null);
     setItemName('');
     setItemNameEn('');
-    setItemCategoryId(categories[0]?.id || '');
+    setItemCategoryId(sortedCategories[0]?.id || categories[0]?.id || '');
     setItemKitchenDepartmentId('');
     setItemDescription('');
     setItemDescriptionEn('');
@@ -1582,42 +1620,47 @@ export function RestaurantDashboard({
     e.preventDefault();
     if (guardExpired() || !newCatName.trim()) return;
     if (categoriesLimitReached) {
-      const nextPlan: PlanId = isTrial
-        ? 'starter'
-        : effectivePlanId === 'starter'
-        ? 'pro'
-        : 'enterprise';
+      const nextPlan: PlanId = isTrial ? 'starter' : effectivePlanId === 'starter' ? 'pro' : 'enterprise';
       requestUpgrade(
         nextPlan,
         `وصلت للحد الأقصى للأقسام (${effectivePlanLimits.maxCategories} أقسام)`,
         `Category Limit Reached (${effectivePlanLimits.maxCategories})`,
         isTrial
-          ? `الخطة المجانية تسمح بـ 5 أقسام كحد أقصى. قم بالترقية للحصول على 7 أقسام (الأساسية) أو 9 أقسام (الاحترافية) أو أقسام لا محدودة (باقة الأعمال).`
-          : effectivePlanId === 'starter'
-          ? `الباقة الأساسية تسمح بـ 7 أقسام كحد أقصى. قم بالترقية للباقة الاحترافية (9 أقسام) أو باقة الأعمال (أقسام لا محدودة).`
-          : `الباقة الاحترافية تسمح بـ 9 أقسام كحد أقصى. قم بالترقية إلى باقة الأعمال ($19.99) للحصول على أقسام لا محدودة.`,
+          ? `الخطة المجانية تسمح بإضافة ${effectivePlanLimits.maxCategories} أقسام و ${effectivePlanLimits.maxItems} صنفاً كحد أقصى (تبقى محفوظة دائماً بدون حذف). اشترك في الباقة الأساسية (7 أقسام و 30 صنفاً) أو الاحترافية (9 أقسام و 75 صنفاً) أو باقة الأعمال السنوية لأقسام وأصناف بلا حدود.`
+          : `أضفت ${sortedCategories.length} من أصل ${effectivePlanLimits.maxCategories} أقسام متاحة في باقتك الحالية (${currentPlan.nameAr}). قم بالترقية إلى ${
+              effectivePlanId === 'starter' ? 'الباقة الاحترافية (9 أقسام) أو باقة الأعمال (بلا حدود)' : 'باقة الأعمال السنوية (أقسام وأصناف بلا حدود)'
+            }.`,
         isTrial
-          ? `Free Trial supports up to 5 categories. Upgrade for 7 (Starter), 9 (Pro), or unlimited (Enterprise).`
-          : effectivePlanId === 'starter'
-          ? `Starter supports up to 7 categories. Upgrade to Pro (9) or Enterprise (unlimited).`
-          : `Pro supports up to 9 categories. Upgrade to Enterprise ($19.99) for unlimited categories.`
+          ? `Free Trial supports up to ${effectivePlanLimits.maxCategories} categories and ${effectivePlanLimits.maxItems} dishes. Subscribe to Starter (7 categories), Pro (9 categories), or Enterprise Annual (unlimited).`
+          : `You have reached the ${effectivePlanLimits.maxCategories}-category limit on ${currentPlan.nameEn}. Upgrade to add more categories (Enterprise Annual is unlimited).`
       );
       return;
     }
     setCatBusy(true);
     setStatusError('');
     try {
+      const parsedOrder = Number(newCatSortOrder);
+      const sortOrderPayload =
+        newCatSortOrder.trim() && Number.isFinite(parsedOrder) && parsedOrder >= 1
+          ? Math.round(parsedOrder)
+          : undefined;
       await createCategory(token, {
         restaurantId: restaurant.id,
         name: newCatName.trim(),
         nameEn: newCatNameEn.trim(),
         kitchenDepartmentId: newCatDeptId || null,
+        sortOrder: sortOrderPayload,
       });
       setNewCatName('');
       setNewCatNameEn('');
       setNewCatDeptId('');
+      setNewCatSortOrder('');
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تمت إضافة القسم بنجاح.' : 'Category added.');
+      showNotice(
+        isAr
+          ? 'تم حفظ القسم وترتيبه بنجاح وسيبقى محفوظاً دائماً ولن يُحذف تلقائياً أبداً.'
+          : 'Category & order saved permanently.'
+      );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر إضافة القسم.');
     } finally {
@@ -1631,17 +1674,24 @@ export function RestaurantDashboard({
     setCatBusy(true);
     setStatusError('');
     try {
+      const parsedOrder = Number(editCatSortOrder);
+      const sortOrderPayload =
+        editCatSortOrder.trim() && Number.isFinite(parsedOrder) && parsedOrder >= 1
+          ? Math.round(parsedOrder)
+          : undefined;
       await updateCategory(token, editingCatId, {
         name: editCatName.trim(),
         nameEn: editCatNameEn.trim(),
         kitchenDepartmentId: editCatDeptId || null,
+        sortOrder: sortOrderPayload,
       });
       setEditingCatId(null);
       setEditCatName('');
       setEditCatNameEn('');
       setEditCatDeptId('');
+      setEditCatSortOrder('');
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تم حفظ تعديل القسم.' : 'Category updated.');
+      showNotice(isAr ? 'تم حفظ تعديل القسم وترتيبه بنجاح.' : 'Category & order saved.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر تعديل القسم.');
     } finally {
@@ -1649,8 +1699,59 @@ export function RestaurantDashboard({
     }
   };
 
+  const handleMoveCategoryToPosition = async (catId: string, position1Based: number) => {
+    if (guardExpired() || catOrderBusy || sortedCategories.length <= 1) return;
+    const currentIndex = sortedCategories.findIndex((c) => c.id === catId);
+    if (currentIndex === -1) return;
+    const clampedTargetIndex = Math.max(
+      0,
+      Math.min(sortedCategories.length - 1, Math.round(position1Based) - 1)
+    );
+    if (clampedTargetIndex === currentIndex) return;
+    const orderedIds = sortedCategories.map((c) => c.id);
+    const [movedId] = orderedIds.splice(currentIndex, 1);
+    orderedIds.splice(clampedTargetIndex, 0, movedId);
+
+    setCatOrderBusy(true);
+    setStatusError('');
+    try {
+      await reorderCategories(token, restaurant.id, orderedIds);
+      await onRefresh(restaurant.id);
+      const movedCat = sortedCategories.find((c) => c.id === catId);
+      showNotice(
+        isAr
+          ? `تم حفظ ترتيب الأقسام: قسم «${movedCat?.name || ''}» أصبح رقم ${
+              clampedTargetIndex + 1
+            } من ${orderedIds.length} وسيظهر بهذا الترتيب للزبائن.`
+          : `Saved category order: "${movedCat?.nameEn || movedCat?.name || ''}" is now #${
+              clampedTargetIndex + 1
+            } of ${orderedIds.length}.`
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حفظ ترتيب الأقسام.');
+    } finally {
+      setCatOrderBusy(false);
+    }
+  };
+
   const handleQuickCreateCategoryInModal = async () => {
     if (guardExpired() || !inlineModalCatName.trim()) return;
+    if (categoriesLimitReached) {
+      const nextPlan: PlanId = isTrial ? 'starter' : effectivePlanId === 'starter' ? 'pro' : 'enterprise';
+      setItemModalOpen(false);
+      requestUpgrade(
+        nextPlan,
+        `وصلت للحد الأقصى للأقسام (${effectivePlanLimits.maxCategories} أقسام)`,
+        `Category Limit Reached (${effectivePlanLimits.maxCategories})`,
+        isTrial
+          ? `الخطة المجانية تسمح بـ ${effectivePlanLimits.maxCategories} أقسام كحد أقصى. اشترك في الباقة الأساسية (7 أقسام) أو الاحترافية (9 أقسام) أو باقة الأعمال السنوية (بلا حدود).`
+          : `أضفت ${sortedCategories.length} من أصل ${effectivePlanLimits.maxCategories} أقسام في باقتك الحالية. قم بالترقية لإضافة المزيد (باقة الأعمال السنوية بلا حدود).`,
+        isTrial
+          ? `Free Trial supports up to ${effectivePlanLimits.maxCategories} categories. Upgrade to Starter (7), Pro (9), or Enterprise Annual (unlimited).`
+          : `You have reached the ${effectivePlanLimits.maxCategories}-category limit on ${currentPlan.nameEn}. Upgrade to add more categories.`
+      );
+      return;
+    }
     setInlineModalCatBusy(true);
     setStatusError('');
     try {
@@ -1669,7 +1770,13 @@ export function RestaurantDashboard({
     }
   };
 
-  const handleDeleteCategory = async (catId: string) => {
+  const requestDeleteCategory = (catId: string) => {
+    if (guardExpired()) return;
+    const found = sortedCategories.find((c) => c.id === catId) || null;
+    if (found) setConfirmDeleteCat(found);
+  };
+
+  const executeDeleteCategory = async (catId: string) => {
     if (guardExpired()) return;
     setCatBusy(true);
     setStatusError('');
@@ -1677,8 +1784,9 @@ export function RestaurantDashboard({
       await deleteCategory(token, catId);
       if (catFilter === catId) setCatFilter('all');
       if (editingCatId === catId) setEditingCatId(null);
+      setConfirmDeleteCat(null);
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تم حذف القسم.' : 'Category removed.');
+      showNotice(isAr ? 'تم حذف القسم بناءً على تأكيدك.' : 'Category removed.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حذف القسم.');
     } finally {
@@ -1762,12 +1870,18 @@ export function RestaurantDashboard({
     }
   };
 
+  const requestDeleteItem = (item: MenuItem) => {
+    if (guardExpired()) return;
+    setConfirmDeleteItemTarget(item);
+  };
+
   const handleDeleteItem = async (itemId: string) => {
     if (guardExpired()) return;
     try {
       await deleteItem(token, itemId);
+      setConfirmDeleteItemTarget(null);
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تم حذف الصنف.' : 'Dish deleted.');
+      showNotice(isAr ? 'تم حذف الصنف بناءً على تأكيدك.' : 'Dish deleted.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حذف الصنف.');
     }
@@ -3592,10 +3706,10 @@ export function RestaurantDashboard({
 
   const faqs = [
     {
-      qAr: 'كيف تعمل الفترة التجريبية المجانية لمدة 7 أيام؟',
-      qEn: 'How does the 7-day free trial work?',
-      aAr: 'يحصل كل مطعم جديد على 7 أيام مجانية بكامل صلاحيات الباقات (أقسام وأصناف وطاولات وطلبات غير محدودة). بعد انتهاء الـ 7 أيام تتوقف التعديلات والطلبات ويبقى 4 أصناف فقط في المنيو العام حتى يتم الاشتراك.',
-      aEn: 'Every new restaurant starts with 7 days of full permissions. Once expired, editing and ordering pause and 4 dishes remain publicly visible until subscribed.',
+      qAr: 'كيف تعمل الفترة التجريبية المجانية لمدة 7 أيام وما حدود الباقات؟',
+      qEn: 'How does the 7-day free trial work and what are the plan limits?',
+      aAr: 'يحصل كل مطعم جديد على 7 أيام مجانية (حتى 15 صنفاً و 5 أقسام و 5 طاولات). وعند الاشتراك: الأساسية ($9.99: 30 صنفاً و 7 أقسام)، الاحترافية ($14.99: 75 صنفاً و 9 أقسام و 20 طاولة)، وباقة الأعمال ($19.99 أو $199.99 سنوياً: أقسام وأصناف وطاولات بلا حدود). جميع أقسامك وأصنافك تبقى محفوظة دائماً ولن تُحذف تلقائياً أبداً.',
+      aEn: 'Every new restaurant starts with a 7-day free trial (up to 15 dishes, 5 categories, 5 tables). Paid plans: Starter (30 dishes / 7 categories), Pro (75 dishes / 9 categories / 20 tables), and Enterprise Monthly/Annual (unlimited dishes, categories & tables). All saved items stay preserved.',
     },
     {
       qAr: 'متى تختفي عبارة «طُوّر بواسطة Menu Plus» من أسفل المنيو؟',
@@ -4212,8 +4326,8 @@ export function RestaurantDashboard({
                     <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
                       <span className="text-red-300 font-semibold">
                         {isAr
-                          ? 'انتهى الاشتراك — تم قفل التعديلات والطلبات والطابعات وربط الـ POS مؤقتاً (جميع بياناتك وطابعاتك وإعدادات الـ POS محفوظة ولن تُحذف) ولا يظهر في المنيو العام سوى 4 أصناف حتى تجديد الاشتراك.'
-                          : 'Subscription expired — editing, ordering, printers, and POS sync are locked while all your dishes, printers, and POS pairing remain safely preserved until renewal.'}
+                          ? `انتهى الاشتراك — يظهر للزبائن حالياً حد الباقة المجانية فقط (${FREE_TRIAL_LIMITS.maxCategories} أقسام بالترتيب و ${FREE_TRIAL_LIMITS.maxItems} صنفاً كحد أقصى) وتم إخفاء الأقسام والأصناف الزائدة وإيقاف الطلبات والطابعات مؤقتاً، بينما تبقى جميع بياناتك محفوظة ولن تُحذف وستعود فوراً عند التجديد.`
+                          : `Subscription expired — customers currently see only the free-tier allowance (${FREE_TRIAL_LIMITS.maxCategories} categories in order & ${FREE_TRIAL_LIMITS.maxItems} dishes max) while extra categories/dishes, ordering, printers, and POS sync are paused without deletion until renewal.`}
                       </span>
                       <button
                         type="button"
@@ -6526,14 +6640,22 @@ export function RestaurantDashboard({
                 <div className="flex flex-wrap items-center gap-5 text-xs">
                   <div>
                     <span className="text-[#A89D8D]">{isAr ? 'الباقة الفعالة:' : 'Active Tier:'} </span>
-                    <span className="font-bold text-[#D4AF6A]">
-                      {isTrial
+                    <span className={`font-bold ${isExpired ? 'text-red-300' : 'text-[#D4AF6A]'}`}>
+                      {isExpired
                         ? isAr
-                          ? 'الخطة المجانية (حتى 15 صنفاً · طابعة الكاشير متاحة مجاناً خلال التجربة)'
-                          : 'Free Trial (15 dishes max · 1 POS Printer Free During Trial)'
+                          ? `منتهي — يظهر للزبائن حد الباقة المجانية فقط (${FREE_TRIAL_LIMITS.maxCategories} أقسام و ${FREE_TRIAL_LIMITS.maxItems} صنفاً) لحين التجديد`
+                          : `Expired — Showing Free Tier cap only (${FREE_TRIAL_LIMITS.maxCategories} categories & ${FREE_TRIAL_LIMITS.maxItems} dishes) until renewal`
+                        : isTrial
+                        ? isAr
+                          ? `الخطة المجانية (حتى ${FREE_TRIAL_LIMITS.maxItems} صنفاً و ${FREE_TRIAL_LIMITS.maxCategories} أقسام)`
+                          : `Free Trial (Up to ${FREE_TRIAL_LIMITS.maxItems} dishes & ${FREE_TRIAL_LIMITS.maxCategories} categories)`
+                        : effectivePlanLimits.maxItems === -1 && effectivePlanLimits.maxCategories === -1
+                        ? isAr
+                          ? `${currentPlan.nameAr}${restaurant.billingCycle === 'annual' ? ' السنوية' : ''} (بلا حدود ∞)`
+                          : `${currentPlan.nameEn}${restaurant.billingCycle === 'annual' ? ' Annual' : ''} (Unlimited ∞)`
                         : isAr
-                        ? currentPlan.nameAr
-                        : currentPlan.nameEn}
+                        ? `${currentPlan.nameAr} (حتى ${effectivePlanLimits.maxItems} صنفاً و ${effectivePlanLimits.maxCategories} أقسام)`
+                        : `${currentPlan.nameEn} (Up to ${effectivePlanLimits.maxItems} dishes & ${effectivePlanLimits.maxCategories} categories)`}
                     </span>
                   </div>
                   <div className="font-mono-tabular">
@@ -6545,11 +6667,11 @@ export function RestaurantDashboard({
                   <div className="font-mono-tabular">
                     <span className="text-[#A89D8D] font-sans">{isAr ? 'الأقسام:' : 'Categories:'} </span>
                     <span className={`font-bold ${categoriesLimitReached ? 'text-amber-300' : 'text-[#F5EFE6]'}`}>
-                      {categories.length} / {effectivePlanLimits.maxCategories === -1 ? '∞' : effectivePlanLimits.maxCategories}
+                      {sortedCategories.length} / {effectivePlanLimits.maxCategories === -1 ? '∞' : effectivePlanLimits.maxCategories}
                     </span>
                   </div>
                 </div>
-                {(itemsLimitReached || categoriesLimitReached || canShowUpgrade) && canShowUpgrade && (
+                {canShowUpgrade && (
                   <button
                     type="button"
                     onClick={() => {
@@ -6564,13 +6686,7 @@ export function RestaurantDashboard({
                     }}
                     className="px-3.5 py-1.5 rounded-xl bg-[#D4AF6A]/15 border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-xs font-bold transition-colors"
                   >
-                    {itemsLimitReached || categoriesLimitReached
-                      ? isAr
-                        ? 'ترقية الباقة لإضافة المزيد'
-                        : 'Upgrade Plan for More'
-                      : isAr
-                      ? 'مقارنة والترقية لباقة أعلى'
-                      : 'Upgrade Plan'}
+                    {isAr ? 'ترقية إلى باقة أعلى / بلا حدود' : 'Upgrade Plan'}
                   </button>
                 )}
               </div>
@@ -6592,8 +6708,35 @@ export function RestaurantDashboard({
                   value={newCatNameEn}
                   onChange={(e) => setNewCatNameEn(e.target.value)}
                   placeholder={isAr ? 'الاسم بالإنجليزية (اختياري)' : 'English name (optional)'}
-                  className="flex-1 min-w-[160px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                  className="flex-1 min-w-[150px] bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                 />
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-[#A89D8D] whitespace-nowrap">
+                    {isAr ? 'رقم الترتيب:' : 'Order #:'}
+                  </span>
+                  <select
+                    value={newCatSortOrder}
+                    onChange={(e) => setNewCatSortOrder(e.target.value)}
+                    className="bg-[#191612] border border-[#2D261E] rounded-xl px-2.5 py-2.5 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  >
+                    <option value="">
+                      {isAr ? `الأخير (${sortedCategories.length + 1})` : `Last (#${sortedCategories.length + 1})`}
+                    </option>
+                    {Array.from({ length: sortedCategories.length + 1 }, (_, i) => i + 1).map((pos) => (
+                      <option key={pos} value={String(pos)}>
+                        {pos === 1
+                          ? isAr
+                            ? '1 (الأول)'
+                            : '1 (First)'
+                          : pos === sortedCategories.length + 1
+                          ? isAr
+                            ? `${pos} (الأخير)`
+                            : `${pos} (Last)`
+                          : String(pos)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 {kitchenDepartments.length > 0 && (
                   <select
                     value={newCatDeptId}
@@ -6611,19 +6754,150 @@ export function RestaurantDashboard({
                 <button
                   type="submit"
                   disabled={catBusy || isExpired}
-                  className="px-4 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] whitespace-nowrap transition-colors disabled:opacity-50"
+                  className={`px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition-colors disabled:opacity-50 ${
+                    categoriesLimitReached
+                      ? 'bg-amber-500/20 border border-amber-500/50 text-amber-200 hover:bg-amber-500/30'
+                      : 'bg-[#D4AF6A] text-[#090807] hover:bg-[#E2C285]'
+                  }`}
                 >
                   {catBusy
                     ? '...'
                     : categoriesLimitReached
                     ? isAr
-                      ? 'الحد الأقصى للأقسام — ترقية'
-                      : 'Limit — Upgrade'
+                      ? `وصلت للحد (${sortedCategories.length}/${effectivePlanLimits.maxCategories}) — ترقية`
+                      : `Limit (${sortedCategories.length}/${effectivePlanLimits.maxCategories}) — Upgrade`
                     : isAr
                     ? 'حفظ وإضافة القسم'
                     : 'Save & Add Category'}
                 </button>
               </form>
+
+              {sortedCategories.length > 0 && (
+                <div className="p-4 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/35 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <ArrowUpDown className="w-4 h-4 text-[#D4AF6A]" />
+                      <div>
+                        <div className="text-xs font-extrabold text-[#F5EFE6]">
+                          {isAr
+                            ? `ترتيب عرض الأقسام في المنيو (من 1 الأول إلى ${sortedCategories.length} الأخير)`
+                            : `Menu Category Display Order (1 First → ${sortedCategories.length} Last)`}
+                        </div>
+                        <p className="text-[11px] text-[#A89D8D]">
+                          {isAr
+                            ? 'اختر رقم كل قسم (1 = أول قسم يظهر للزبون، ...، والأخير في القائمة) أو بدّل بالأسهم ويُحفظ فوراً وبشكل دائم.'
+                            : 'Pick each category position (1..N) or nudge up/down; saved permanently to database & public menu.'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCatOrderEditorOpen((p) => !p)}
+                      className="px-3 py-1.5 rounded-lg border border-[#2D261E] text-[11px] font-bold text-[#D4AF6A] hover:border-[#D4AF6A]"
+                    >
+                      {catOrderEditorOpen
+                        ? isAr
+                          ? 'إخفاء جدول الترتيب'
+                          : 'Hide Order Panel'
+                        : isAr
+                        ? 'عرض وتعديل الترتيب (1..N)'
+                        : 'Edit Order (1..N)'}
+                    </button>
+                  </div>
+
+                  {catOrderEditorOpen && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+                      {sortedCategories.map((cat, idx) => {
+                        const pos = idx + 1;
+                        const catItemCount = items.filter((it) => it.categoryId === cat.id).length;
+                        const catHiddenByExpiry = isExpired && !activeFreeCategoryIds.has(cat.id);
+                        return (
+                          <div
+                            key={`ord_${cat.id}`}
+                            className={`flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border ${
+                              catHiddenByExpiry ? 'border-red-500/35 opacity-60' : 'border-[#2D261E]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-[#D4AF6A]/15 border border-[#D4AF6A]/45 text-[#D4AF6A] text-xs font-extrabold font-mono-tabular flex items-center justify-center shrink-0">
+                                {pos}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#F5EFE6] truncate flex items-center gap-1.5">
+                                  <span className="truncate">{isAr ? cat.name : cat.nameEn}</span>
+                                  {catHiddenByExpiry && (
+                                    <span className="shrink-0 text-[9px] px-1.5 py-0.5 rounded bg-red-950/70 border border-red-500/40 text-red-300">
+                                      {isAr ? 'مخفي' : 'Hidden'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-[#A89D8D]">
+                                  {pos === 1
+                                    ? isAr
+                                      ? 'الأول في المنيو'
+                                      : 'First'
+                                    : pos === sortedCategories.length
+                                    ? isAr
+                                      ? 'الأخير في المنيو'
+                                      : 'Last'
+                                    : isAr
+                                    ? `الترتيب رقم ${pos}`
+                                    : `Position #${pos}`}{' '}
+                                  · {catItemCount} {isAr ? 'صنف' : 'items'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <select
+                                aria-label={isAr ? `ترتيب ${cat.name}` : `Order ${cat.nameEn}`}
+                                disabled={catOrderBusy || isExpired || sortedCategories.length <= 1}
+                                value={String(pos)}
+                                onChange={(e) => handleMoveCategoryToPosition(cat.id, Number(e.target.value))}
+                                className="bg-[#090807] border border-[#2D261E] rounded-lg px-2 py-1 text-xs font-mono-tabular font-bold text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A] disabled:opacity-45"
+                              >
+                                {sortedCategories.map((_, optIdx) => {
+                                  const optNum = optIdx + 1;
+                                  return (
+                                    <option key={optNum} value={String(optNum)}>
+                                      {optNum === 1
+                                        ? isAr
+                                          ? '1 (أول)'
+                                          : '#1'
+                                        : optNum === sortedCategories.length
+                                        ? isAr
+                                          ? `${optNum} (أخير)`
+                                          : `#${optNum} Last`
+                                        : `#${optNum}`}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={catOrderBusy || isExpired || idx === 0}
+                                onClick={() => handleMoveCategoryToPosition(cat.id, pos - 1)}
+                                title={isAr ? 'تقديم للأعلى' : 'Move up'}
+                                className="p-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-[#A89D8D] hover:text-[#D4AF6A] disabled:opacity-30"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={catOrderBusy || isExpired || idx === sortedCategories.length - 1}
+                                onClick={() => handleMoveCategoryToPosition(cat.id, pos + 1)}
+                                title={isAr ? 'تأخير للأسفل' : 'Move down'}
+                                className="p-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-[#A89D8D] hover:text-[#D4AF6A] disabled:opacity-30"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {editingCatId && (
                 <form
@@ -6648,6 +6922,19 @@ export function RestaurantDashboard({
                     placeholder={isAr ? 'الاسم بالإنجليزية' : 'English Name'}
                     className="flex-1 min-w-[150px] bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
                   />
+                  <select
+                    value={editCatSortOrder}
+                    onChange={(e) => setEditCatSortOrder(e.target.value)}
+                    className="bg-[#12100E] border border-[#2D261E] rounded-xl px-2.5 py-2 text-xs font-mono-tabular text-[#D4AF6A] focus:outline-none focus:border-[#D4AF6A]"
+                  >
+                    {Array.from({ length: Math.max(1, sortedCategories.length) }, (_, i) => i + 1).map(
+                      (pos) => (
+                        <option key={pos} value={String(pos)}>
+                          {isAr ? `الترتيب #${pos}` : `Order #${pos}`}
+                        </option>
+                      )
+                    )}
+                  </select>
                   {kitchenDepartments.length > 0 && (
                     <select
                       value={editCatDeptId}
@@ -6673,7 +6960,7 @@ export function RestaurantDashboard({
                     <button
                       type="button"
                       disabled={catBusy || isExpired}
-                      onClick={() => handleDeleteCategory(editingCatId)}
+                      onClick={() => requestDeleteCategory(editingCatId)}
                       className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-bold hover:bg-red-900/60 disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -6703,34 +6990,48 @@ export function RestaurantDashboard({
                   >
                     {isAr ? `الكل (${items.length})` : `All (${items.length})`}
                   </button>
-                  {categories.map((cat) => (
-                    <div
-                      key={cat.id}
-                      className={`inline-flex items-center rounded-xl border overflow-hidden ${
-                        catFilter === cat.id
-                          ? 'border-[#D4AF6A] bg-[#D4AF6A]/15'
-                          : 'border-[#2D261E] bg-[#12100E]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setCatFilter(cat.id)}
-                        className={`px-3 py-2 text-xs font-semibold whitespace-nowrap ${
-                          catFilter === cat.id ? 'text-[#D4AF6A] font-bold' : 'text-[#E6DCCB]'
+                  {sortedCategories.map((cat, idx) => {
+                    const catHiddenByExpiry = isExpired && !activeFreeCategoryIds.has(cat.id);
+                    return (
+                      <div
+                        key={cat.id}
+                        className={`inline-flex items-center rounded-xl border overflow-hidden ${
+                          catHiddenByExpiry ? 'opacity-55 border-red-500/35 bg-[#12100E]' : ''
+                        } ${
+                          !catHiddenByExpiry && catFilter === cat.id
+                            ? 'border-[#D4AF6A] bg-[#D4AF6A]/15'
+                            : !catHiddenByExpiry
+                            ? 'border-[#2D261E] bg-[#12100E]'
+                            : ''
                         }`}
                       >
-                        <span>{isAr ? cat.name : cat.nameEn}</span>
-                        {cat.kitchenDepartmentId && (() => {
-                          const linkedDept = kitchenDepartments.find(
-                            (d) => d.id === cat.kitchenDepartmentId
-                          );
-                          return linkedDept ? (
-                            <span className="ms-1.5 px-1.5 py-0.5 rounded bg-[#191612] border border-[#D4AF6A]/35 text-[10px] text-[#D4AF6A]">
-                              {isAr ? linkedDept.name : linkedDept.nameEn}
+                        <button
+                          type="button"
+                          onClick={() => setCatFilter(cat.id)}
+                          className={`px-3 py-2 text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 ${
+                            catFilter === cat.id ? 'text-[#D4AF6A] font-bold' : 'text-[#E6DCCB]'
+                          }`}
+                        >
+                          <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-[#090807] border border-[#2D261E] text-[#D4AF6A]">
+                            #{idx + 1}
+                          </span>
+                          <span>{isAr ? cat.name : cat.nameEn}</span>
+                          {catHiddenByExpiry && (
+                            <span className="px-1.5 py-0.5 rounded bg-red-950/70 border border-red-500/40 text-[9px] text-red-300 font-bold">
+                              {isAr ? 'مخفي لحين التجديد' : 'Hidden'}
                             </span>
-                          ) : null;
-                        })()}
-                      </button>
+                          )}
+                          {cat.kitchenDepartmentId && (() => {
+                            const linkedDept = kitchenDepartments.find(
+                              (d) => d.id === cat.kitchenDepartmentId
+                            );
+                            return linkedDept ? (
+                              <span className="ms-1 px-1.5 py-0.5 rounded bg-[#191612] border border-[#D4AF6A]/35 text-[10px] text-[#D4AF6A]">
+                                {isAr ? linkedDept.name : linkedDept.nameEn}
+                              </span>
+                            ) : null;
+                          })()}
+                        </button>
                       <button
                         type="button"
                         disabled={isExpired || catBusy}
@@ -6739,24 +7040,26 @@ export function RestaurantDashboard({
                           setEditCatName(cat.name);
                           setEditCatNameEn(cat.nameEn || '');
                           setEditCatDeptId(cat.kitchenDepartmentId || '');
+                          setEditCatSortOrder(String(idx + 1));
                         }}
                         title={isAr ? 'تعديل القسم' : 'Edit category'}
                         className="px-2 py-2 text-[#A89D8D] hover:text-[#D4AF6A] border-s border-[#2D261E] disabled:opacity-40"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        disabled={isExpired || catBusy}
-                        onClick={() => handleDeleteCategory(cat.id)}
-                        title={isAr ? 'حذف القسم' : 'Delete category'}
-                        className="inline-flex items-center gap-1 px-2.5 py-2 text-red-400 hover:bg-red-950/60 border-s border-[#2D261E] text-[11px] font-bold disabled:opacity-40"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'حذف' : 'Delete'}</span>
-                      </button>
-                    </div>
-                  ))}
+                        <button
+                          type="button"
+                          disabled={isExpired || catBusy}
+                          onClick={() => requestDeleteCategory(cat.id)}
+                          title={isAr ? 'حذف القسم' : 'Delete category'}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 text-red-400 hover:bg-red-950/60 border-s border-[#2D261E] text-[11px] font-bold disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'حذف' : 'Delete'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="relative md:w-64 shrink-0">
@@ -6791,12 +7094,12 @@ export function RestaurantDashboard({
                   <div className="grid grid-cols-1 gap-3 md:hidden">
                     {filteredItems.map((item) => {
                       const cat = categories.find((c) => c.id === item.categoryId);
-                      const hiddenByExpiry = isExpired && !activeFourItemIds.has(item.id);
+                      const hiddenByExpiry = isExpired && !activeFreeItemIds.has(item.id);
                       return (
                         <div
                           key={`m_${item.id}`}
-                          className={`p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-3 ${
-                            hiddenByExpiry ? 'opacity-50' : ''
+                          className={`p-4 rounded-2xl bg-[#12100E] border space-y-3 ${
+                            hiddenByExpiry ? 'opacity-60 border-red-500/35' : 'border-[#2D261E]'
                           }`}
                         >
                           <div className="flex items-start gap-3">
@@ -6820,8 +7123,13 @@ export function RestaurantDashboard({
                                   {item.discountedPrice.toFixed(2)}
                                 </div>
                               </div>
-                              <div className="text-[11px] text-[#A89D8D] mt-0.5">
-                                {cat ? (isAr ? cat.name : cat.nameEn) : '—'}
+                              <div className="text-[11px] text-[#A89D8D] mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <span>{cat ? (isAr ? cat.name : cat.nameEn) : '—'}</span>
+                                {hiddenByExpiry && (
+                                  <span className="px-1.5 py-0.5 rounded bg-red-950/70 border border-red-500/40 text-[10px] font-bold text-red-300">
+                                    {isAr ? 'مخفي لحين التجديد' : 'Hidden until renewal'}
+                                  </span>
+                                )}
                               </div>
                               {(isAr ? item.description : item.descriptionEn || item.description) && (
                                 <p className="text-xs text-[#A89D8D] line-clamp-2 mt-1">
@@ -6864,7 +7172,7 @@ export function RestaurantDashboard({
                               <button
                                 type="button"
                                 disabled={isExpired}
-                                onClick={() => handleDeleteItem(item.id)}
+                                onClick={() => requestDeleteItem(item)}
                                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-bold"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -6903,12 +7211,12 @@ export function RestaurantDashboard({
                       <tbody className="divide-y divide-[#2D261E] text-sm">
                         {filteredItems.map((item) => {
                           const cat = categories.find((c) => c.id === item.categoryId);
-                          const hiddenByExpiry = isExpired && !activeFourItemIds.has(item.id);
+                          const hiddenByExpiry = isExpired && !activeFreeItemIds.has(item.id);
                           return (
                             <tr
                               key={item.id}
                               className={`hover:bg-[#191612]/60 transition-colors ${
-                                hiddenByExpiry ? 'opacity-50' : ''
+                                hiddenByExpiry ? 'opacity-55' : ''
                               }`}
                             >
                               <td className="py-3.5 px-4">
@@ -6987,7 +7295,7 @@ export function RestaurantDashboard({
                               <td className="py-3.5 px-4 whitespace-nowrap">
                                 {hiddenByExpiry ? (
                                   <span className="text-xs font-semibold text-red-400">
-                                    {isAr ? 'مخفي (انتهت التجربة)' : 'Hidden (Trial Ended)'}
+                                    {isAr ? 'مخفي لحين التجديد' : 'Hidden until renewal'}
                                   </span>
                                 ) : (
                                   <button
@@ -7039,7 +7347,7 @@ export function RestaurantDashboard({
                                   <button
                                     type="button"
                                     disabled={isExpired}
-                                    onClick={() => handleDeleteItem(item.id)}
+                                    onClick={() => requestDeleteItem(item)}
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-300 bg-red-950/50 border border-red-500/35 hover:bg-red-900/70 transition-colors disabled:opacity-40"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -8548,8 +8856,8 @@ export function RestaurantDashboard({
                   <p className="text-xs text-[#A89D8D] leading-relaxed">
                     {isTrial
                       ? isAr
-                        ? 'تسجيل طابعات الكاشير وأقسام المطبخ والطباعة التلقائية متاح فور الاشتراك في أي باقة — الأساسية ($9.99: طابعة كاشير واحدة وحتى 30 صنفاً) أو الاحترافية ($14.99: عدة طابعات وأقسام مطبخ + POS) أو الأعمال ($19.99: غير محدود + 15 فرعاً).'
-                        : 'Thermal POS printer registration & auto-printing unlock immediately upon subscribing to Starter ($9.99: 1 printer, 30 dishes), Pro ($14.99: multi-printer + kitchen routing + POS), or Enterprise ($19.99: unlimited).'
+                        ? 'تسجيل طابعات الكاشير وأقسام المطبخ والطباعة التلقائية متاح فور الاشتراك في أي باقة — الأساسية ($9.99: طابعة كاشير واحدة، 30 صنفاً و 7 أقسام) أو الاحترافية ($14.99: عدة طابعات + POS، 75 صنفاً و 9 أقسام) أو الأعمال ($19.99 / $199.99 سنوياً: بلا حدود + 15 فرعاً).'
+                        : 'Thermal POS printer registration & auto-printing unlock immediately upon subscribing to Starter ($9.99: 1 printer, 30 dishes, 7 categories), Pro ($14.99: multi-printer + POS, 75 dishes, 9 categories), or Enterprise ($19.99 / $199.99 annual: unlimited).'
                       : isAr
                       ? 'كل الطابعات وأقسام المطبخ ورمز الربط السحابي التي قمت بإعدادها محفوظة بالكامل ولن تُحذف. فور تجديد اشتراكك ستعود الطابعات للعمل تلقائياً دون أي إعادة ربط.'
                       : 'All printers, kitchen departments, and cloud bridge tokens you configured remain completely intact. Renew your subscription to resume auto-printing immediately without re-pairing.'}
@@ -12816,9 +13124,9 @@ export function RestaurantDashboard({
                     onChange={(e) => setItemCategoryId(e.target.value)}
                     className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
                   >
-                    {categories.map((cat) => (
+                    {sortedCategories.map((cat, idx) => (
                       <option key={cat.id} value={cat.id}>
-                        {isAr ? cat.name : cat.nameEn}
+                        #{idx + 1} · {isAr ? cat.name : cat.nameEn}
                       </option>
                     ))}
                   </select>
@@ -13125,9 +13433,10 @@ export function RestaurantDashboard({
                   <button
                     type="button"
                     disabled={itemBusy || isExpired}
-                    onClick={async () => {
-                      await handleDeleteItem(editingItem.id);
+                    onClick={() => {
+                      const target = editingItem;
                       setItemModalOpen(false);
+                      requestDeleteItem(target);
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-bold hover:bg-red-900/70 disabled:opacity-50"
                   >
@@ -13583,6 +13892,113 @@ export function RestaurantDashboard({
                 className="py-2.5 px-4 rounded-xl border border-[#2D261E] text-xs font-semibold text-[#A89D8D] hover:text-[#F5EFE6]"
               >
                 {isAr ? 'لاحقاً' : 'Later'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Confirmation Modal before Deleting any Category */}
+      {confirmDeleteCat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 no-print">
+          <div className="w-full max-w-md bg-[#12100E] border border-red-500/50 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-bold">
+                  {isAr ? 'تأكيد حذف القسم يدوياً' : 'Confirm Category Deletion'}
+                </span>
+                <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                  {isAr
+                    ? `هل أنت متأكد من حذف قسم «${confirmDeleteCat.name}»؟`
+                    : `Delete category "${confirmDeleteCat.nameEn || confirmDeleteCat.name}"?`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteCat(null)}
+                className="p-1 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#E6DCCB] leading-relaxed">
+              {isAr
+                ? `يحتوي هذا القسم على (${
+                    items.filter((it) => it.categoryId === confirmDeleteCat.id).length
+                  }) صنف. لن يتم حذف أي قسم إلا عند الضغط على «نعم، احذف القسم نهائياً».`
+                : `This category contains ${
+                    items.filter((it) => it.categoryId === confirmDeleteCat.id).length
+                  } dish(es). Nothing is deleted unless you confirm below.`}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={catBusy}
+                onClick={() => executeDeleteCategory(confirmDeleteCat.id)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-red-600 text-white text-xs font-extrabold hover:bg-red-500 disabled:opacity-50"
+              >
+                {catBusy
+                  ? '...'
+                  : isAr
+                  ? 'نعم، احذف القسم نهائياً'
+                  : 'Yes, Delete Permanently'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteCat(null)}
+                className="py-2.5 px-4 rounded-xl border border-[#2D261E] text-xs font-semibold text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                {isAr ? 'إلغاء والاحتفاظ بالقسم' : 'Keep Category'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Confirmation Modal before Deleting any Dish */}
+      {confirmDeleteItemTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 no-print">
+          <div className="w-full max-w-md bg-[#12100E] border border-red-500/50 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-bold">
+                  {isAr ? 'تأكيد حذف الصنف يدوياً' : 'Confirm Dish Deletion'}
+                </span>
+                <h3 className="text-base font-extrabold text-[#F5EFE6]">
+                  {isAr
+                    ? `هل تريد حذف صنف «${confirmDeleteItemTarget.name}»؟`
+                    : `Delete dish "${confirmDeleteItemTarget.nameEn || confirmDeleteItemTarget.name}"?`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteItemTarget(null)}
+                className="p-1 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#E6DCCB] leading-relaxed">
+              {isAr
+                ? 'لضمان عدم ضياع أي صنف بالخطأ، لن يُحذف هذا الطبق إلا بعد تأكيدك هنا.'
+                : 'To prevent accidental menu loss, this dish will only be deleted after your confirmation.'}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleDeleteItem(confirmDeleteItemTarget.id)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-red-600 text-white text-xs font-extrabold hover:bg-red-500"
+              >
+                {isAr ? 'نعم، احذف الصنف' : 'Yes, Delete Dish'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteItemTarget(null)}
+                className="py-2.5 px-4 rounded-xl border border-[#2D261E] text-xs font-semibold text-[#A89D8D] hover:text-[#F5EFE6]"
+              >
+                {isAr ? 'إلغاء والاحتفاظ بالصنف' : 'Keep Dish'}
               </button>
             </div>
           </div>

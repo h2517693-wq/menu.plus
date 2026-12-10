@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Banknote,
   BellRing,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clock,
+  Copy,
   CreditCard,
+  Download,
   ExternalLink,
   FileDown,
   Flame,
@@ -21,6 +25,7 @@ import {
   Minus,
   Phone,
   Plus,
+  QrCode,
   Search,
   Send,
   ShoppingBag,
@@ -43,6 +48,7 @@ import {
   submitTableReservation,
 } from '../lib/api';
 import { downloadReservationPdf } from '../lib/pdfExport';
+import { FREE_TRIAL_LIMITS } from '../types';
 import type {
   AccentTheme,
   CustomerOrder,
@@ -297,8 +303,12 @@ export function PublicMenuView({
   const [reviews, setReviews] = useState<CustomerReview[]>([]);
   const [foodFaqs, setFoodFaqs] = useState<FoodFaqItem[]>([]);
   const [menuLimited, setMenuLimited] = useState(false);
+  const [hiddenCategoriesCount, setHiddenCategoriesCount] = useState(0);
+  const [hiddenItemsCount, setHiddenItemsCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [menuQrDataUrl, setMenuQrDataUrl] = useState('');
+  const [copiedMenuLink, setCopiedMenuLink] = useState(false);
 
   // Customer Reviews & Food FAQs interactive form state
   const [reviewName, setReviewName] = useState('');
@@ -443,6 +453,8 @@ export function PublicMenuView({
           setOpenFaqId((prev) => prev || res.foodFaqs![0].id);
         }
         setMenuLimited(Boolean(res.menuLimited));
+        setHiddenCategoriesCount(Number(res.hiddenCategoriesCount) || 0);
+        setHiddenItemsCount(Number(res.hiddenItemsCount) || 0);
         if (res.menuLimited) {
           setSectionMode('menu');
         }
@@ -483,19 +495,64 @@ export function PublicMenuView({
     ? 'bg-white border-neutral-300 text-neutral-900'
     : 'bg-[#12100E] border-[#29231B] text-[#F5EFE6]';
 
+  const publicMenuUrl =
+    typeof window !== 'undefined' && restaurant?.slug
+      ? `${window.location.origin}/${encodeURIComponent(restaurant.slug)}`
+      : '';
+
+  useEffect(() => {
+    if (!publicMenuUrl) {
+      setMenuQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(publicMenuUrl, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#090807', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setMenuQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setMenuQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [publicMenuUrl]);
+
+  const sortedCategories = useMemo(
+    () =>
+      [...categories].sort((a, b) => {
+        const diff = (a.sortOrder || 0) - (b.sortOrder || 0);
+        if (diff !== 0) return diff;
+        return a.name.localeCompare(b.name);
+      }),
+    [categories]
+  );
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
-      if (selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.nameEn.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q) ||
-        (item.descriptionEn || '').toLowerCase().includes(q)
-      );
-    });
-  }, [items, selectedCategory, search]);
+    const orderIndex = new Map(sortedCategories.map((c, idx) => [c.id, idx]));
+    return items
+      .filter((item) => {
+        if (selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
+        if (!q) return true;
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.nameEn.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q) ||
+          (item.descriptionEn || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const oa = orderIndex.get(a.categoryId) ?? 999999;
+        const ob = orderIndex.get(b.categoryId) ?? 999999;
+        return oa - ob;
+      });
+  }, [items, sortedCategories, selectedCategory, search]);
 
   const cartSummary = useMemo(() => {
     let count = 0;
@@ -912,7 +969,7 @@ export function PublicMenuView({
               >
                 {isAr ? 'الكل' : 'All'}
               </button>
-              {categories.map((cat) => (
+              {sortedCategories.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
@@ -932,10 +989,18 @@ export function PublicMenuView({
       {/* Main Viewport: Menu OR Table Reservation */}
       <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 no-print space-y-6">
         {menuLimited && (
-          <div className={`p-4 rounded-xl border ${theme.border} text-xs ${surfaceCard}`}>
+          <div className={`p-4 rounded-xl border ${theme.border} text-xs leading-relaxed ${surfaceCard}`}>
             {isAr
-              ? 'تنبيه: انتهت الفترة التجريبية لهذا المطعم — يتم عرض 4 أصناف فقط وتوقفت الطلبات والحجوزات مؤقتاً لحين تجديد الاشتراك.'
-              : 'Notice: This restaurant’s free trial has ended — only 4 dishes are currently shown and ordering is temporarily paused.'}
+              ? `تنبيه: انتهى اشتراك هذا المطعم مؤقتاً — يتم حالياً عرض حدود الباقة المجانية فقط (بحد أقصى ${FREE_TRIAL_LIMITS.maxCategories} أقسام و ${FREE_TRIAL_LIMITS.maxItems} صنفاً بالترتيب)${
+                  hiddenCategoriesCount > 0 || hiddenItemsCount > 0
+                    ? ` وإخفاء ${hiddenCategoriesCount} قسم و ${hiddenItemsCount} صنف إضافي`
+                    : ''
+                }، وتوقفت الطلبات والحجوزات مؤقتاً لحين تجديد الاشتراك.`
+              : `Notice: This restaurant’s subscription has ended — only the free-tier allowance (up to ${FREE_TRIAL_LIMITS.maxCategories} categories and ${FREE_TRIAL_LIMITS.maxItems} dishes in order)${
+                  hiddenCategoriesCount > 0 || hiddenItemsCount > 0
+                    ? ` is visible (${hiddenCategoriesCount} extra categories & ${hiddenItemsCount} dishes hidden)`
+                    : ''
+                } while ordering and reservations are paused until renewal.`}
           </div>
         )}
 
@@ -1870,161 +1935,238 @@ export function PublicMenuView({
         </div>
       )}
 
-      {/* Bottom Restaurant Story, Address, Contact & Social Links Section */}
-      {hasRestaurantInfoCard && (
-        <section className={`max-w-5xl mx-auto px-4 sm:px-6 pb-8 pt-4 no-print`}>
-          <div className={`p-6 rounded-2xl border space-y-5 ${surfaceCard}`}>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {(restaurant.aboutText || restaurant.tagline) && (
-                <div className="space-y-1.5">
+      {/* Bottom Restaurant Story, Address, Contact, Social Links & Menu QR Code Section */}
+      <section className={`max-w-5xl mx-auto px-4 sm:px-6 pb-8 pt-4 no-print`}>
+        <div className={`p-6 rounded-2xl border space-y-5 ${surfaceCard}`}>
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+            {(hasRestaurantInfoCard || restaurant.tagline) ? (
+              <div className="md:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-5">
+                {(restaurant.aboutText || restaurant.tagline) && (
+                  <div className="space-y-1.5">
+                    <h2 className="text-sm font-bold" style={customTextStyle}>
+                      {isAr ? `نبذة عن ${restaurant.name}` : `About ${restaurant.nameEn}`}
+                    </h2>
+                    <p className={`text-xs leading-relaxed ${subText}`} style={customDescStyle}>
+                      {restaurant.aboutText || restaurant.tagline}
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-2.5 text-xs">
                   <h2 className="text-sm font-bold" style={customTextStyle}>
-                    {isAr ? `نبذة عن ${restaurant.name}` : `About ${restaurant.nameEn}`}
+                    {isAr ? 'بيانات التواصل والموقع وساعات العمل' : 'Contact, Location & Hours'}
                   </h2>
-                  <p className={`text-xs leading-relaxed ${subText}`} style={customDescStyle}>
-                    {restaurant.aboutText || restaurant.tagline}
-                  </p>
+                  {restaurant.address && (
+                    <div className={`flex items-start gap-2 ${subText}`} style={customDescStyle}>
+                      <MapPin className={`w-4 h-4 shrink-0 mt-0.5 ${theme.text}`} />
+                      <span>{restaurant.address}</span>
+                    </div>
+                  )}
+                  {restaurantMapHref && (
+                    <div>
+                      <a
+                        href={restaurantMapHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${theme.border} ${theme.bgSoft}`}
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'فتح موقع المطعم على الخريطة (GPS)' : 'Open Restaurant on Maps'}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
+                  {restaurant.phone && (
+                    <div className={`flex items-center gap-2 ${subText}`}>
+                      <Phone className={`w-4 h-4 shrink-0 ${theme.text}`} />
+                      <a href={`tel:${restaurant.phone}`} dir="ltr" className="font-mono-tabular hover:underline">
+                        {restaurant.phone}
+                      </a>
+                    </div>
+                  )}
+                  {restaurant.email && (
+                    <div className={`flex items-center gap-2 ${subText}`}>
+                      <Mail className={`w-4 h-4 shrink-0 ${theme.text}`} />
+                      <a href={`mailto:${restaurant.email}`} dir="ltr" className="hover:underline">
+                        {restaurant.email}
+                      </a>
+                    </div>
+                  )}
+                  {restaurant.workingHours && (
+                    <div className={`flex items-center gap-2 ${subText}`} style={customDescStyle}>
+                      <Clock className={`w-4 h-4 shrink-0 ${theme.text}`} />
+                      <span>{restaurant.workingHours}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="md:col-span-8 space-y-2">
+                <h2 className="text-sm font-bold" style={customTextStyle}>
+                  {isAr ? restaurant.name : restaurant.nameEn || restaurant.name}
+                </h2>
+                <p className={`text-xs leading-relaxed ${subText}`} style={customDescStyle}>
+                  {isAr
+                    ? 'امسح باركود المنيو أو شارك الرابط للوصول السريع إلى قائمة الطعام والطلب مباشرة.'
+                    : 'Scan or share the menu QR code to open the menu and order anytime.'}
+                </p>
+              </div>
+            )}
+
+            {/* Medium Menu QR Barcode Block at Contact & Restaurant Footer */}
+            <div className={`md:col-span-4 flex flex-col items-center text-center p-4 rounded-2xl border ${borderLine} ${isLight ? 'bg-neutral-50/90' : 'bg-[#090807]/85'}`}>
+              <div className={`inline-flex items-center gap-1.5 text-xs font-extrabold mb-2.5 ${theme.text}`}>
+                <QrCode className="w-4 h-4" />
+                <span>{isAr ? 'باركود المنيو للطلب والمشاركة' : 'Menu QR Code'}</span>
+              </div>
+              {menuQrDataUrl ? (
+                <div className="p-2.5 rounded-2xl bg-white border-2 border-[#D4AF6A]/55 shadow-md">
+                  <img
+                    src={menuQrDataUrl}
+                    alt={`${restaurant.name} QR Code`}
+                    className="w-36 h-36 sm:w-40 sm:h-40 object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-2xl border border-dashed border-[#D4AF6A]/40 flex items-center justify-center text-xs text-[#A89D8D]">
+                  QR...
                 </div>
               )}
-
-              <div className="space-y-2.5 text-xs">
-                <h2 className="text-sm font-bold" style={customTextStyle}>
-                  {isAr ? 'بيانات التواصل والموقع وساعات العمل' : 'Contact, Location & Hours'}
-                </h2>
-                {restaurant.address && (
-                  <div className={`flex items-start gap-2 ${subText}`} style={customDescStyle}>
-                    <MapPin className={`w-4 h-4 shrink-0 mt-0.5 ${theme.text}`} />
-                    <span>{restaurant.address}</span>
-                  </div>
+              <p className={`text-[11px] mt-2 font-semibold ${subText}`}>
+                {isAr
+                  ? `وجّه الكاميرا لفتح منيو «${restaurant.name}»`
+                  : `Scan to open ${restaurant.nameEn || restaurant.name}`}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 mt-2.5">
+                {publicMenuUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(publicMenuUrl).catch(() => undefined);
+                      setCopiedMenuLink(true);
+                      setTimeout(() => setCopiedMenuLink(false), 2000);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${borderLine} hover:border-[#D4AF6A]`}
+                  >
+                    {copiedMenuLink ? (
+                      <Check className="w-3 h-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>
+                      {copiedMenuLink
+                        ? isAr
+                          ? 'تم النسخ'
+                          : 'Copied'
+                        : isAr
+                        ? 'نسخ الرابط'
+                        : 'Copy Link'}
+                    </span>
+                  </button>
                 )}
-                {restaurantMapHref && (
-                  <div>
-                    <a
-                      href={restaurantMapHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${theme.border} ${theme.bgSoft}`}
-                    >
-                      <MapPin className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'فتح موقع المطعم على الخريطة (GPS)' : 'Open Restaurant on Maps'}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                )}
-                {restaurant.phone && (
-                  <div className={`flex items-center gap-2 ${subText}`}>
-                    <Phone className={`w-4 h-4 shrink-0 ${theme.text}`} />
-                    <a href={`tel:${restaurant.phone}`} dir="ltr" className="font-mono-tabular hover:underline">
-                      {restaurant.phone}
-                    </a>
-                  </div>
-                )}
-                {restaurant.email && (
-                  <div className={`flex items-center gap-2 ${subText}`}>
-                    <Mail className={`w-4 h-4 shrink-0 ${theme.text}`} />
-                    <a href={`mailto:${restaurant.email}`} dir="ltr" className="hover:underline">
-                      {restaurant.email}
-                    </a>
-                  </div>
-                )}
-                {restaurant.workingHours && (
-                  <div className={`flex items-center gap-2 ${subText}`} style={customDescStyle}>
-                    <Clock className={`w-4 h-4 shrink-0 ${theme.text}`} />
-                    <span>{restaurant.workingHours}</span>
-                  </div>
+                {menuQrDataUrl && (
+                  <a
+                    href={menuQrDataUrl}
+                    download={`menu-qr-${restaurant.slug}.png`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${theme.primary}`}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>{isAr ? 'حفظ QR' : 'Save QR'}</span>
+                  </a>
                 )}
               </div>
             </div>
-
-            {hasAnySocial && (
-              <div className={`pt-4 border-t ${borderLine} space-y-2.5`}>
-                <div className="text-xs font-bold" style={customTextStyle}>
-                  {isAr ? 'للتواصل مع المطعم ومتابعة حساباتنا' : 'Contact & Follow Us'}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {waDigits && (
-                    <a
-                      href={`https://wa.me/${waDigits}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="WhatsApp"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#16A34A] text-white text-xs font-bold hover:bg-[#15803D]"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'واتساب المطعم (للتواصل)' : 'Restaurant WhatsApp'}</span>
-                    </a>
-                  )}
-                  {social.instagram && (
-                    <a
-                      href={social.instagram}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
-                    >
-                      <Instagram className="w-3.5 h-3.5 text-pink-500" />
-                      <span>Instagram</span>
-                    </a>
-                  )}
-                  {social.tiktok && (
-                    <a
-                      href={social.tiktok}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
-                    >
-                      <span className="font-bold">♪</span>
-                      <span>TikTok</span>
-                    </a>
-                  )}
-                  {social.snapchat && (
-                    <a
-                      href={social.snapchat}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
-                    >
-                      <span className="font-bold text-amber-400">👻</span>
-                      <span>Snapchat</span>
-                    </a>
-                  )}
-                  {social.facebook && (
-                    <a
-                      href={social.facebook}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
-                    >
-                      <span className="font-bold text-blue-500">f</span>
-                      <span>Facebook</span>
-                    </a>
-                  )}
-                  {social.x && (
-                    <a
-                      href={social.x}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
-                    >
-                      <span className="font-bold">𝕏</span>
-                      <span>X</span>
-                    </a>
-                  )}
-                  {social.telegram && (
-                    <a
-                      href={social.telegram}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
-                    >
-                      <Send className="w-3.5 h-3.5 text-sky-500" />
-                      <span>Telegram</span>
-                    </a>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
-        </section>
-      )}
+
+          {hasAnySocial && (
+            <div className={`pt-4 border-t ${borderLine} space-y-2.5`}>
+              <div className="text-xs font-bold" style={customTextStyle}>
+                {isAr ? 'للتواصل مع المطعم ومتابعة حساباتنا' : 'Contact & Follow Us'}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {waDigits && (
+                  <a
+                    href={`https://wa.me/${waDigits}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="WhatsApp"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#16A34A] text-white text-xs font-bold hover:bg-[#15803D]"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'واتساب المطعم (للتواصل)' : 'Restaurant WhatsApp'}</span>
+                  </a>
+                )}
+                {social.instagram && (
+                  <a
+                    href={social.instagram}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
+                  >
+                    <Instagram className="w-3.5 h-3.5 text-pink-500" />
+                    <span>Instagram</span>
+                  </a>
+                )}
+                {social.tiktok && (
+                  <a
+                    href={social.tiktok}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
+                  >
+                    <span className="font-bold">♪</span>
+                    <span>TikTok</span>
+                  </a>
+                )}
+                {social.snapchat && (
+                  <a
+                    href={social.snapchat}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
+                  >
+                    <span className="font-bold text-amber-400">👻</span>
+                    <span>Snapchat</span>
+                  </a>
+                )}
+                {social.facebook && (
+                  <a
+                    href={social.facebook}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
+                  >
+                    <span className="font-bold text-blue-500">f</span>
+                    <span>Facebook</span>
+                  </a>
+                )}
+                {social.x && (
+                  <a
+                    href={social.x}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
+                  >
+                    <span className="font-bold">𝕏</span>
+                    <span>X</span>
+                  </a>
+                )}
+                {social.telegram && (
+                  <a
+                    href={social.telegram}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold hover:opacity-85 ${surfaceCard}`}
+                  >
+                    <Send className="w-3.5 h-3.5 text-sky-500" />
+                    <span>Telegram</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Bottom Customer Reviews & Food FAQs Section (always paired cleanly at menu bottom with links) */}
       {(allowCustomerReviews || reviews.length > 0 || allowFoodQuestions || foodFaqs.length > 0) && (

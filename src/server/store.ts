@@ -779,17 +779,81 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
 }
 
 const DB_BACKUP_FILE = path.join(DATA_DIR, 'menuplus.json.backup');
+const PAYMENTS_LEDGER_FILE = path.join(DATA_DIR, 'payments-ledger.json');
+
+function paymentDedupeKey(p: PaymentRecord): string {
+  return (p.paypalOrderId && p.paypalOrderId.trim()) || p.id;
+}
+
+function mergePaymentListsProtectively(
+  baseList: PaymentRecord[],
+  incomingList: PaymentRecord[]
+): PaymentRecord[] {
+  const byKey = new Map<string, PaymentRecord>();
+  const rankStatus = (s: PaymentRecord['status']): number => {
+    if (s === 'completed') return 4;
+    if (s === 'refunded') return 3;
+    if (s === 'failed') return 2;
+    return 1;
+  };
+  for (const p of [...baseList, ...incomingList]) {
+    if (!p || !p.id) continue;
+    const key = paymentDedupeKey(p);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, p);
+    } else {
+      // Never downgrade an already-completed PayPal payment unless newer status is an explicit refund/failed webhook
+      const preferExisting =
+        existing.status === 'completed' && p.status === 'pending';
+      if (preferExisting) continue;
+      if (rankStatus(p.status) >= rankStatus(existing.status)) {
+        byKey.set(key, { ...existing, ...p });
+      }
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) =>
+    (a.createdAt || '').localeCompare(b.createdAt || '')
+  );
+}
+
+function readPaymentsLedgerFile(): PaymentRecord[] {
+  try {
+    if (!fs.existsSync(PAYMENTS_LEDGER_FILE)) return [];
+    const raw = fs.readFileSync(PAYMENTS_LEDGER_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as PaymentRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePaymentsLedgerFile(payments: PaymentRecord[]): void {
+  try {
+    ensureDataDir();
+    const prior = readPaymentsLedgerFile();
+    const merged = mergePaymentListsProtectively(prior, payments);
+    const tmpLedger = `${PAYMENTS_LEDGER_FILE}.${crypto.randomUUID()}.tmp`;
+    fs.writeFileSync(tmpLedger, JSON.stringify(merged, null, 2), 'utf-8');
+    fs.renameSync(tmpLedger, PAYMENTS_LEDGER_FILE);
+  } catch {
+    // Non-fatal ledger sync failure
+  }
+}
 
 export function readDb(): DatabaseSchema {
   if (cachedDb) {
     return cachedDb;
   }
   ensureDataDir();
+  const ledgerPayments = readPaymentsLedgerFile();
+
   if (!fs.existsSync(DB_FILE)) {
     if (fs.existsSync(DB_BACKUP_FILE)) {
       try {
         const rawBak = fs.readFileSync(DB_BACKUP_FILE, 'utf-8');
         const restored = normalizeSchema(JSON.parse(rawBak) as Partial<DatabaseSchema>);
+        restored.payments = mergePaymentListsProtectively(ledgerPayments, restored.payments);
         writeDbSync(restored);
         cachedDb = restored;
         return cachedDb;
@@ -798,6 +862,7 @@ export function readDb(): DatabaseSchema {
       }
     }
     const initial = buildInitialSeed();
+    initial.payments = mergePaymentListsProtectively(ledgerPayments, initial.payments);
     writeDbSync(initial);
     cachedDb = initial;
     return cachedDb;
@@ -805,6 +870,15 @@ export function readDb(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = normalizeSchema(JSON.parse(raw) as Partial<DatabaseSchema>);
+    if (ledgerPayments.length > 0) {
+      const mergedPayments = mergePaymentListsProtectively(ledgerPayments, parsed.payments);
+      if (mergedPayments.length > parsed.payments.length) {
+        parsed.payments = mergedPayments;
+        writeDbSync(parsed);
+      } else {
+        parsed.payments = mergedPayments;
+      }
+    }
     cachedDb = parsed;
     return cachedDb;
   } catch {
@@ -819,6 +893,7 @@ export function readDb(): DatabaseSchema {
       try {
         const rawBak = fs.readFileSync(DB_BACKUP_FILE, 'utf-8');
         const restored = normalizeSchema(JSON.parse(rawBak) as Partial<DatabaseSchema>);
+        restored.payments = mergePaymentListsProtectively(ledgerPayments, restored.payments);
         writeDbSync(restored);
         cachedDb = restored;
         return cachedDb;
@@ -827,6 +902,7 @@ export function readDb(): DatabaseSchema {
       }
     }
     const initial = buildInitialSeed();
+    initial.payments = mergePaymentListsProtectively(ledgerPayments, initial.payments);
     writeDbSync(initial);
     cachedDb = initial;
     return cachedDb;
@@ -836,6 +912,7 @@ export function readDb(): DatabaseSchema {
 export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): DatabaseSchema {
   const local = readDb();
   const normalizedCloud = normalizeSchema(cloudPartial);
+  const ledgerPayments = readPaymentsLedgerFile();
 
   const upsertList = <T extends { id: string }>(target: T[], incoming: T[]): T[] => {
     const map = new Map<string, T>();
@@ -853,7 +930,10 @@ export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): Datab
     restaurants: upsertList(local.restaurants, normalizedCloud.restaurants),
     categories: upsertList(local.categories, normalizedCloud.categories),
     menuItems: upsertList(local.menuItems, normalizedCloud.menuItems),
-    payments: upsertList(local.payments, normalizedCloud.payments),
+    payments: mergePaymentListsProtectively(
+      mergePaymentListsProtectively(ledgerPayments, local.payments),
+      normalizedCloud.payments
+    ),
     tables: upsertList(local.tables, normalizedCloud.tables),
     orders: upsertList(local.orders, normalizedCloud.orders),
     reservations: upsertList(local.reservations, normalizedCloud.reservations),
@@ -897,6 +977,7 @@ export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): Datab
 
 function writeDbSync(data: DatabaseSchema): void {
   ensureDataDir();
+  data.payments = mergePaymentListsProtectively(readPaymentsLedgerFile(), data.payments || []);
   const serialized = JSON.stringify(data, null, 2);
   const tmpFile = `${DB_FILE}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmpFile, serialized, 'utf-8');
@@ -908,6 +989,7 @@ function writeDbSync(data: DatabaseSchema): void {
   } catch {
     // Non-fatal rolling backup failure
   }
+  writePaymentsLedgerFile(data.payments);
 }
 
 export async function mutateDb<T>(mutator: (db: DatabaseSchema) => T | Promise<T>): Promise<T> {

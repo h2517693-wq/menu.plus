@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
+  Calendar,
   Check,
   CheckCircle2,
   Copy,
@@ -36,16 +37,23 @@ import {
   adminCreatePromoCode,
   adminDeletePromoCode,
   adminLogin,
+  adminRecoverPayment,
   adminUpdatePromoCode,
   adminUpdateRestaurant,
   adminUpdateRestaurantKyc,
   fetchAdminOverview,
   updateAdminSettings,
 } from '../lib/api';
-import { downloadAdminReportPdf } from '../lib/pdfExport';
+import {
+  computeAdminMonthlyStatement,
+  downloadAdminMonthlyReportPdf,
+  downloadAdminMonthlyStatementCsv,
+  downloadAdminReportPdf,
+} from '../lib/pdfExport';
 import { playSubscriptionAlertSound } from '../lib/soundAlerts';
 import type {
   AdminOverviewResponse,
+  BillingCycle,
   KycVerificationStatus,
   Language,
   PlanId,
@@ -62,7 +70,7 @@ interface AdminIntegrationsModalProps {
   onConfigUpdated: () => Promise<void>;
 }
 
-type AdminTab = 'subscribers' | 'promos' | 'channels';
+type AdminTab = 'subscribers' | 'monthly' | 'promos' | 'channels';
 type SubFilter = 'all' | 'active' | 'trial' | 'expiring_or_expired';
 
 function cleanWaDigits(phone?: string): string {
@@ -131,6 +139,23 @@ export function AdminIntegrationsModal({
   const [promoAdOpenNum, setPromoAdOpenNum] = useState<1 | 2 | null>(null);
   const [promoAdDownloadingNum, setPromoAdDownloadingNum] = useState<1 | 2 | null>(null);
   const [copiedPromoUrlNum, setCopiedPromoUrlNum] = useState<1 | 2 | null>(null);
+
+  // Monthly Statement (Day 1 -> Day 30/31) & PayPal Recovery Ledger
+  const [statementMonth, setStatementMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [recoverOpen, setRecoverOpen] = useState(false);
+  const [recoverMode, setRecoverMode] = useState<'verify_paypal' | 'manual_ledger'>('verify_paypal');
+  const [recoverOrderId, setRecoverOrderId] = useState('');
+  const [recoverRestId, setRecoverRestId] = useState('');
+  const [recoverPlanId, setRecoverPlanId] = useState<PlanId>('pro');
+  const [recoverCycle, setRecoverCycle] = useState<BillingCycle>('monthly');
+  const [recoverAmount, setRecoverAmount] = useState('14.99');
+  const [recoverDate, setRecoverDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [recoverBusy, setRecoverBusy] = useState(false);
+  const [recoverMsg, setRecoverMsg] = useState('');
+  const [recoverErr, setRecoverErr] = useState('');
 
   const prevCountsRef = useRef<{ payments: number; users: number } | null>(null);
 
@@ -244,6 +269,11 @@ export function AdminIntegrationsModal({
       return true;
     });
   }, [overview, paypalRefFilter, searchQuery]);
+
+  const monthlyStatement = useMemo(
+    () => (overview ? computeAdminMonthlyStatement(overview, statementMonth) : null),
+    [overview, statementMonth]
+  );
 
   if (!open) return null;
 
@@ -852,6 +882,279 @@ export function AdminIntegrationsModal({
           )
         ) : (
           <div className="space-y-5">
+            {/* Persistent External PayPal Net Profit Strip — ALWAYS visible outside tabs */}
+            {overview && (
+              <div className="p-4 rounded-2xl bg-gradient-to-l from-[#0B1E17] via-[#0F1B16] to-[#12100E] border border-emerald-500/45 shadow-lg space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-wrap items-center gap-5">
+                    <div>
+                      <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                        <DollarSign className="w-3.5 h-3.5" />
+                        <span>
+                          {isAr
+                            ? 'صافي الربح من PayPal (ثابت بالخارج ومحمي لا يُحذف)'
+                            : 'Live PayPal Net Profit (Permanent & Protected)'}
+                        </span>
+                      </div>
+                      <div className="text-2xl sm:text-3xl font-black font-mono-tabular text-emerald-400 mt-0.5">
+                        ${overview.summary.livePayPalRevenue.toFixed(2)}
+                      </div>
+                    </div>
+
+                    <div className="h-10 w-px bg-[#29231B] hidden sm:block" />
+
+                    <div>
+                      <div className="text-[11px] text-[#A89D8D]">
+                        {isAr ? 'إجمالي صافي الاشتراكات' : 'Total Net Subscriptions'}
+                      </div>
+                      <div className="text-xl font-extrabold font-mono-tabular text-[#D4AF6A] mt-0.5">
+                        ${overview.summary.totalNetRevenue.toFixed(2)}
+                      </div>
+                    </div>
+
+                    <div className="h-10 w-px bg-[#29231B] hidden sm:block" />
+
+                    <div>
+                      <div className="text-[11px] text-[#A89D8D]">
+                        {isAr ? 'الدفعات المحمية في السجل' : 'Protected Ledger Txns'}
+                      </div>
+                      <div className="text-xl font-extrabold font-mono-tabular text-[#F5EFE6] mt-0.5">
+                        {overview.summary.totalPaymentsCount}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTab('monthly')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold transition-colors"
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'الكشف الشهري (1 ← 30/31)' : 'Monthly Statement'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecoverErr('');
+                        setRecoverMsg('');
+                        if (!recoverRestId && overview.subscribers.length > 0) {
+                          setRecoverRestId(overview.subscribers[0].restaurantId);
+                        }
+                        setRecoverOpen((p) => !p);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#090807] border border-[#D4AF6A]/55 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-xs font-bold transition-colors"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {isAr ? 'استرداد / توثيق عملية PayPal' : 'Recover / Verify PayPal Order'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {recoverOpen && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!adminToken || recoverBusy) return;
+                      setRecoverBusy(true);
+                      setRecoverErr('');
+                      setRecoverMsg('');
+                      try {
+                        const res = await adminRecoverPayment(adminToken, {
+                          mode: recoverMode,
+                          paypalOrderId: recoverOrderId.trim() || undefined,
+                          restaurantId: recoverRestId || undefined,
+                          planId: recoverPlanId,
+                          billingCycle: recoverCycle,
+                          amount: Number(recoverAmount),
+                          createdAt: recoverDate ? `${recoverDate}T12:00:00.000Z` : undefined,
+                        });
+                        await loadOverview(adminToken, false);
+                        setRecoverOrderId('');
+                        setRecoverMsg(
+                          isAr
+                            ? `تم حفظ وتثبيت الدفعة في السجل الدائم بنجاح (${res.payment.paypalOrderId} · $${res.payment.amount.toFixed(2)}).`
+                            : `Payment saved permanently (${res.payment.paypalOrderId} · $${res.payment.amount.toFixed(2)}).`
+                        );
+                      } catch (err) {
+                        setRecoverErr(
+                          err instanceof Error ? err.message : 'تعذر توثيق دفعة PayPal.'
+                        );
+                      } finally {
+                        setRecoverBusy(false);
+                      }
+                    }}
+                    className="p-3.5 rounded-xl bg-[#090807]/90 border border-[#D4AF6A]/40 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#D4AF6A]">
+                        {isAr
+                          ? 'تحقق أو استرداد دفعة PayPal وحفظها في السجل المالي المحمي'
+                          : 'Verify or Record PayPal Payment in Permanent Ledger'}
+                      </span>
+                      <div className="inline-flex rounded-lg border border-[#29231B] p-0.5 bg-[#12100E]">
+                        <button
+                          type="button"
+                          onClick={() => setRecoverMode('verify_paypal')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                            recoverMode === 'verify_paypal'
+                              ? 'bg-[#D4AF6A] text-[#090807]'
+                              : 'text-[#A89D8D]'
+                          }`}
+                        >
+                          {isAr ? 'تحقق من رقم PayPal Order ID' : 'Verify Live PayPal Order'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRecoverMode('manual_ledger')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                            recoverMode === 'manual_ledger'
+                              ? 'bg-[#D4AF6A] text-[#090807]'
+                              : 'text-[#A89D8D]'
+                          }`}
+                        >
+                          {isAr ? 'قيد دفعة PayPal مؤكدة مسبقاً' : 'Record Settled PayPal Entry'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                      <div>
+                        <label className="block text-[11px] text-[#A89D8D] mb-1">
+                          {isAr ? 'المطعم / المشترك' : 'Restaurant / Subscriber'}
+                        </label>
+                        <select
+                          required
+                          value={recoverRestId}
+                          onChange={(e) => setRecoverRestId(e.target.value)}
+                          className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-2.5 py-2 text-xs text-[#F5EFE6]"
+                        >
+                          {overview.subscribers.map((s) => (
+                            <option key={s.restaurantId} value={s.restaurantId}>
+                              {s.restaurantName} ({s.ownerName})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-[#A89D8D] mb-1">
+                          {isAr ? 'رقم طلب PayPal (Order ID)' : 'PayPal Order ID'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          dir="ltr"
+                          value={recoverOrderId}
+                          onChange={(e) => setRecoverOrderId(e.target.value)}
+                          placeholder="مثال: 5O190127TN364715T"
+                          className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-2.5 py-2 text-xs font-mono-tabular text-[#F5EFE6]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-[#A89D8D] mb-1">
+                          {isAr ? 'الباقة والدورة' : 'Plan & Cycle'}
+                        </label>
+                        <div className="flex gap-1.5">
+                          <select
+                            value={recoverPlanId}
+                            onChange={(e) => setRecoverPlanId(e.target.value as PlanId)}
+                            className="flex-1 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-2 text-xs text-[#F5EFE6]"
+                          >
+                            <option value="starter">Starter</option>
+                            <option value="pro">Pro</option>
+                            <option value="enterprise">Enterprise</option>
+                          </select>
+                          <select
+                            value={recoverCycle}
+                            onChange={(e) => setRecoverCycle(e.target.value as BillingCycle)}
+                            className="flex-1 bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-2 text-xs text-[#F5EFE6]"
+                          >
+                            <option value="monthly">{isAr ? 'شهري' : 'Monthly'}</option>
+                            <option value="annual">{isAr ? 'سنوي' : 'Annual'}</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {recoverMode === 'manual_ledger' ? (
+                        <div className="flex gap-1.5">
+                          <div className="flex-1">
+                            <label className="block text-[11px] text-[#A89D8D] mb-1">
+                              {isAr ? 'المبلغ USD' : 'Amount USD'}
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.5"
+                              required
+                              dir="ltr"
+                              value={recoverAmount}
+                              onChange={(e) => setRecoverAmount(e.target.value)}
+                              className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-2 text-xs font-mono-tabular text-[#F5EFE6]"
+                            />
+                          </div>
+                          <div className="flex-1">
+                            <label className="block text-[11px] text-[#A89D8D] mb-1">
+                              {isAr ? 'تاريخ العملية' : 'Date'}
+                            </label>
+                            <input
+                              type="date"
+                              value={recoverDate}
+                              onChange={(e) => setRecoverDate(e.target.value)}
+                              className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-2 py-2 text-xs font-mono-tabular text-[#F5EFE6]"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-end">
+                          <p className="text-[11px] text-[#A89D8D] leading-snug">
+                            {isAr
+                              ? 'سيتصل الخادم بـ PayPal للتحقق من المبلغ وتثبيته مباشرة في السجل.'
+                              : 'Queries PayPal Orders API and records verified net amount permanently.'}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {recoverErr && (
+                      <div className="text-xs text-rose-300 font-semibold">{recoverErr}</div>
+                    )}
+                    {recoverMsg && (
+                      <div className="text-xs text-emerald-300 font-semibold">{recoverMsg}</div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRecoverOpen(false)}
+                        className="px-3 py-1.5 rounded-lg border border-[#29231B] text-xs text-[#A89D8D]"
+                      >
+                        {isAr ? 'إغلاق' : 'Close'}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={recoverBusy}
+                        className="px-4 py-1.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                      >
+                        {recoverBusy
+                          ? '...'
+                          : recoverMode === 'verify_paypal'
+                          ? isAr
+                            ? 'تحقق واسترداد من PayPal'
+                            : 'Verify & Restore PayPal'
+                          : isAr
+                          ? 'تثبيت في السجل الدائم'
+                          : 'Save to Ledger'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+
             {/* Console Sub-tabs */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#29231B] pb-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -865,6 +1168,18 @@ export function AdminIntegrationsModal({
                   }`}
                 >
                   {isAr ? 'المشتركون وصافي الاشتراكات' : 'Subscribers & Net Revenue'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('monthly')}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+                    tab === 'monthly'
+                      ? 'bg-[#D4AF6A] text-[#090807]'
+                      : 'bg-[#090807] border border-[#29231B] text-[#A89D8D] hover:text-[#F5EFE6]'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'الكشف الشهري (1 ← 30/31)' : 'Monthly Statement (1..30/31)'}</span>
                 </button>
                 <button
                   type="button"
@@ -1274,6 +1589,7 @@ export function AdminIntegrationsModal({
                       {filteredPayments.slice(0, 20).map((p) => (
                         <div key={p.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[#E6DCCB]">
+                            {p.ownerName ? `${p.ownerName} · ` : ''}
                             {p.restaurantName} · {p.planId.toUpperCase()} ({p.billingCycle})
                             {p.promoCode ? ` · 🏷️ ${p.promoCode} (-${p.discountPercent || 0}%)` : ''}
                           </span>
@@ -1288,6 +1604,234 @@ export function AdminIntegrationsModal({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {tab === 'monthly' && overview && monthlyStatement && (
+              <div className="space-y-5">
+                {/* Month Selector & Statement Period (Day 1 -> Day 28/29/30/31) */}
+                <div className="p-4 rounded-2xl bg-[#090807] border border-[#D4AF6A]/45 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="text-sm font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#D4AF6A]" />
+                      <span>
+                        {isAr
+                          ? `الكشف المالي الشهري — يبدأ من 1 وينتهي في ${monthlyStatement.period.daysInMonth}`
+                          : `Monthly Financial Statement — Day 1 to Day ${monthlyStatement.period.daysInMonth}`}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#A89D8D] font-mono-tabular">
+                      {isAr
+                        ? `الفترة المحاسبية: من ${monthlyStatement.period.startDateStr} (اليوم 1) إلى ${monthlyStatement.period.endDateStr} (اليوم ${monthlyStatement.period.daysInMonth})`
+                        : `Period: ${monthlyStatement.period.startDateStr} → ${monthlyStatement.period.endDateStr}`}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="month"
+                      dir="ltr"
+                      value={statementMonth}
+                      onChange={(e) => {
+                        if (e.target.value) setStatementMonth(e.target.value);
+                      }}
+                      className="bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => downloadAdminMonthlyReportPdf(overview, statementMonth, lang)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold"
+                    >
+                      <FileDown className="w-4 h-4" />
+                      <span>{isAr ? 'تحميل الكشف الشهري PDF' : 'Download Monthly PDF'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadAdminMonthlyStatementCsv(overview, statementMonth, lang)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-xs font-bold transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>{isAr ? 'تصدير CSV' : 'Export CSV'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Monthly Financial KPI Cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-4 rounded-xl bg-[#090807] border border-emerald-500/45">
+                    <div className="text-xs text-emerald-300">
+                      {isAr ? 'صافي ربح PayPal للشهر' : 'Monthly PayPal Net Profit'}
+                    </div>
+                    <div className="mt-1.5 text-2xl font-black font-mono-tabular text-emerald-400">
+                      ${monthlyStatement.paypalNetUsd.toFixed(2)}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#A89D8D]">
+                      {isAr ? 'صافي أرباح الشهر بعد الخصم' : 'Net PayPal profit this month'}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#D4AF6A]/40">
+                    <div className="text-xs text-[#A89D8D]">
+                      {isAr ? 'الربح الإجمالي قبل الخصم' : 'Gross Before Discounts'}
+                    </div>
+                    <div className="mt-1.5 text-2xl font-extrabold font-mono-tabular text-[#D4AF6A]">
+                      ${monthlyStatement.grossBeforeDiscountUsd.toFixed(2)}
+                    </div>
+                    <div className="mt-1 text-[11px] font-mono-tabular text-rose-300">
+                      {isAr
+                        ? `الخصومات: -$${monthlyStatement.totalDiscountsUsd.toFixed(2)}`
+                        : `Discounts: -$${monthlyStatement.totalDiscountsUsd.toFixed(2)}`}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B]">
+                    <div className="text-xs text-[#A89D8D]">
+                      {isAr ? 'إجمالي صافي الشهر (كل القنوات)' : 'Total Monthly Net'}
+                    </div>
+                    <div className="mt-1.5 text-2xl font-extrabold font-mono-tabular text-[#F5EFE6]">
+                      ${monthlyStatement.netTotalUsd.toFixed(2)}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#A89D8D]">
+                      {isAr
+                        ? `عدد العمليات المكتملة: ${monthlyStatement.completedPayments.length}`
+                        : `Completed payments: ${monthlyStatement.completedPayments.length}`}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B]">
+                    <div className="text-xs text-[#A89D8D]">
+                      {isAr ? 'المشتركون الدافعون في الشهر' : 'Paying Subscribers'}
+                    </div>
+                    <div className="mt-1.5 text-2xl font-extrabold font-mono-tabular text-sky-400">
+                      {monthlyStatement.uniqueSubscribersCount}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#A89D8D]">
+                      {isAr
+                        ? `من ${monthlyStatement.period.startDateStr} إلى ${monthlyStatement.period.endDateStr}`
+                        : `${monthlyStatement.period.startDateStr} - ${monthlyStatement.period.endDateStr}`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Subscribers Summary for the Selected Month */}
+                <div className="border border-[#29231B] rounded-xl bg-[#090807] overflow-hidden">
+                  <div className="px-4 py-3 bg-[#191612] border-b border-[#29231B] flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#D4AF6A]">
+                      {isAr
+                        ? 'أسماء المشتركين ومطاعمهم وإجمالي مدفوعاتهم خلال الشهر'
+                        : 'Monthly Subscribers Summary'}
+                    </span>
+                    <span className="text-[11px] font-mono-tabular text-[#A89D8D]">
+                      {monthlyStatement.subscriberSummaries.length}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-56">
+                    <table className="w-full text-start border-collapse text-xs">
+                      <thead className="sticky top-0 bg-[#12100E] text-[#A89D8D] border-b border-[#29231B]">
+                        <tr>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'اسم المشترك' : 'Subscriber'}</th>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'اسم المطعم' : 'Restaurant'}</th>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'التواصل' : 'Contact'}</th>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'آخر باقة' : 'Plan'}</th>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'العمليات' : 'Txns'}</th>
+                          <th className="py-2.5 px-3 text-end">{isAr ? 'الإجمالي المدفوع' : 'Total Paid'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#29231B]">
+                        {monthlyStatement.subscriberSummaries.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-6 text-center text-[#A89D8D]">
+                              {isAr
+                                ? `لا توجد عمليات دفع مسجلة في شهر ${monthlyStatement.period.monthKey}.`
+                                : `No subscriber payments recorded for ${monthlyStatement.period.monthKey}.`}
+                            </td>
+                          </tr>
+                        ) : (
+                          monthlyStatement.subscriberSummaries.map((sub) => (
+                            <tr key={sub.key} className="hover:bg-[#14110E]">
+                              <td className="py-2.5 px-3 font-bold text-[#F5EFE6]">{sub.ownerName}</td>
+                              <td className="py-2.5 px-3 text-[#E6DCCB]">{sub.restaurantName}</td>
+                              <td className="py-2.5 px-3 text-[11px] text-[#A89D8D]" dir="ltr">
+                                {sub.ownerPhone || sub.ownerEmail || '—'}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono-tabular text-[#D4AF6A]">{sub.latestPlan}</td>
+                              <td className="py-2.5 px-3 font-mono-tabular">{sub.transactionsCount}</td>
+                              <td className="py-2.5 px-3 text-end font-mono-tabular font-bold text-emerald-400">
+                                ${sub.totalUsd.toFixed(2)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Detailed Itemized Transactions Ledger for the Selected Month */}
+                <div className="border border-[#29231B] rounded-xl bg-[#090807] overflow-hidden">
+                  <div className="px-4 py-3 bg-[#191612] border-b border-[#29231B] flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#D4AF6A]">
+                      {isAr
+                        ? `دفتر عمليات الشهر التفصيلي (${monthlyStatement.period.startDateStr} ← ${monthlyStatement.period.endDateStr})`
+                        : `Itemized Monthly Ledger (${monthlyStatement.period.startDateStr} -> ${monthlyStatement.period.endDateStr})`}
+                    </span>
+                    <span className="text-[11px] font-mono-tabular text-[#A89D8D]">
+                      {monthlyStatement.completedPayments.length}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-64">
+                    <table className="w-full text-start border-collapse text-xs">
+                      <thead className="sticky top-0 bg-[#12100E] text-[#A89D8D] border-b border-[#29231B]">
+                        <tr>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'التاريخ' : 'Date'}</th>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'المشترك والمطعم' : 'Subscriber & Restaurant'}</th>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'الباقة' : 'Plan'}</th>
+                          <th className="py-2.5 px-3 text-start">{isAr ? 'مرجع PayPal / القيد' : 'PayPal Ref'}</th>
+                          <th className="py-2.5 px-3 text-end">{isAr ? 'الصافي USD' : 'Net USD'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#29231B]">
+                        {monthlyStatement.completedPayments.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-6 text-center text-[#A89D8D]">
+                              {isAr
+                                ? 'لا توجد حركات مالية مكتملة لهذا الشهر حتى الآن.'
+                                : 'No completed transactions in this month.'}
+                            </td>
+                          </tr>
+                        ) : (
+                          monthlyStatement.completedPayments.map((p) => (
+                            <tr key={p.id} className="hover:bg-[#14110E]">
+                              <td className="py-2.5 px-3 font-mono-tabular text-[11px] text-[#A89D8D]" dir="ltr">
+                                {new Date(p.createdAt).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-bold text-[#F5EFE6]">
+                                  {p.ownerName || p.restaurantName}
+                                </div>
+                                <div className="text-[11px] text-[#A89D8D]">{p.restaurantName}</div>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono-tabular text-[#E6DCCB]">
+                                {p.planId.toUpperCase()} ({p.billingCycle})
+                                {p.promoCode ? (
+                                  <span className="ms-1 text-[10px] text-amber-300">
+                                    · {p.promoCode} (-{p.discountPercent || 0}%)
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono-tabular text-[11px] text-[#D4AF6A] select-all" dir="ltr">
+                                {p.paypalOrderId} ({p.provider})
+                              </td>
+                              <td className="py-2.5 px-3 text-end font-mono-tabular font-bold text-emerald-400">
+                                ${Number(p.amount || 0).toFixed(2)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             )}
 

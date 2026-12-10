@@ -175,9 +175,9 @@ const GUIDE_TOPICS: GuideTopic[] = [
     ],
     buildReply: ({ lang }) => {
       if (lang === 'en') {
-        return `How to manage your menu & categories:\n\n1) Open the "Dishes & Categories" tab.\n2) Create Categories first (limits: 5 in Free Trial, 7 in Starter, 9 in Pro, unlimited in Enterprise). Each dish automatically routes kitchen tickets by its category.\n3) Add each Dish: enter Arabic/English name, price, optional discount %, calories, cooking method, and one or more photos.\n4) Toggle availability anytime if an item runs out during service.`;
+        return `How to manage your menu & categories:\n\n1) Open the "Dishes & Categories" tab.\n2) Add Categories (Trial: 5, Starter: 7, Pro: 9, Enterprise Monthly/Annual: Unlimited) and set each category's exact display order (1 to N).\n3) Add each Dish: enter Arabic/English name, price, optional discount %, calories, cooking method, and one or more photos.\n4) Toggle availability anytime if an item runs out during service.`;
       }
-      return `لإضافة وتنظيم الأصناف والأقسام في منيو مطعمك:\n\n1) افتح تبويب «الأقسام والعناصر» في لوحة التحكم.\n2) أنشئ الأقسام أولاً (المجاني يتيح 5 أقسام، الأساسية 7، الاحترافية 9، الأعمال لا محدود) — والنظام يربط كل صنف بقسمه تلقائياً لتوجيه الطباعة للمطبخ.\n3) اضغط «إضافة صنف جديد» واكتب اسم الطبق، السعر، نسبة الخصم (اختياري)، السعرات الحرارية، وارفع صورة أو عدة صور.\n4) يمكنك إخفاء أي صنف مؤقتاً بنقرة واحدة عند نفاده دون حذفه.`;
+      return `لإضافة وتنظيم الأصناف والأقسام في منيو مطعمك:\n\n1) افتح تبويب «الأقسام والعناصر» في لوحة التحكم.\n2) أنشئ الأقسام وحدد ترتيب كل قسم برقم من 1 (الأول) حتى الأخير (التجربة: 5 أقسام/15 صنفاً، الأساسية: 7 أقسام/30 صنفاً، الاحترافية: 9 أقسام/75 صنفاً، وباقة الأعمال خاصة السنوية: بلا حدود).\n3) اضغط «إضافة صنف جديد» واكتب اسم الطبق، السعر، نسبة الخصم (اختياري)، السعرات الحرارية، وارفع صورة أو عدة صور.\n4) يمكنك إخفاء أي صنف مؤقتاً بنقرة واحدة عند نفاده دون حذفه.`;
     },
   },
   {
@@ -575,9 +575,9 @@ const GUIDE_TOPICS: GuideTopic[] = [
     ],
     buildReply: ({ lang }) => {
       if (lang === 'en') {
-        return `Menu Plus Plans & Instant Activation:\n\n• 7-Day Free Trial: Up to 15 dishes, 5 categories, 5 tables, 1 branch (thermal printers locked).\n• Starter ($9.99/mo or $99.99/yr): Up to 30 dishes, 7 categories, 1 branch, unlocks 1 cashier printer, removes Menu Plus footer branding.\n• Pro ($14.99/mo or $149.99/yr): Up to 75 dishes, 9 categories, 20 timed tables, multi-printer routing, 3 branches.\n• Enterprise ($19.99/mo or $199.99/yr): Unlimited dishes, categories & tables, multi-printer routing, up to 15 branches.\n• Completing PayPal checkout activates your plan immediately & automatically.`;
+        return `Menu Plus Plans & Instant Activation:\n\n• 7-Day Free Trial: Up to 15 dishes, 5 categories, 5 tables, 1 branch (thermal printers locked).\n• Starter ($9.99/mo or $99.99/yr): Up to 30 dishes & 7 categories, 1 branch, unlocks 1 cashier printer, removes Menu Plus footer branding.\n• Pro ($14.99/mo or $149.99/yr): Up to 75 dishes & 9 categories, 20 timed tables, multi-printer routing, 3 branches & POS hub.\n• Enterprise ($19.99/mo or $199.99/yr — especially Annual): Unlimited dishes, categories & tables, multi-printer routing, up to 15 branches.\n• Completing PayPal checkout activates your plan immediately & automatically.`;
       }
-      return `تفاصيل الباقات والتجربة المجانية:\n\n• التجربة المجانية (7 أيام): حتى 15 صنفاً، 5 أقسام، 5 طاولات، فرع واحد (بدون طابعات حرارية).\n• الباقة الأساسية ($9.99 شهرياً أو $99.99 سنوياً): حتى 30 صنفاً، 7 أقسام، طابعة كاشير واحدة، فرع واحد، مع إزالة عبارة Menu Plus.\n• الباقة الاحترافية ($14.99 شهرياً أو $149.99 سنوياً): حتى 75 صنفاً، 9 أقسام، 20 طاولة بالحجز المؤقت، تعدد الطابعات، وحتى 3 فروع.\n• باقة الأعمال ($19.99 شهرياً أو $199.99 سنوياً): أصناف وأقسام وطاولات غير محدودة، توجيه طابعات الأقسام، وحتى 15 فرعاً.\n\nعند الدفع عبر PayPal تتفعل الباقة فوراً وبشكل تلقائي من تبويب «الباقات والاشتراك».`;
+      return `تفاصيل الباقات والتجربة المجانية:\n\n• التجربة المجانية (7 أيام): حتى 15 صنفاً و 5 أقسام، 5 طاولات، فرع واحد (بدون طابعات حرارية).\n• الباقة الأساسية ($9.99 شهرياً أو $99.99 سنوياً): حتى 30 صنفاً و 7 أقسام، طابعة كاشير واحدة، فرع واحد، مع إزالة عبارة Menu Plus.\n• الباقة الاحترافية ($14.99 شهرياً أو $149.99 سنوياً): حتى 75 صنفاً و 9 أقسام، 20 طاولة بالحجز المؤقت، تعدد الطابعات، وحتى 3 فروع وربط POS.\n• باقة الأعمال ($19.99 شهرياً أو $199.99 سنوياً — خاصة الاشتراك السنوي): أصناف وأقسام وطاولات بلا حدود نهائياً، توجيه طابعات الأقسام، وحتى 15 فرعاً.\n\nعند الدفع عبر PayPal تتفعل الباقة فوراً وبشكل تلقائي من تبويب «الباقات والاشتراك».`;
     },
   },
   {

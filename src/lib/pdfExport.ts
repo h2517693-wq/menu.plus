@@ -779,6 +779,334 @@ export function downloadAdminReportPdf(overview: AdminOverviewResponse, lang: La
   triggerBlobDownload(pdf, `menuplus-admin-report.pdf`);
 }
 
+export interface MonthPeriodMeta {
+  monthKey: string;
+  year: number;
+  month: number;
+  daysInMonth: number;
+  startDateStr: string;
+  endDateStr: string;
+}
+
+export function getMonthPeriodMeta(monthKey: string): MonthPeriodMeta {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey.trim());
+  const now = new Date();
+  const year = match ? Number(match[1]) : now.getFullYear();
+  const month = match ? Math.min(12, Math.max(1, Number(match[2]))) : now.getMonth() + 1;
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const mm = String(month).padStart(2, '0');
+  const normalizedKey = `${year}-${mm}`;
+  return {
+    monthKey: normalizedKey,
+    year,
+    month,
+    daysInMonth,
+    startDateStr: `${year}-${mm}-01`,
+    endDateStr: `${year}-${mm}-${String(daysInMonth).padStart(2, '0')}`,
+  };
+}
+
+export interface AdminMonthlyStatementData {
+  period: MonthPeriodMeta;
+  monthPayments: AdminOverviewResponse['payments'];
+  completedPayments: AdminOverviewResponse['payments'];
+  grossBeforeDiscountUsd: number;
+  totalDiscountsUsd: number;
+  netTotalUsd: number;
+  paypalNetUsd: number;
+  uniqueSubscribersCount: number;
+  subscriberSummaries: Array<{
+    key: string;
+    ownerName: string;
+    restaurantName: string;
+    ownerEmail: string;
+    ownerPhone: string;
+    transactionsCount: number;
+    totalUsd: number;
+    latestPlan: string;
+  }>;
+}
+
+export function computeAdminMonthlyStatement(
+  overview: AdminOverviewResponse,
+  monthKey: string
+): AdminMonthlyStatementData {
+  const period = getMonthPeriodMeta(monthKey);
+  const monthPayments = (overview.payments || [])
+    .filter((p) => {
+      const k = toLocalYearMonthKey(p.createdAt);
+      if (k === period.monthKey) return true;
+      return String(p.createdAt || '').slice(0, 7) === period.monthKey;
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const completedPayments = monthPayments.filter((p) => p.status === 'completed');
+  let grossBeforeDiscountUsd = 0;
+  let netTotalUsd = 0;
+  let paypalNetUsd = 0;
+
+  const subMap = new Map<
+    string,
+    {
+      key: string;
+      ownerName: string;
+      restaurantName: string;
+      ownerEmail: string;
+      ownerPhone: string;
+      transactionsCount: number;
+      totalUsd: number;
+      latestPlan: string;
+    }
+  >();
+
+  for (const p of completedPayments) {
+    const net = Number(p.amount || 0);
+    const gross =
+      typeof p.originalAmount === 'number' && p.originalAmount >= net
+        ? Number(p.originalAmount)
+        : net;
+    grossBeforeDiscountUsd += gross;
+    netTotalUsd += net;
+    if (p.provider === 'paypal') {
+      paypalNetUsd += net;
+    }
+    const subKey = `${p.restaurantId || p.userId}`;
+    const existing = subMap.get(subKey);
+    const labelPlan = `${p.planId.toUpperCase()} (${p.billingCycle})`;
+    if (!existing) {
+      subMap.set(subKey, {
+        key: subKey,
+        ownerName: p.ownerName || p.restaurantName || 'مشترك',
+        restaurantName: p.restaurantName || 'مطعم',
+        ownerEmail: p.ownerEmail || '',
+        ownerPhone: p.ownerPhone || '',
+        transactionsCount: 1,
+        totalUsd: Number(net.toFixed(2)),
+        latestPlan: labelPlan,
+      });
+    } else {
+      existing.transactionsCount += 1;
+      existing.totalUsd = Number((existing.totalUsd + net).toFixed(2));
+    }
+  }
+
+  grossBeforeDiscountUsd = Number(grossBeforeDiscountUsd.toFixed(2));
+  netTotalUsd = Number(netTotalUsd.toFixed(2));
+  paypalNetUsd = Number(paypalNetUsd.toFixed(2));
+  const totalDiscountsUsd = Number(Math.max(0, grossBeforeDiscountUsd - netTotalUsd).toFixed(2));
+  const subscriberSummaries = Array.from(subMap.values()).sort((a, b) => b.totalUsd - a.totalUsd);
+
+  return {
+    period,
+    monthPayments,
+    completedPayments,
+    grossBeforeDiscountUsd,
+    totalDiscountsUsd,
+    netTotalUsd,
+    paypalNetUsd,
+    uniqueSubscribersCount: subscriberSummaries.length,
+    subscriberSummaries,
+  };
+}
+
+export function downloadAdminMonthlyReportPdf(
+  overview: AdminOverviewResponse,
+  monthKey: string,
+  lang: Language
+): void {
+  const isAr = lang === 'ar';
+  const stmt = computeAdminMonthlyStatement(overview, monthKey);
+  const rows = stmt.completedPayments.slice(0, 45);
+  const width = 1080;
+  const height = Math.max(640, 330 + Math.max(1, rows.length) * 44);
+  const pad = 42;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#0B4F3C';
+  ctx.fillRect(0, 0, width, 16);
+
+  ctx.direction = isAr ? 'rtl' : 'ltr';
+  const startX = isAr ? width - pad : pad;
+  const oppX = isAr ? pad : width - pad;
+  let y = 60;
+
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 26px Cairo, sans-serif';
+  ctx.fillText(
+    isAr
+      ? `الكشف المالي الشهري لمنصة Menu Plus — شهر ${stmt.period.monthKey}`
+      : `Menu Plus Monthly Platform Statement — ${stmt.period.monthKey}`,
+    startX,
+    y
+  );
+  y += 32;
+
+  ctx.fillStyle = '#4B5563';
+  ctx.font = 'bold 15px Cairo, sans-serif';
+  ctx.fillText(
+    isAr
+      ? `الفترة المحاسبية: من ${stmt.period.startDateStr} (اليوم 1) إلى ${stmt.period.endDateStr} (اليوم ${stmt.period.daysInMonth})`
+      : `Period: ${stmt.period.startDateStr} (Day 1) to ${stmt.period.endDateStr} (Day ${stmt.period.daysInMonth})`,
+    startX,
+    y
+  );
+  y += 36;
+
+  ctx.fillStyle = '#ECFDF5';
+  ctx.fillRect(pad, y - 24, width - pad * 2, 46);
+  ctx.fillStyle = '#065F46';
+  ctx.font = 'bold 16px Cairo, sans-serif';
+  ctx.fillText(
+    isAr
+      ? `صافي ربح PayPal الشهري: $${stmt.paypalNetUsd.toFixed(2)}   |   الإجمالي قبل الخصم: $${stmt.grossBeforeDiscountUsd.toFixed(2)}   |   الخصومات: -$${stmt.totalDiscountsUsd.toFixed(2)}   |   عدد المشتركين: ${stmt.uniqueSubscribersCount}   |   العمليات: ${stmt.completedPayments.length}`
+      : `Monthly PayPal Net: $${stmt.paypalNetUsd.toFixed(2)}   |   Gross: $${stmt.grossBeforeDiscountUsd.toFixed(2)}   |   Subscribers: ${stmt.uniqueSubscribersCount}   |   Txns: ${stmt.completedPayments.length}`,
+    startX - (isAr ? 12 : -12),
+    y + 4
+  );
+  y += 50;
+
+  ctx.fillStyle = '#F3F4F6';
+  ctx.fillRect(pad, y - 24, width - pad * 2, 34);
+  ctx.fillStyle = '#374151';
+  ctx.font = 'bold 14px Cairo, sans-serif';
+  ctx.textAlign = isAr ? 'right' : 'left';
+  ctx.fillText(
+    isAr ? 'المشترك · المطعم · الباقة · التاريخ' : 'Subscriber · Restaurant · Plan · Date',
+    startX - (isAr ? 10 : -10),
+    y
+  );
+  ctx.textAlign = isAr ? 'left' : 'right';
+  ctx.fillText(
+    isAr ? 'مرجع PayPal · الوسيلة · المبلغ الصافي' : 'PayPal Ref · Provider · Net USD',
+    oppX + (isAr ? 10 : -10),
+    y
+  );
+  y += 34;
+
+  if (rows.length === 0) {
+    ctx.fillStyle = '#6B7280';
+    ctx.font = '15px Cairo, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      isAr
+        ? `لا توجد دفعات اشتراك مسجلة خلال شهر ${stmt.period.monthKey}.`
+        : `No completed subscription payments in ${stmt.period.monthKey}.`,
+      width / 2,
+      y + 20
+    );
+  } else {
+    for (const p of rows) {
+      const dt = new Date(p.createdAt);
+      const dateStr = Number.isNaN(dt.getTime())
+        ? p.createdAt.slice(0, 10)
+        : dt.toISOString().slice(0, 10);
+      ctx.fillStyle = '#111827';
+      ctx.font = '14px Cairo, sans-serif';
+      ctx.textAlign = isAr ? 'right' : 'left';
+      ctx.fillText(
+        `${p.ownerName || p.restaurantName} (${p.restaurantName}) · ${p.planId.toUpperCase()} (${p.billingCycle}) · ${dateStr}`,
+        startX - (isAr ? 10 : -10),
+        y
+      );
+      ctx.textAlign = isAr ? 'left' : 'right';
+      ctx.fillText(
+        `${p.paypalOrderId} · ${p.provider} · $${Number(p.amount || 0).toFixed(2)}`,
+        oppX + (isAr ? 10 : -10),
+        y
+      );
+      y += 14;
+      ctx.strokeStyle = '#E5E7EB';
+      ctx.beginPath();
+      ctx.moveTo(pad, y);
+      ctx.lineTo(width - pad, y);
+      ctx.stroke();
+      y += 30;
+    }
+  }
+
+  const pdf = buildPdfFromJpegDataUrl(canvas.toDataURL('image/jpeg', 0.94), width, height);
+  triggerBlobDownload(pdf, `menuplus-monthly-statement-${stmt.period.monthKey}.pdf`);
+}
+
+export function downloadAdminMonthlyStatementCsv(
+  overview: AdminOverviewResponse,
+  monthKey: string,
+  lang: Language
+): void {
+  const isAr = lang === 'ar';
+  const stmt = computeAdminMonthlyStatement(overview, monthKey);
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+
+  const lines: string[] = [
+    [
+      isAr ? 'الفترة المحاسبية' : 'Period',
+      `${stmt.period.startDateStr} -> ${stmt.period.endDateStr}`,
+      isAr ? 'صافي ربح PayPal ($)' : 'PayPal Net Profit ($)',
+      stmt.paypalNetUsd.toFixed(2),
+      isAr ? 'الإجمالي قبل الخصم ($)' : 'Gross Before Discounts ($)',
+      stmt.grossBeforeDiscountUsd.toFixed(2),
+      isAr ? 'عدد المشتركين الدافعين' : 'Unique Subscribers',
+      stmt.uniqueSubscribersCount,
+    ]
+      .map(esc)
+      .join(','),
+    '',
+    [
+      isAr ? 'التاريخ' : 'Date',
+      isAr ? 'اسم المشترك' : 'Subscriber Name',
+      isAr ? 'المطعم' : 'Restaurant',
+      isAr ? 'البريد الإلكتروني' : 'Email',
+      isAr ? 'الهاتف / الواتساب' : 'Phone',
+      isAr ? 'الباقة' : 'Plan',
+      isAr ? 'الدورة' : 'Cycle',
+      isAr ? 'وسيلة الدفع' : 'Provider',
+      isAr ? 'مرجع PayPal' : 'PayPal Order ID',
+      isAr ? 'كود الخصم' : 'Promo Code',
+      isAr ? 'السعر الأصلي ($)' : 'Gross ($)',
+      isAr ? 'الصافي ($)' : 'Net ($)',
+    ]
+      .map(esc)
+      .join(','),
+  ];
+
+  for (const p of stmt.completedPayments) {
+    const net = Number(p.amount || 0);
+    const gross =
+      typeof p.originalAmount === 'number' && p.originalAmount >= net
+        ? Number(p.originalAmount)
+        : net;
+    lines.push(
+      [
+        p.createdAt.slice(0, 19).replace('T', ' '),
+        p.ownerName || p.restaurantName,
+        p.restaurantName,
+        p.ownerEmail || '',
+        p.ownerPhone || '',
+        p.planId.toUpperCase(),
+        p.billingCycle,
+        p.provider,
+        p.paypalOrderId,
+        p.promoCode || '',
+        gross.toFixed(2),
+        net.toFixed(2),
+      ]
+        .map(esc)
+        .join(',')
+    );
+  }
+
+  const bom = '\uFEFF';
+  const blob = new Blob([bom + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  triggerBlobDownload(blob, `menuplus-monthly-statement-${stmt.period.monthKey}.csv`);
+}
+
 export function toLocalYearMonthKey(iso: string): string {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';

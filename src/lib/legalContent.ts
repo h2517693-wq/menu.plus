@@ -160,12 +160,12 @@ export const TERMS_OF_SERVICE_SECTIONS: LegalSectionItem[] = [
     titleAr: '4. الفترة التجريبية المجانية، الاشتراكات، PayPal، وسياسة الإلغاء والاسترجاع',
     titleEn: '4. Free Trial, PayPal Subscriptions, Renewals & Refunds',
     bodyAr: [
-      'يُمنح كل حساب مطعم جديد فترة تجريبية مجانية لمدة 7 أيام (حتى 15 صنفاً)، وبمجرد الدفع الإلكتروني تتفعل الباقة المختارة تلقائياً: الأساسية ($9.99/شهر أو $99.99/سنة)، الاحترافية ($14.99/شهر أو $149.99/سنة)، والأعمال ($19.99/شهر أو $199.99/سنة) لمدة 30 يوماً (شهري) أو 365 يوماً (سنوي).',
+      'يُمنح كل حساب مطعم جديد فترة تجريبية مجانية لمدة 7 أيام (حتى 15 صنفاً و 5 أقسام تبقى محفوظة بدون حذف)، وبمجرد الدفع الإلكتروني تتفعل الباقة المختارة تلقائياً: الأساسية ($9.99/شهر أو $99.99/سنة: 30 صنفاً و 7 أقسام)، الاحترافية ($14.99/شهر أو $149.99/سنة: 75 صنفاً و 9 أقسام)، وباقة الأعمال ($19.99/شهر أو $199.99/سنة: أقسام وأصناف وطاولات بلا حدود) لمدة 30 يوماً (شهري) أو 365 يوماً (سنوي).',
       'تتم المدفوعات بأمان عبر PayPal (حساب PayPal أو Visa/Mastercard) مع التحقق الخادمي والـ Webhook الفوري دون تخزين أرقام البطاقات على خوادمنا، ويمكن تطبيق أكواد الخصم المعتمدة قبل الدفع فقط.',
       'الإلغاء والاسترجاع: يتمتع التاجر بفترة تجربة مجانية 7 أيام لتقييم كافة الوظائف الأساسية قبل الاشتراك؛ ولا تُجدد الباقة تلقائياً إلا بموافقة المستخدم/تجديده، وفي حال وجود خطأ تقني مثبت أو تكرار خصم يتم فحص طلبات الاسترجاع خلال 7 أيام من تاريخ العملية عبر الدعم الرسمي.',
     ],
     bodyEn: [
-      'Each new merchant receives a 7-day free trial (up to 15 items). Upon verified PayPal payment, the selected tier activates immediately: Starter ($9.99/mo or $99.99/yr), Pro ($14.99/mo or $149.99/yr), or Enterprise ($19.99/mo or $199.99/yr) for 30 days (monthly) or 365 days (annual).',
+      'Each new merchant receives a 7-day free trial (up to 15 dishes & 5 categories preserved permanently). Upon verified PayPal payment, the selected tier activates immediately: Starter ($9.99/mo or $99.99/yr: 30 dishes, 7 categories), Pro ($14.99/mo or $149.99/yr: 75 dishes, 9 categories), or Enterprise ($19.99/mo or $199.99/yr: unlimited dishes, categories & tables) for 30 days (monthly) or 365 days (annual).',
       'Payments are processed securely via PayPal with server-side Capture and Webhook verification (no card numbers or CVV codes are stored on Menu Plus servers). Valid platform promo codes must be applied prior to checkout.',
       'Cancellations & Refunds: Merchants receive a full 7-day free evaluation period prior to purchasing a paid cycle. In case of duplicate charges or verified billing errors reported within 7 days via official support, refunds are reviewed and processed back to the original PayPal payment method.',
     ],
