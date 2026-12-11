@@ -13,21 +13,18 @@ import {
   Compass,
   CreditCard,
   Crown,
-  Download,
   ExternalLink,
   FileCheck2,
   Film,
   Globe2,
   Hotel,
   Instagram,
-  Loader2,
   Lock,
   MapPin,
   MessageCircle,
   MoonStar,
   Navigation,
   Plane,
-  PlayCircle,
   Printer,
   QrCode,
   Radar,
@@ -640,35 +637,6 @@ export function LandingPage({
   const [roiDailyOrders, setRoiDailyOrders] = useState<number>(45);
   const [travioSlideIdx, setTravioSlideIdx] = useState(0);
   const [travioPhraseIdx, setTravioPhraseIdx] = useState(0);
-  const [travioVideoOpen, setTravioVideoOpen] = useState(false);
-  const [travioVideoDownloading, setTravioVideoDownloading] = useState(false);
-
-  const handleDownloadTravioVideo = async () => {
-    if (travioVideoDownloading) return;
-    setTravioVideoDownloading(true);
-    try {
-      const resp = await fetch('/api/travio-logo-video/download');
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objUrl;
-      link.download = 'TRAVIO-Logo-Animated-5s.mp4';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-    } catch {
-      const fallback = document.createElement('a');
-      fallback.href = '/api/travio-logo-video/download';
-      fallback.download = 'TRAVIO-Logo-Animated-5s.mp4';
-      document.body.appendChild(fallback);
-      fallback.click();
-      document.body.removeChild(fallback);
-    } finally {
-      setTravioVideoDownloading(false);
-    }
-  };
 
   const isAr = lang === 'ar';
 
@@ -2304,80 +2272,7 @@ export function LandingPage({
                   <span>{isAr ? 'احجز عبر TRAVIO الآن' : 'Explore & Book on TRAVIO'}</span>
                   <ExternalLink className="w-4 h-4" />
                 </a>
-
-                <button
-                  type="button"
-                  disabled={travioVideoDownloading}
-                  onClick={handleDownloadTravioVideo}
-                  className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#0C1734] hover:bg-[#13224A] border border-sky-400/50 text-sky-200 text-xs sm:text-sm font-extrabold transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  {travioVideoDownloading ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
-                  ) : (
-                    <Download className="w-4 h-4 text-sky-300" />
-                  )}
-                  <span>
-                    {travioVideoDownloading
-                      ? isAr
-                        ? 'جاري التنزيل...'
-                        : 'Downloading...'
-                      : isAr
-                      ? 'تنزيل فيديو TRAVIO (5 ثواني MP4)'
-                      : 'Download TRAVIO 5s Video (MP4)'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTravioVideoOpen((p) => !p)}
-                  className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#090E20] hover:bg-[#101A38] border border-slate-600/70 text-slate-200 text-xs font-bold transition-all whitespace-nowrap shrink-0"
-                >
-                  <PlayCircle className="w-4 h-4 text-sky-300" />
-                  <span>
-                    {travioVideoOpen
-                      ? isAr
-                        ? 'إخفاء الفيديو'
-                        : 'Hide Video'
-                      : isAr
-                      ? 'مشاهدة الفيديو (5 ثواني)'
-                      : 'Watch 5s Video'}
-                  </span>
-                </button>
-
-                <a
-                  href="/travio-video"
-                  className="text-xs font-semibold text-sky-300 hover:text-white underline whitespace-nowrap shrink-0"
-                >
-                  {isAr ? 'صفحة الفيديو المباشرة' : 'Direct Video Page'}
-                </a>
               </div>
-
-              {travioVideoOpen && (
-                <div className="p-3 rounded-2xl bg-[#050814] border border-sky-400/40 space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-sky-300">
-                      {isAr ? 'فيديو شعار TRAVIO الرسمي — 5 ثواني (MP4)' : 'TRAVIO Official 5s Logo Video (MP4)'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleDownloadTravioVideo}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-[#050814] font-extrabold text-[11px]"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'حفظ على جهازك' : 'Save MP4'}</span>
-                    </button>
-                  </div>
-                  <video
-                    src="/api/travio-logo-video"
-                    controls
-                    autoPlay
-                    loop
-                    playsInline
-                    preload="auto"
-                    className="w-full max-h-64 rounded-xl bg-black border border-slate-800"
-                  />
-                </div>
-              )}
             </div>
 
             {/* Full-Bleed Animated Photography Showcase Stage */}
