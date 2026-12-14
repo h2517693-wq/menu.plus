@@ -24,6 +24,7 @@ import type {
   RestaurantSupervisor,
   RestaurantTable,
   RestaurantWaiter,
+  RestaurantDriver,
   TableReservation,
   TableType,
 } from '../types.ts';
@@ -130,6 +131,7 @@ export interface DatabaseSchema {
   notifications: RestaurantNotification[];
   supervisors: RestaurantSupervisor[];
   waiters: RestaurantWaiter[];
+  drivers: RestaurantDriver[];
   printJobs: CloudPrintJob[];
   posLogs: PosSyncLog[];
   reviews: CustomerReview[];
@@ -442,6 +444,7 @@ function buildInitialSeed(): DatabaseSchema {
     notifications: [],
     supervisors: [],
     waiters: [],
+    drivers: [],
     printJobs: [],
     posLogs: [],
     reviews: showcaseReviews,
@@ -731,6 +734,7 @@ function normalizeSchema(parsed: Partial<DatabaseSchema>): DatabaseSchema {
     notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
     supervisors: Array.isArray(parsed.supervisors) ? parsed.supervisors : [],
     waiters: Array.isArray(parsed.waiters) ? parsed.waiters : [],
+    drivers: Array.isArray(parsed.drivers) ? parsed.drivers : [],
     printJobs: Array.isArray(parsed.printJobs) ? parsed.printJobs : [],
     posLogs: Array.isArray(parsed.posLogs) ? parsed.posLogs.slice(-800) : [],
     reviews: Array.isArray(parsed.reviews) ? parsed.reviews : seed.reviews,
@@ -925,6 +929,56 @@ export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): Datab
     return Array.from(map.values());
   };
 
+  const localSettingsTs = Date.parse(local.platformSettings.updatedAt || '') || 0;
+  const cloudSettingsTs = Date.parse(normalizedCloud.platformSettings.updatedAt || '') || 0;
+  const localHasAdminAuth = Boolean(
+    local.platformSettings.adminPasscodeHash && local.platformSettings.adminSalt
+  );
+  const cloudHasAdminAuth = Boolean(
+    normalizedCloud.platformSettings.adminPasscodeHash &&
+      normalizedCloud.platformSettings.adminSalt
+  );
+  const preferCloudSettings =
+    !localSettingsTs || (cloudSettingsTs > 0 && cloudSettingsTs > localSettingsTs);
+  const useCloudAdminAuth =
+    cloudHasAdminAuth && (!localHasAdminAuth || cloudSettingsTs > localSettingsTs);
+
+  const mergedPlatformSettings = {
+    ...(preferCloudSettings ? local.platformSettings : normalizedCloud.platformSettings),
+    ...(preferCloudSettings ? normalizedCloud.platformSettings : local.platformSettings),
+    sessionSecret:
+      normalizedCloud.platformSettings.sessionSecret &&
+      normalizedCloud.platformSettings.sessionSecret.length >= 16
+        ? normalizedCloud.platformSettings.sessionSecret
+        : local.platformSettings.sessionSecret,
+    adminPasscodeHash: useCloudAdminAuth
+      ? normalizedCloud.platformSettings.adminPasscodeHash
+      : local.platformSettings.adminPasscodeHash,
+    adminSalt: useCloudAdminAuth
+      ? normalizedCloud.platformSettings.adminSalt
+      : local.platformSettings.adminSalt,
+    promoCodes: (() => {
+      const map = new Map<string, PromoCode>();
+      const firstList = preferCloudSettings
+        ? local.platformSettings.promoCodes || []
+        : normalizedCloud.platformSettings.promoCodes || [];
+      const secondList = preferCloudSettings
+        ? normalizedCloud.platformSettings.promoCodes || []
+        : local.platformSettings.promoCodes || [];
+      for (const p of firstList) {
+        map.set(p.id, p);
+      }
+      for (const p of secondList) {
+        const prev = map.get(p.id);
+        map.set(
+          p.id,
+          prev ? { ...p, usedCount: Math.max(prev.usedCount || 0, p.usedCount || 0) } : p
+        );
+      }
+      return Array.from(map.values());
+    })(),
+  };
+
   const merged: DatabaseSchema = {
     users: upsertList(local.users, normalizedCloud.users),
     restaurants: upsertList(local.restaurants, normalizedCloud.restaurants),
@@ -940,35 +994,12 @@ export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): Datab
     notifications: upsertList(local.notifications, normalizedCloud.notifications),
     supervisors: upsertList(local.supervisors, normalizedCloud.supervisors),
     waiters: upsertList(local.waiters, normalizedCloud.waiters),
+    drivers: upsertList(local.drivers || [], normalizedCloud.drivers || []),
     printJobs: upsertList(local.printJobs, normalizedCloud.printJobs),
     posLogs: upsertList(local.posLogs, normalizedCloud.posLogs).slice(-800),
     reviews: upsertList(local.reviews, normalizedCloud.reviews),
     foodFaqs: upsertList(local.foodFaqs, normalizedCloud.foodFaqs),
-    platformSettings: {
-      ...local.platformSettings,
-      ...normalizedCloud.platformSettings,
-      sessionSecret:
-        normalizedCloud.platformSettings.sessionSecret &&
-        normalizedCloud.platformSettings.sessionSecret.length >= 16
-          ? normalizedCloud.platformSettings.sessionSecret
-          : local.platformSettings.sessionSecret,
-      adminPasscodeHash:
-        normalizedCloud.platformSettings.adminPasscodeHash ||
-        local.platformSettings.adminPasscodeHash,
-      adminSalt:
-        normalizedCloud.platformSettings.adminSalt || local.platformSettings.adminSalt,
-      promoCodes: (() => {
-        const map = new Map<string, PromoCode>();
-        for (const p of local.platformSettings.promoCodes || []) {
-          map.set(p.id, p);
-        }
-        for (const p of normalizedCloud.platformSettings.promoCodes || []) {
-          const prev = map.get(p.id);
-          map.set(p.id, prev ? { ...p, usedCount: Math.max(prev.usedCount || 0, p.usedCount || 0) } : p);
-        }
-        return Array.from(map.values());
-      })(),
-    },
+    platformSettings: mergedPlatformSettings,
   };
   cachedDb = normalizeSchema(merged);
   writeDbSync(cachedDb);

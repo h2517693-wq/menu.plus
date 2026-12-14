@@ -22,16 +22,16 @@ import type { CustomerOrder, Language } from '../types';
 
 interface DriverPortalViewProps {
   slug: string;
+  driverId?: string;
   lang: Language;
   onToggleLang: () => void;
-  onBackHome: () => void;
 }
 
 export function DriverPortalView({
   slug,
+  driverId,
   lang,
   onToggleLang,
-  onBackHome,
 }: DriverPortalViewProps) {
   const isAr = lang === 'ar';
   const [restaurant, setRestaurant] = useState<DriverPortalRestaurantMeta | null>(null);
@@ -40,7 +40,7 @@ export function DriverPortalView({
   const [error, setError] = useState('');
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
 
-  const storageKey = `mp_driver_profile_${slug}`;
+  const storageKey = `mp_driver_profile_${slug}${driverId ? `_${driverId}` : ''}`;
   const [driverName, setDriverName] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
@@ -81,11 +81,20 @@ export function DriverPortalView({
       const res = await fetchDriverPortalOrders(slug);
       setRestaurant(res.restaurant);
       setOrders(res.orders);
-      if (!driverName && res.restaurant.defaultDriverName) {
-        setDriverName(res.restaurant.defaultDriverName);
-      }
-      if (!driverPhone && res.restaurant.defaultDriverPhone) {
-        setDriverPhone(res.restaurant.defaultDriverPhone);
+      const savedDrivers = Array.isArray(res.restaurant.drivers) ? res.restaurant.drivers : [];
+      const matchedDriver = driverId
+        ? savedDrivers.find((d) => d.id === driverId)
+        : undefined;
+      if (matchedDriver) {
+        setDriverName(matchedDriver.name);
+        setDriverPhone(matchedDriver.phone);
+      } else {
+        if (!driverName && res.restaurant.defaultDriverName) {
+          setDriverName(res.restaurant.defaultDriverName);
+        }
+        if (!driverPhone && res.restaurant.defaultDriverPhone) {
+          setDriverPhone(res.restaurant.defaultDriverPhone);
+        }
       }
     } catch (err) {
       setError(
@@ -98,7 +107,7 @@ export function DriverPortalView({
     } finally {
       setLoading(false);
     }
-  }, [slug, isAr, driverName, driverPhone]);
+  }, [slug, driverId, isAr, driverName, driverPhone]);
 
   useEffect(() => {
     void loadOrders();
@@ -237,7 +246,7 @@ export function DriverPortalView({
                   : 'Courier Portal'}
               </div>
               <div className="text-[11px] text-[#A89D8D]">
-                {isAr ? 'رابط التوصيل المباشر من Menu Plus' : 'Live Delivery Dispatch'}
+                {isAr ? 'بوابة التوصيل المباشر الخاصة بالمطعم' : 'Direct Restaurant Delivery Dispatch'}
               </div>
             </div>
           </div>
@@ -257,13 +266,6 @@ export function DriverPortalView({
               className="px-2.5 py-1.5 rounded-lg bg-[#191612] border border-[#2D261E] text-xs font-bold text-[#E6DCCB]"
             >
               {isAr ? 'EN' : 'عربي'}
-            </button>
-            <button
-              type="button"
-              onClick={onBackHome}
-              className="px-2.5 py-1.5 rounded-lg bg-[#191612] border border-[#2D261E] text-xs text-[#A89D8D] hover:text-[#F5EFE6]"
-            >
-              {isAr ? 'المنصة' : 'Home'}
             </button>
           </div>
         </div>
@@ -298,6 +300,37 @@ export function DriverPortalView({
               </span>
             </button>
           </div>
+
+          {Array.isArray(restaurant?.drivers) && restaurant.drivers.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-[#A89D8D]">
+                {isAr ? 'اختر اسمك من مندوبي المطعم:' : 'Select your courier profile:'}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {restaurant.drivers.map((drv) => {
+                  const isSelected =
+                    driverName.trim() === drv.name.trim() && driverPhone.trim() === drv.phone.trim();
+                  return (
+                    <button
+                      key={drv.id}
+                      type="button"
+                      onClick={() => {
+                        setDriverName(drv.name);
+                        setDriverPhone(drv.phone);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                        isSelected
+                          ? 'bg-[#D4AF6A] text-[#090807] border-[#D4AF6A]'
+                          : 'bg-[#191612] text-[#E6DCCB] border-[#2D261E] hover:border-[#D4AF6A]/60'
+                      }`}
+                    >
+                      {drv.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

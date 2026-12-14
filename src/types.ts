@@ -648,6 +648,15 @@ export interface RestaurantWaiter {
   createdAt: string;
 }
 
+export interface RestaurantDriver {
+  id: string;
+  restaurantId: string;
+  name: string;
+  phone: string;
+  active: boolean;
+  createdAt: string;
+}
+
 export interface CustomerReview {
   id: string;
   restaurantId: string;

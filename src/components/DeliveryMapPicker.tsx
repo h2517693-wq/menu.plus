@@ -23,7 +23,11 @@ import {
   Navigation,
   Search,
 } from 'lucide-react';
-import { ipLocateFallback, reverseGeocodeCoords, searchAddressText } from '../lib/api';
+import {
+  ipLocateFallback,
+  reverseGeocodeCoords,
+  searchAddressSuggestions,
+} from '../lib/api';
 import type { Language } from '../types';
 
 export interface DeliveryMapSelection {
@@ -37,6 +41,7 @@ interface DeliveryMapPickerProps {
   apiKey?: string;
   lat: number | null;
   lng: number | null;
+  defaultCenter?: { lat: number; lng: number } | null;
   onSelectLocation: (coords: DeliveryMapSelection) => void;
   onGpsError: (msg: string) => void;
 }
@@ -53,6 +58,22 @@ interface SearchCandidate {
   placePrediction?: google.maps.places.PlacePrediction;
 }
 
+interface GpsReading {
+  lat: number;
+  lng: number;
+  accuracy: number;
+}
+
+type GeolocationFailureReason = 'UNSUPPORTED' | 'PERMISSION_DENIED' | 'UNAVAILABLE' | 'TIMEOUT';
+
+class GeolocationLookupError extends Error {
+  reason: GeolocationFailureReason;
+  constructor(reason: GeolocationFailureReason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
 function createGoldPinIcon(): L.DivIcon {
   return L.divIcon({
     className: 'menuplus-leaflet-pin',
@@ -65,24 +86,142 @@ function createGoldPinIcon(): L.DivIcon {
   });
 }
 
-function getBrowserCoordinates(timeoutMs = 7000): Promise<{ lat: number; lng: number }> {
+function getSinglePosition(
+  options: PositionOptions
+): Promise<GeolocationPosition> {
   return new Promise((resolve, reject) => {
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      reject(new Error('UNSUPPORTED'));
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      (err) => reject(err),
-      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 30000 }
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+}
+
+function collectHighAccuracyReading(waitMs = 4000): Promise<GpsReading> {
+  return new Promise((resolve, reject) => {
+    let best: GpsReading | null = null;
+    let settled = false;
+    let watchId: number | null = null;
+    let timerId: number | null = null;
+
+    const cleanup = () => {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const finishSuccess = (reading: GpsReading) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(reading);
+    };
+
+    const finishError = (reason: GeolocationFailureReason) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (best) {
+        resolve(best);
+        return;
+      }
+      reject(new GeolocationLookupError(reason));
+    };
+
+    timerId = window.setTimeout(() => {
+      if (best) {
+        finishSuccess(best);
+      } else {
+        finishError('TIMEOUT');
+      }
+    }, waitMs);
+
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const reading: GpsReading = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 9999,
+        };
+        if (!best || reading.accuracy < best.accuracy) {
+          best = reading;
+        }
+        // Immediately lock if we got an accurate GPS/Wi-Fi reading <= 65m
+        if (reading.accuracy <= 65) {
+          finishSuccess(reading);
+        }
+      },
+      (err) => {
+        if (err.code === 1) {
+          finishError('PERMISSION_DENIED');
+        } else if (err.code === 3) {
+          finishError('TIMEOUT');
+        } else {
+          finishError('UNAVAILABLE');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 0 }
     );
   });
+}
+
+async function resolveAccurateBrowserLocation(silentOnlyIfGranted = false): Promise<GpsReading> {
+  if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+    throw new GeolocationLookupError('UNSUPPORTED');
+  }
+
+  if ('permissions' in navigator && typeof navigator.permissions?.query === 'function') {
+    try {
+      const perm = await navigator.permissions.query({ name: 'geolocation' });
+      if (perm.state === 'denied') {
+        throw new GeolocationLookupError('PERMISSION_DENIED');
+      }
+      if (silentOnlyIfGranted && perm.state !== 'granted') {
+        throw new GeolocationLookupError('PERMISSION_DENIED');
+      }
+    } catch (err) {
+      if (err instanceof GeolocationLookupError) throw err;
+    }
+  } else if (silentOnlyIfGranted) {
+    throw new GeolocationLookupError('UNAVAILABLE');
+  }
+
+  // Stage 1: Fresh high-accuracy GPS/Wi-Fi fix with short refinement window
+  try {
+    return await collectHighAccuracyReading(3800);
+  } catch (err) {
+    if (err instanceof GeolocationLookupError && err.reason === 'PERMISSION_DENIED') {
+      throw err;
+    }
+  }
+
+  // Stage 2: Network/Wi-Fi positioning fallback for laptops or indoor devices where GPS satellite lock times out
+  try {
+    const pos = await getSinglePosition({
+      enableHighAccuracy: false,
+      timeout: 8500,
+      maximumAge: 60000,
+    });
+    return {
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+      accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 1500,
+    };
+  } catch (err) {
+    const geoErr = err as GeolocationPositionError | undefined;
+    if (geoErr?.code === 1) throw new GeolocationLookupError('PERMISSION_DENIED');
+    if (geoErr?.code === 3) throw new GeolocationLookupError('TIMEOUT');
+    throw new GeolocationLookupError('UNAVAILABLE');
+  }
 }
 
 function InteractiveGoogleMapInner({
   lang,
   lat,
   lng,
+  defaultCenter,
   expanded,
   onToggleExpand,
   onSelectLocation,
@@ -92,6 +231,7 @@ function InteractiveGoogleMapInner({
   lang: Language;
   lat: number | null;
   lng: number | null;
+  defaultCenter?: { lat: number; lng: number } | null;
   expanded: boolean;
   onToggleExpand: () => void;
   onSelectLocation: (coords: DeliveryMapSelection) => void;
@@ -102,8 +242,13 @@ function InteractiveGoogleMapInner({
   const apiStatus = useApiLoadingStatus();
   const placesLib = useMapsLibrary('places');
 
+  const initialCenter =
+    lat !== null && lng !== null
+      ? { lat, lng }
+      : defaultCenter || DEFAULT_CENTER;
+
   const [camera, setCamera] = useState<{ center: google.maps.LatLngLiteral; zoom: number }>({
-    center: lat !== null && lng !== null ? { lat, lng } : DEFAULT_CENTER,
+    center: initialCenter,
     zoom: lat !== null && lng !== null ? 16 : 12,
   });
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,6 +256,7 @@ function InteractiveGoogleMapInner({
   const [suggestions, setSuggestions] = useState<SearchCandidate[]>([]);
   const [locatingGps, setLocatingGps] = useState(false);
   const [resolvingAddress, setResolvingAddress] = useState(false);
+  const [localGpsHint, setLocalGpsHint] = useState('');
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
 
   useEffect(() => {
@@ -128,9 +274,9 @@ function InteractiveGoogleMapInner({
       }));
       return;
     }
-    getBrowserCoordinates(4500)
+    resolveAccurateBrowserLocation(true)
       .then((coords) => {
-        setCamera({ center: coords, zoom: 14 });
+        setCamera({ center: { lat: coords.lat, lng: coords.lng }, zoom: 14 });
       })
       .catch(() => undefined);
   }, [lat, lng]);
@@ -161,26 +307,33 @@ function InteractiveGoogleMapInner({
 
   const handleDetectGps = async () => {
     onGpsError('');
+    setLocalGpsHint('');
     setLocatingGps(true);
     try {
-      const gpsCoords = await getBrowserCoordinates(7000);
+      const gpsCoords = await resolveAccurateBrowserLocation(false);
       await applyCoordinates(gpsCoords.lat, gpsCoords.lng);
-    } catch {
-      try {
-        const ipCoords = await ipLocateFallback(lang);
-        await applyCoordinates(ipCoords.lat, ipCoords.lng, ipCoords.address);
-        onGpsError(
-          isAr
-            ? 'تم تحديد موقعك التقريبي تلقائياً؛ يمكنك سحب الدبوس الذهبي فوق المبنى بدقة.'
-            : 'Approximate location detected; drag the gold pin to fine-tune your building.'
-        );
-      } catch {
-        onGpsError(
-          isAr
-            ? 'انقر مباشرة على الخريطة أو ابحث باسم الحي والشارع لتحديد موقعك.'
-            : 'Tap anywhere on the map or search your street.'
-        );
+      if (gpsCoords.accuracy > 1500) {
+        const msg = isAr
+          ? `تم التقاط موقعك من الشبكة (دقة ~${Math.round(gpsCoords.accuracy)}م)؛ حرّك الدبوس الذهبي فوق المبنى بدقة.`
+          : `Network location detected (~${Math.round(gpsCoords.accuracy)}m accuracy); drag the pin to fine-tune.`;
+        setLocalGpsHint(msg);
       }
+    } catch (err) {
+      const reason = err instanceof GeolocationLookupError ? err.reason : 'UNAVAILABLE';
+      const ipCoords = await ipLocateFallback(lang);
+      if (ipCoords) {
+        setCamera({ center: { lat: ipCoords.lat, lng: ipCoords.lng }, zoom: 12 });
+      }
+      const msg =
+        reason === 'PERMISSION_DENIED'
+          ? isAr
+            ? 'تم حظر إذن الموقع (GPS) من المتصفح أو النافذة المضمّنة. اسمح بإذن الموقع، أو اكتب اسم مدينتك وشارعك في البحث، أو انقر مباشرة على الخريطة.'
+            : 'Browser/iframe GPS permission was denied. Enable location access, search your street, or tap the map.'
+          : isAr
+          ? 'تعذر قراءة إشارة GPS حالياً. اكتب اسم مدينتك وشارعك في البحث أو انقر مباشرة على الخريطة.'
+          : 'Unable to acquire GPS signal. Search your city & street or tap directly on the map.';
+      setLocalGpsHint(msg);
+      onGpsError(msg);
     } finally {
       setLocatingGps(false);
     }
@@ -236,20 +389,16 @@ function InteractiveGoogleMapInner({
       }
 
       try {
-        const srv = await searchAddressText(trimmed, lang);
+        const list = await searchAddressSuggestions(trimmed, lang);
         if (!cancelled) {
           setSuggestions(
-            srv
-              ? [
-                  {
-                    id: `srv_${srv.lat}_${srv.lng}`,
-                    label: srv.address,
-                    source: 'server',
-                    lat: srv.lat,
-                    lng: srv.lng,
-                  },
-                ]
-              : []
+            list.map((item, idx) => ({
+              id: `srv_${idx}_${item.lat}_${item.lng}`,
+              label: item.address,
+              source: 'server',
+              lat: item.lat,
+              lng: item.lng,
+            }))
           );
         }
       } catch {
@@ -267,6 +416,7 @@ function InteractiveGoogleMapInner({
 
   const handlePickSuggestion = async (cand: SearchCandidate) => {
     setSuggestions([]);
+    setLocalGpsHint('');
     if (cand.source === 'places' && cand.placePrediction) {
       try {
         const place = cand.placePrediction.toPlace();
@@ -299,10 +449,11 @@ function InteractiveGoogleMapInner({
     }
     setSearching(true);
     try {
-      const srv = await searchAddressText(trimmed, lang);
-      if (srv) {
-        setSearchQuery(srv.address);
-        await applyCoordinates(srv.lat, srv.lng, srv.address);
+      const list = await searchAddressSuggestions(trimmed, lang);
+      if (list[0]) {
+        setSearchQuery(list[0].address);
+        setLocalGpsHint('');
+        await applyCoordinates(list[0].lat, list[0].lng, list[0].address);
       }
     } catch {
       // Ignore silent failure
@@ -314,11 +465,15 @@ function InteractiveGoogleMapInner({
   const handleMapClick = async (event: MapMouseEvent) => {
     const picked = event.detail.latLng;
     if (!picked) return;
+    setLocalGpsHint('');
+    onGpsError('');
     await applyCoordinates(picked.lat, picked.lng);
   };
 
   const handleMarkerDragEnd = async (event: google.maps.MapMouseEvent) => {
     if (!event.latLng) return;
+    setLocalGpsHint('');
+    onGpsError('');
     await applyCoordinates(event.latLng.lat(), event.latLng.lng());
   };
 
@@ -370,6 +525,12 @@ function InteractiveGoogleMapInner({
         </div>
       </div>
 
+      {localGpsHint && (
+        <div className="p-2 rounded-lg bg-amber-950/60 border border-amber-500/40 text-[11px] text-amber-200 leading-relaxed">
+          {localGpsHint}
+        </div>
+      )}
+
       <div className="relative">
         <div className="flex items-center gap-1.5 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-1.5 focus-within:border-[#D4AF6A]">
           <Search className="w-3.5 h-3.5 text-[#A89D8D] shrink-0" />
@@ -385,8 +546,8 @@ function InteractiveGoogleMapInner({
             }}
             placeholder={
               isAr
-                ? 'ابحث عن اسم الحي أو الشارع أو معلم قريب...'
-                : 'Search district, street, or nearby landmark...'
+                ? 'ابحث عن المدينة والحي أو الشارع...'
+                : 'Search city, district, street...'
             }
             className="w-full bg-transparent text-xs text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none"
           />
@@ -507,6 +668,7 @@ function LeafletDeliveryMap({
   lang,
   lat,
   lng,
+  defaultCenter,
   expanded,
   onToggleExpand,
   onSelectLocation,
@@ -515,6 +677,7 @@ function LeafletDeliveryMap({
   lang: Language;
   lat: number | null;
   lng: number | null;
+  defaultCenter?: { lat: number; lng: number } | null;
   expanded: boolean;
   onToggleExpand: () => void;
   onSelectLocation: (coords: DeliveryMapSelection) => void;
@@ -523,15 +686,19 @@ function LeafletDeliveryMap({
   const isAr = lang === 'ar';
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const [suggestions, setSuggestions] = useState<Array<{ lat: number; lng: number; address: string }>>([]);
   const [locatingGps, setLocatingGps] = useState(false);
   const [resolvingAddress, setResolvingAddress] = useState(false);
+  const [localGpsHint, setLocalGpsHint] = useState('');
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const skipNextAutocompleteRef = useRef(false);
 
-  const centerLat = lat ?? DEFAULT_CENTER.lat;
-  const centerLng = lng ?? DEFAULT_CENTER.lng;
+  const fallbackPoint = defaultCenter || DEFAULT_CENTER;
+  const centerLat = lat ?? fallbackPoint.lat;
+  const centerLng = lng ?? fallbackPoint.lng;
 
   const pickPoint = useCallback(
     async (nextLat: number, nextLng: number, presetAddress?: string) => {
@@ -585,17 +752,49 @@ function LeafletDeliveryMap({
 
     marker.on('dragend', () => {
       const pos = marker.getLatLng();
+      setLocalGpsHint('');
+      onGpsError('');
       void pickPoint(pos.lat, pos.lng);
     });
 
     map.on('click', (ev: L.LeafletMouseEvent) => {
+      setLocalGpsHint('');
+      onGpsError('');
       void pickPoint(ev.latlng.lat, ev.latlng.lng);
     });
 
     mapInstanceRef.current = map;
     markerRef.current = marker;
 
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 220);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        map.invalidateSize();
+      });
+      observer.observe(mapContainerRef.current);
+    }
+
+    // Silently pan map near user's already-granted GPS on mount if no coordinates pinned yet
+    if (lat === null && lng === null) {
+      resolveAccurateBrowserLocation(true)
+        .then((coords) => {
+          if (mapInstanceRef.current) {
+            mapInstanceRef.current.setView([coords.lat, coords.lng], 14, { animate: false });
+          }
+          if (markerRef.current) {
+            markerRef.current.setLatLng([coords.lat, coords.lng]);
+          }
+        })
+        .catch(() => undefined);
+    }
+
     return () => {
+      window.clearTimeout(resizeTimer);
+      observer?.disconnect();
       map.remove();
       mapInstanceRef.current = null;
       markerRef.current = null;
@@ -619,61 +818,122 @@ function LeafletDeliveryMap({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       mapInstanceRef.current?.invalidateSize();
-    }, 120);
+    }, 140);
     return () => window.clearTimeout(timer);
   }, [expanded]);
 
+  // Live address suggestions as user types
+  useEffect(() => {
+    if (skipNextAutocompleteRef.current) {
+      skipNextAutocompleteRef.current = false;
+      return;
+    }
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setSearching(true);
+      try {
+        const list = await searchAddressSuggestions(trimmed, lang);
+        if (!cancelled) {
+          setSuggestions(list);
+        }
+      } catch {
+        if (!cancelled) setSuggestions([]);
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 360);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, lang]);
+
   const handleDetectGps = async () => {
     onGpsError('');
+    setLocalGpsHint('');
     setLocatingGps(true);
     try {
-      const gpsCoords = await getBrowserCoordinates(7000);
+      const gpsCoords = await resolveAccurateBrowserLocation(false);
       await pickPoint(gpsCoords.lat, gpsCoords.lng);
-    } catch {
-      try {
-        const ipCoords = await ipLocateFallback(lang);
-        await pickPoint(ipCoords.lat, ipCoords.lng, ipCoords.address);
-        onGpsError(
+      if (gpsCoords.accuracy > 1500) {
+        setLocalGpsHint(
           isAr
-            ? 'تم تحديد منطقتك تلقائياً؛ انقر أو اسحب الدبوس الذهبي فوق موقعك بدقة.'
-            : 'Approximate area detected; click or drag the gold pin to adjust accurately.'
-        );
-      } catch {
-        onGpsError(
-          isAr
-            ? 'انقر مباشرة على الخريطة أو ابحث باسم الحي والشارع لتحديد موقعك.'
-            : 'Click anywhere on the map or search your street.'
+            ? `تم التقاط موقعك من الشبكة (دقة ~${Math.round(gpsCoords.accuracy)}م)؛ حرّك الدبوس الذهبي فوق المبنى بدقة.`
+            : `Network location detected (~${Math.round(gpsCoords.accuracy)}m accuracy); drag the gold pin to fine-tune.`
         );
       }
+    } catch (err) {
+      const reason = err instanceof GeolocationLookupError ? err.reason : 'UNAVAILABLE';
+      const ipCoords = await ipLocateFallback(lang);
+      if (ipCoords && mapInstanceRef.current) {
+        mapInstanceRef.current.setView([ipCoords.lat, ipCoords.lng], 12, { animate: true });
+        markerRef.current?.setLatLng([ipCoords.lat, ipCoords.lng]);
+      }
+      const msg =
+        reason === 'PERMISSION_DENIED'
+          ? isAr
+            ? 'تم حظر إذن الموقع (GPS) من المتصفح أو النافذة المضمّنة. اسمح بالوصول للموقع، أو اكتب اسم مدينتك وشارعك في البحث، أو انقر مباشرة على الخريطة.'
+            : 'Browser/iframe GPS permission was denied. Enable location access, search your street, or tap the map.'
+          : isAr
+          ? 'تعذر قراءة إشارة GPS حالياً. اكتب اسم مدينتك وشارعك في البحث أو انقر مباشرة على الخريطة لتثبيت الدبوس.'
+          : 'Unable to acquire GPS signal. Search your city & street or tap directly on the map.';
+      setLocalGpsHint(msg);
+      onGpsError(msg);
     } finally {
       setLocatingGps(false);
     }
   };
 
+  const handlePickSuggestion = async (s: { lat: number; lng: number; address: string }) => {
+    skipNextAutocompleteRef.current = true;
+    setSuggestions([]);
+    setLocalGpsHint('');
+    onGpsError('');
+    setSearchQuery(s.address);
+    await pickPoint(s.lat, s.lng, s.address);
+  };
+
   const handleSearch = async () => {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
+    if (suggestions.length > 0) {
+      await handlePickSuggestion(suggestions[0]);
+      return;
+    }
     onGpsError('');
+    setLocalGpsHint('');
     setSearching(true);
     try {
-      const res = await searchAddressText(trimmed, lang);
-      if (res) {
-        await pickPoint(res.lat, res.lng, res.address);
+      const list = await searchAddressSuggestions(trimmed, lang);
+      if (list.length > 0) {
+        if (list.length === 1) {
+          await handlePickSuggestion(list[0]);
+        } else {
+          setSuggestions(list);
+        }
       } else {
-        onGpsError(
-          isAr
-            ? 'لم نجد هذه التسمية؛ جرّب كتابة اسم المدينة والحي أو انقر مباشرة على الخريطة.'
-            : 'Address not found; try adding city name or tap the map.'
-        );
+        const msg = isAr
+          ? 'لم نجد هذه التسمية؛ جرّب كتابة اسم المدينة والحي أو انقر مباشرة على الخريطة.'
+          : 'Address not found; try adding city name or tap the map.';
+        setLocalGpsHint(msg);
+        onGpsError(msg);
       }
     } catch (err) {
-      onGpsError(
+      const msg =
         err instanceof Error
           ? err.message
           : isAr
           ? 'لم نجد العنوان، انقر على الخريطة لتثبيت موقعك.'
-          : 'Could not find address; tap directly on the map.'
-      );
+          : 'Could not find address; tap directly on the map.';
+      setLocalGpsHint(msg);
+      onGpsError(msg);
     } finally {
       setSearching(false);
     }
@@ -682,6 +942,8 @@ function LeafletDeliveryMap({
   const handlePinMapCenter = () => {
     const map = mapInstanceRef.current;
     if (!map) return;
+    setLocalGpsHint('');
+    onGpsError('');
     const c = map.getCenter();
     void pickPoint(c.lat, c.lng);
   };
@@ -730,29 +992,53 @@ function LeafletDeliveryMap({
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-1.5 focus-within:border-[#D4AF6A]">
-        <Search className="w-3.5 h-3.5 text-[#A89D8D] shrink-0" />
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void handleSearch();
-            }
-          }}
-          placeholder={isAr ? 'اكتب الحي والشارع والمدينة لتحديد الموقع...' : 'Search city, district & street...'}
-          className="w-full bg-transparent text-xs text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none"
-        />
-        <button
-          type="button"
-          onClick={() => void handleSearch()}
-          disabled={searching}
-          className="px-2.5 py-1 rounded bg-[#D4AF6A] text-[#090807] text-[11px] font-bold shrink-0 hover:bg-[#E2C285] disabled:opacity-50"
-        >
-          {searching ? '...' : isAr ? 'بحث' : 'Find'}
-        </button>
+      {localGpsHint && (
+        <div className="p-2 rounded-lg bg-amber-950/60 border border-amber-500/40 text-[11px] text-amber-200 leading-relaxed">
+          {localGpsHint}
+        </div>
+      )}
+
+      <div className="relative">
+        <div className="flex items-center gap-1.5 bg-[#090807] border border-[#2D261E] rounded-lg px-2.5 py-1.5 focus-within:border-[#D4AF6A]">
+          <Search className="w-3.5 h-3.5 text-[#A89D8D] shrink-0" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleSearch();
+              }
+            }}
+            placeholder={isAr ? 'اكتب المدينة والحي والشارع لتحديد الموقع...' : 'Search city, district & street...'}
+            className="w-full bg-transparent text-xs text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => void handleSearch()}
+            disabled={searching}
+            className="px-2.5 py-1 rounded bg-[#D4AF6A] text-[#090807] text-[11px] font-bold shrink-0 hover:bg-[#E2C285] disabled:opacity-50"
+          >
+            {searching ? '...' : isAr ? 'بحث' : 'Find'}
+          </button>
+        </div>
+
+        {suggestions.length > 0 && (
+          <div className="absolute inset-x-0 top-full mt-1 z-[450] rounded-lg border border-[#D4AF6A]/45 bg-[#12100E] shadow-2xl overflow-hidden divide-y divide-[#29231B]">
+            {suggestions.map((s, idx) => (
+              <button
+                key={`${s.lat}_${s.lng}_${idx}`}
+                type="button"
+                onClick={() => void handlePickSuggestion(s)}
+                className="w-full text-start px-3 py-2 text-xs hover:bg-[#191612] transition-colors flex items-start gap-2"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[#D4AF6A] shrink-0 mt-0.5" />
+                <span className="text-[#F5EFE6] font-medium truncate">{s.address}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="relative rounded-lg overflow-hidden border border-[#2D261E] bg-[#090807]">
@@ -805,6 +1091,7 @@ export function DeliveryMapPicker({
   apiKey,
   lat,
   lng,
+  defaultCenter,
   onSelectLocation,
   onGpsError,
 }: DeliveryMapPickerProps) {
@@ -833,6 +1120,7 @@ export function DeliveryMapPicker({
         lang={lang}
         lat={lat}
         lng={lng}
+        defaultCenter={defaultCenter}
         expanded={expanded}
         onToggleExpand={() => setExpanded((prev) => !prev)}
         onSelectLocation={onSelectLocation}
@@ -850,6 +1138,7 @@ export function DeliveryMapPicker({
         lang={lang}
         lat={lat}
         lng={lng}
+        defaultCenter={defaultCenter}
         expanded={expanded}
         onToggleExpand={() => setExpanded((prev) => !prev)}
         onSelectLocation={onSelectLocation}

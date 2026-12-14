@@ -91,10 +91,22 @@ export function AdminIntegrationsModal({
   const [forgotPasscodeMode, setForgotPasscodeMode] = useState(false);
   const [oldPasscode, setOldPasscode] = useState('');
   const [newPasscode, setNewPasscode] = useState('');
+  const [confirmNewPasscode, setConfirmNewPasscode] = useState('');
   const [showOldPasscode, setShowOldPasscode] = useState(false);
   const [showNewPasscode, setShowNewPasscode] = useState(false);
+  const [showConfirmNewPasscode, setShowConfirmNewPasscode] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [passcodeSuccessBanner, setPasscodeSuccessBanner] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+
+  const [inTabOldPasscode, setInTabOldPasscode] = useState('');
+  const [inTabNewPasscode, setInTabNewPasscode] = useState('');
+  const [inTabConfirmPasscode, setInTabConfirmPasscode] = useState('');
+  const [showInTabOldPasscode, setShowInTabOldPasscode] = useState(false);
+  const [showInTabNewPasscode, setShowInTabNewPasscode] = useState(false);
+  const [inTabPasscodeBusy, setInTabPasscodeBusy] = useState(false);
+  const [inTabPasscodeMsg, setInTabPasscodeMsg] = useState('');
+  const [inTabPasscodeErr, setInTabPasscodeErr] = useState('');
 
   const [tab, setTab] = useState<AdminTab>('subscribers');
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
@@ -158,20 +170,31 @@ export function AdminIntegrationsModal({
   const [recoverErr, setRecoverErr] = useState('');
 
   const prevCountsRef = useRef<{ payments: number; users: number } | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
     setWhatsappChannelUrl(config.whatsappChannelUrl);
     setSupportWhatsAppNumber(config.supportWhatsAppNumber || '971551608801');
     setInstagramUrl(config.instagramUrl);
     setFacebookUrl(config.facebookUrl || '');
     setTiktokUrl(config.tiktokUrl || '');
-    setSaveError('');
-    setSaveMessage('');
-    setAuthError('');
-    setForgotPasscodeMode(false);
-    setOldPasscode('');
-    setNewPasscode('');
+
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setSaveError('');
+      setSaveMessage('');
+      setAuthError('');
+      setForgotPasscodeMode(false);
+      setOldPasscode('');
+      setNewPasscode('');
+      setConfirmNewPasscode('');
+      setInTabPasscodeMsg('');
+      setInTabPasscodeErr('');
+    }
   }, [open, config]);
 
   const loadOverview = useCallback(
@@ -418,12 +441,15 @@ export function AdminIntegrationsModal({
   const handleAdminAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setPasscodeSuccessBanner('');
     setAuthLoading(true);
     try {
+      const cleanPasscode = passcode.trim();
       const res = config.needsAdminClaim
-        ? await adminClaim(passcode)
-        : await adminLogin(passcode);
+        ? await adminClaim(cleanPasscode)
+        : await adminLogin(cleanPasscode);
       setAdminToken(res.token);
+      setPasscode('');
       await onConfigUpdated();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'تعذر التحقق من رمز المسؤول.');
@@ -435,18 +461,105 @@ export function AdminIntegrationsModal({
   const handleChangeAdminPasscode = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setPasscodeSuccessBanner('');
+    const oldClean = oldPasscode.trim();
+    const newClean = newPasscode.trim();
+    const confirmClean = confirmNewPasscode.trim();
+
+    if (!oldClean) {
+      setAuthError(lang === 'ar' ? 'يرجى إدخال كلمة المرور القديمة.' : 'Please enter the old passcode.');
+      return;
+    }
+    if (newClean.length < 6 || newClean.length > 64) {
+      setAuthError(
+        lang === 'ar'
+          ? 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.'
+          : 'New passcode must be at least 6 characters.'
+      );
+      return;
+    }
+    if (newClean !== confirmClean) {
+      setAuthError(
+        lang === 'ar'
+          ? 'كلمتا المرور الجديدتان غير متطابقتين. تأكد من كتابتهما بنفس الشكل.'
+          : 'New passcode and confirmation do not match.'
+      );
+      return;
+    }
+
     setAuthLoading(true);
     try {
-      const res = await adminChangePasscode(oldPasscode, newPasscode);
-      setAdminToken(res.token);
-      setForgotPasscodeMode(false);
+      const res = await adminChangePasscode(oldClean, newClean);
+      setPasscode('');
       setOldPasscode('');
       setNewPasscode('');
+      setConfirmNewPasscode('');
+      setForgotPasscodeMode(false);
+      setAdminToken(res.token);
+      setPasscodeSuccessBanner(
+        lang === 'ar'
+          ? 'تم التحقق من كلمة المرور القديمة وحفظ كلمة المرور الجديدة بنجاح — يمكنك الدخول بها من الآن فصاعداً.'
+          : 'Old passcode verified and new passcode saved permanently.'
+      );
       await onConfigUpdated();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'تعذر تغيير كلمة مرور إدارة المنصة.');
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleInTabChangePasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInTabPasscodeErr('');
+    setInTabPasscodeMsg('');
+    const oldClean = inTabOldPasscode.trim();
+    const newClean = inTabNewPasscode.trim();
+    const confirmClean = inTabConfirmPasscode.trim();
+
+    if (!oldClean) {
+      setInTabPasscodeErr(
+        lang === 'ar' ? 'يرجى إدخال كلمة المرور الحالية.' : 'Please enter current passcode.'
+      );
+      return;
+    }
+    if (newClean.length < 6 || newClean.length > 64) {
+      setInTabPasscodeErr(
+        lang === 'ar'
+          ? 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.'
+          : 'New passcode must be at least 6 characters.'
+      );
+      return;
+    }
+    if (newClean !== confirmClean) {
+      setInTabPasscodeErr(
+        lang === 'ar'
+          ? 'كلمتا المرور الجديدتان غير متطابقتين.'
+          : 'New passcode and confirmation do not match.'
+      );
+      return;
+    }
+
+    setInTabPasscodeBusy(true);
+    try {
+      const res = await adminChangePasscode(oldClean, newClean);
+      setAdminToken(res.token);
+      setPasscode('');
+      setInTabOldPasscode('');
+      setInTabNewPasscode('');
+      setInTabConfirmPasscode('');
+      setInTabPasscodeMsg(
+        lang === 'ar'
+          ? 'تم حفظ كلمة مرور إدارة المنصة الجديدة بنجاح وتفعيلها فوراً.'
+          : 'New platform admin passcode saved and active.'
+      );
+      await onConfigUpdated();
+    } catch (err) {
+      setInTabPasscodeErr(
+        err instanceof Error ? err.message : 'تعذر تحديث كلمة مرور إدارة المنصة.'
+      );
+    } finally {
+      setInTabPasscodeBusy(false);
     }
   };
 
@@ -664,9 +777,43 @@ export function AdminIntegrationsModal({
                     : 'Refresh'}
                 </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminToken('');
+                  setPasscode('');
+                  setOldPasscode('');
+                  setNewPasscode('');
+                  setConfirmNewPasscode('');
+                  setAuthError('');
+                  setPasscodeSuccessBanner('');
+                  setForgotPasscodeMode(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090807] border border-[#2D261E] text-xs font-bold text-[#A89D8D] hover:text-[#F5EFE6] hover:border-[#D4AF6A]/50 transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{isAr ? 'قفل اللوحة' : 'Lock'}</span>
+              </button>
             </div>
           )}
         </div>
+
+        {adminToken && passcodeSuccessBanner && (
+          <div className="mb-4 px-3.5 py-2.5 rounded-xl border bg-emerald-950/60 border-emerald-500/60 text-emerald-200 text-xs font-semibold flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{passcodeSuccessBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPasscodeSuccessBanner('')}
+              className="text-[11px] opacity-75 hover:opacity-100 px-2 py-0.5 rounded bg-black/30"
+            >
+              {isAr ? 'إغلاق' : 'Dismiss'}
+            </button>
+          </div>
+        )}
 
         {adminToken && refreshStatus.type !== 'idle' && (
           <div
@@ -700,7 +847,12 @@ export function AdminIntegrationsModal({
 
         {!adminToken ? (
           forgotPasscodeMode ? (
-            <form onSubmit={handleChangeAdminPasscode} className="space-y-4 max-w-md">
+            <form
+              key="admin-forgot-passcode-form"
+              autoComplete="off"
+              onSubmit={handleChangeAdminPasscode}
+              className="space-y-4 max-w-md"
+            >
               <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-xs text-[#E6DCCB] space-y-1.5">
                 <div className="flex items-center gap-2 font-semibold text-[#D4AF6A]">
                   <KeyRound className="w-4 h-4" />
@@ -708,19 +860,25 @@ export function AdminIntegrationsModal({
                 </div>
                 <p className="text-[#A89D8D]">
                   {isAr
-                    ? 'أدخل كلمة المرور القديمة ثم كلمة المرور الجديدة لحفظها فوراً والدخول إلى لوحة الإدارة.'
-                    : 'Enter your old passcode followed by the new passcode to save and unlock.'}
+                    ? 'أدخل كلمة المرور القديمة ثم كلمة المرور الجديدة وتأكيدها لحفظها فوراً والدخول إلى لوحة الإدارة.'
+                    : 'Enter your old passcode followed by the new passcode and confirmation to save and unlock.'}
                 </p>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                <label
+                  htmlFor="admin-reset-old-passcode"
+                  className="block text-xs font-medium text-[#E6DCCB] mb-1.5"
+                >
                   {isAr ? 'كلمة المرور القديمة' : 'Old Passcode'}
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
                   <input
+                    id="admin-reset-old-passcode"
+                    name="admin_old_passcode"
                     type={showOldPasscode ? 'text' : 'password'}
+                    autoComplete="off"
                     required
                     dir="ltr"
                     value={oldPasscode}
@@ -740,13 +898,19 @@ export function AdminIntegrationsModal({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5">
+                <label
+                  htmlFor="admin-reset-new-passcode"
+                  className="block text-xs font-medium text-[#E6DCCB] mb-1.5"
+                >
                   {isAr ? 'كلمة المرور الجديدة (6 أحرف فأكثر)' : 'New Passcode (6+ chars)'}
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
                   <input
+                    id="admin-reset-new-passcode"
+                    name="admin_new_passcode"
                     type={showNewPasscode ? 'text' : 'password'}
+                    autoComplete="new-password"
                     required
                     minLength={6}
                     dir="ltr"
@@ -762,6 +926,39 @@ export function AdminIntegrationsModal({
                     className="absolute top-2 left-2 p-1.5 rounded-md text-[#A89D8D] hover:text-[#D4AF6A]"
                   >
                     {showNewPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="admin-reset-confirm-passcode"
+                  className="block text-xs font-medium text-[#E6DCCB] mb-1.5"
+                >
+                  {isAr ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Passcode'}
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
+                  <input
+                    id="admin-reset-confirm-passcode"
+                    name="admin_confirm_new_passcode"
+                    type={showConfirmNewPasscode ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    dir="ltr"
+                    value={confirmNewPasscode}
+                    onChange={(e) => setConfirmNewPasscode(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full bg-[#090807] border border-[#2D261E] rounded-lg pr-10 pl-10 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmNewPasscode((p) => !p)}
+                    aria-label={isAr ? 'إظهار/إخفاء' : 'Toggle visibility'}
+                    className="absolute top-2 left-2 p-1.5 rounded-md text-[#A89D8D] hover:text-[#D4AF6A]"
+                  >
+                    {showConfirmNewPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
@@ -785,6 +982,9 @@ export function AdminIntegrationsModal({
                   onClick={() => {
                     setForgotPasscodeMode(false);
                     setAuthError('');
+                    setOldPasscode('');
+                    setNewPasscode('');
+                    setConfirmNewPasscode('');
                   }}
                   className="px-4 py-2.5 rounded-lg border border-[#2D261E] text-xs font-semibold text-[#A89D8D] hover:text-[#F5EFE6]"
                 >
@@ -793,7 +993,12 @@ export function AdminIntegrationsModal({
               </div>
             </form>
           ) : (
-            <form onSubmit={handleAdminAuth} className="space-y-4 max-w-md">
+            <form
+              key="admin-login-form"
+              autoComplete="off"
+              onSubmit={handleAdminAuth}
+              className="space-y-4 max-w-md"
+            >
               <div className="p-4 rounded-xl bg-[#090807] border border-[#29231B] text-xs text-[#E6DCCB] space-y-1.5">
                 <div className="flex items-center gap-2 font-semibold text-[#D4AF6A]">
                   <Shield className="w-4 h-4" />
@@ -820,7 +1025,10 @@ export function AdminIntegrationsModal({
 
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label className="block text-xs font-medium text-[#E6DCCB]">
+                  <label
+                    htmlFor="admin-login-passcode"
+                    className="block text-xs font-medium text-[#E6DCCB]"
+                  >
                     {config.needsAdminClaim
                       ? isAr
                         ? 'تعيين رمز مالك المنصة'
@@ -835,6 +1043,9 @@ export function AdminIntegrationsModal({
                       onClick={() => {
                         setForgotPasscodeMode(true);
                         setAuthError('');
+                        setOldPasscode('');
+                        setNewPasscode('');
+                        setConfirmNewPasscode('');
                       }}
                       className="text-xs font-bold text-[#D4AF6A] hover:underline"
                     >
@@ -845,7 +1056,10 @@ export function AdminIntegrationsModal({
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-[#A89D8D] absolute top-3 right-3" />
                   <input
+                    id="admin-login-passcode"
+                    name="admin_login_passcode"
                     type={showPasscode ? 'text' : 'password'}
+                    autoComplete="off"
                     required
                     minLength={6}
                     dir="ltr"
@@ -2416,6 +2630,147 @@ export function AdminIntegrationsModal({
                     className="px-6 py-2.5 rounded-lg bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#E2C285] disabled:opacity-60"
                   >
                     {saving ? '...' : isAr ? 'حفظ التغييرات' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {tab === 'channels' && (
+              <form
+                key="admin-in-tab-change-passcode"
+                autoComplete="off"
+                onSubmit={handleInTabChangePasscode}
+                className="mt-6 p-5 rounded-xl bg-[#090807] border border-[#D4AF6A]/40 space-y-4 max-w-2xl"
+              >
+                <div className="flex items-center gap-2 text-sm font-bold text-[#D4AF6A]">
+                  <KeyRound className="w-4 h-4" />
+                  <span>
+                    {isAr ? 'تغيير كلمة مرور إدارة المنصة' : 'Change Platform Admin Passcode'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#A89D8D] leading-relaxed">
+                  {isAr
+                    ? 'أدخل كلمة المرور الحالية ثم كلمة المرور الجديدة وتأكيدها لحفظها فوراً في الخادم والسحابة.'
+                    : 'Enter your current passcode, new passcode, and confirmation to update immediately.'}
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="admin-intab-old-passcode"
+                      className="block text-[11px] text-[#E6DCCB] mb-1"
+                    >
+                      {isAr ? 'كلمة المرور الحالية' : 'Current Passcode'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="admin-intab-old-passcode"
+                        name="admin_intab_old_passcode"
+                        type={showInTabOldPasscode ? 'text' : 'password'}
+                        autoComplete="off"
+                        required
+                        dir="ltr"
+                        value={inTabOldPasscode}
+                        onChange={(e) => setInTabOldPasscode(e.target.value)}
+                        placeholder="••••••"
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg ps-3 pe-9 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowInTabOldPasscode((p) => !p)}
+                        aria-label={isAr ? 'إظهار/إخفاء' : 'Toggle visibility'}
+                        className="absolute inset-y-0 end-2 flex items-center text-[#A89D8D] hover:text-[#D4AF6A]"
+                      >
+                        {showInTabOldPasscode ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-intab-new-passcode"
+                      className="block text-[11px] text-[#E6DCCB] mb-1"
+                    >
+                      {isAr ? 'كلمة المرور الجديدة (6+)' : 'New Passcode (6+)'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="admin-intab-new-passcode"
+                        name="admin_intab_new_passcode"
+                        type={showInTabNewPasscode ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        minLength={6}
+                        dir="ltr"
+                        value={inTabNewPasscode}
+                        onChange={(e) => setInTabNewPasscode(e.target.value)}
+                        placeholder="••••••"
+                        className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg ps-3 pe-9 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowInTabNewPasscode((p) => !p)}
+                        aria-label={isAr ? 'إظهار/إخفاء' : 'Toggle visibility'}
+                        className="absolute inset-y-0 end-2 flex items-center text-[#A89D8D] hover:text-[#D4AF6A]"
+                      >
+                        {showInTabNewPasscode ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-intab-confirm-passcode"
+                      className="block text-[11px] text-[#E6DCCB] mb-1"
+                    >
+                      {isAr ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Passcode'}
+                    </label>
+                    <input
+                      id="admin-intab-confirm-passcode"
+                      name="admin_intab_confirm_passcode"
+                      type={showInTabNewPasscode ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      dir="ltr"
+                      value={inTabConfirmPasscode}
+                      onChange={(e) => setInTabConfirmPasscode(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full bg-[#12100E] border border-[#2D261E] rounded-lg px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                  </div>
+                </div>
+
+                {inTabPasscodeErr && (
+                  <div className="p-2.5 rounded-lg bg-red-950/60 border border-red-800/60 text-xs text-red-200">
+                    {inTabPasscodeErr}
+                  </div>
+                )}
+                {inTabPasscodeMsg && (
+                  <div className="p-2.5 rounded-lg bg-emerald-950/60 border border-emerald-700/60 text-xs text-emerald-200">
+                    {inTabPasscodeMsg}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end">
+                  <button
+                    type="submit"
+                    disabled={inTabPasscodeBusy}
+                    className="px-5 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] disabled:opacity-60"
+                  >
+                    {inTabPasscodeBusy
+                      ? '...'
+                      : isAr
+                      ? 'حفظ كلمة المرور الجديدة'
+                      : 'Save New Passcode'}
                   </button>
                 </div>
               </form>

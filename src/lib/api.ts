@@ -34,6 +34,7 @@ import type {
   RestaurantSupervisor,
   RestaurantTable,
   RestaurantWaiter,
+  RestaurantDriver,
   SupervisorPermissions,
   TableReservation,
   TableStatus,
@@ -233,6 +234,7 @@ export interface DriverPortalRestaurantMeta {
   googleMapsUrl: string;
   defaultDriverName?: string;
   defaultDriverPhone?: string;
+  drivers?: Array<{ id: string; name: string; phone: string }>;
 }
 
 export function fetchDriverPortalOrders(slug: string): Promise<{
@@ -435,6 +437,7 @@ export function fetchMyWorkspace(
   supervisors?: RestaurantSupervisor[];
   supervisorPermissions?: SupervisorPermissions | null;
   waiters?: RestaurantWaiter[];
+  drivers?: RestaurantDriver[];
   trialDaysRemaining?: number;
   isSubscriptionExpired?: boolean;
 }> {
@@ -1048,6 +1051,24 @@ export function deleteWaiter(token: string, id: string): Promise<{ deleted: bool
   return apiRequest(`/api/waiters/${encodeURIComponent(id)}`, { method: 'DELETE' }, token);
 }
 
+export function createDriver(
+  token: string,
+  payload: { restaurantId: string; name: string; phone: string }
+): Promise<{ driver: RestaurantDriver }> {
+  return apiRequest(
+    '/api/drivers',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function deleteDriver(token: string, id: string): Promise<{ deleted: boolean }> {
+  return apiRequest(`/api/drivers/${encodeURIComponent(id)}`, { method: 'DELETE' }, token);
+}
+
 export function markNotificationsRead(token: string, restaurantId: string): Promise<{ ok: boolean }> {
   return apiRequest(
     '/api/notifications/mark-read',
@@ -1343,10 +1364,10 @@ export async function reverseGeocodeCoords(
   };
 }
 
-export async function searchAddressText(
+export async function searchAddressSuggestions(
   query: string,
   lang: 'ar' | 'en'
-): Promise<{ lat: number; lng: number; address: string } | null> {
+): Promise<Array<{ lat: number; lng: number; address: string }>> {
   const res = await fetch(
     `/api/public/maps/geocode-text?q=${encodeURIComponent(query)}&lang=${encodeURIComponent(lang)}`
   );
@@ -1354,6 +1375,7 @@ export async function searchAddressText(
     lat?: number;
     lng?: number;
     address?: string;
+    suggestions?: Array<{ lat?: number; lng?: number; address?: string }>;
     quotaExceeded?: boolean;
     error?: { status?: string } | string;
   };
@@ -1363,16 +1385,33 @@ export async function searchAddressText(
     (typeof data.error === 'object' && data.error?.status === 'RESOURCE_EXHAUSTED')
   ) {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-    return null;
+    return [];
   }
-  if (!res.ok || typeof data.lat !== 'number' || typeof data.lng !== 'number') {
-    return null;
+  if (!res.ok) return [];
+  if (Array.isArray(data.suggestions) && data.suggestions.length > 0) {
+    return data.suggestions
+      .filter(
+        (s): s is { lat: number; lng: number; address?: string } =>
+          typeof s.lat === 'number' && typeof s.lng === 'number'
+      )
+      .map((s) => ({
+        lat: s.lat,
+        lng: s.lng,
+        address: s.address || query,
+      }));
   }
-  return {
-    lat: data.lat,
-    lng: data.lng,
-    address: data.address || query,
-  };
+  if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+    return [{ lat: data.lat, lng: data.lng, address: data.address || query }];
+  }
+  return [];
+}
+
+export async function searchAddressText(
+  query: string,
+  lang: 'ar' | 'en'
+): Promise<{ lat: number; lng: number; address: string } | null> {
+  const list = await searchAddressSuggestions(query, lang);
+  return list[0] || null;
 }
 
 export async function ipLocateFallback(lang: 'ar' | 'en'): Promise<{
@@ -1380,34 +1419,63 @@ export async function ipLocateFallback(lang: 'ar' | 'en'): Promise<{
   lng: number;
   address: string;
   approximate: boolean;
-}> {
+} | null> {
+  // Prefer direct browser lookup so we get the user's real IP rather than the server's data center IP
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    const directRes = await fetch('https://ipwho.is/', { signal: controller.signal });
+    window.clearTimeout(timer);
+    if (directRes.ok) {
+      const d = (await directRes.json()) as {
+        success?: boolean;
+        latitude?: number;
+        longitude?: number;
+        city?: string;
+        region?: string;
+        country?: string;
+      };
+      if (d.success && typeof d.latitude === 'number' && typeof d.longitude === 'number') {
+        const area = [d.city, d.region, d.country].filter(Boolean).join('، ');
+        return {
+          lat: d.latitude,
+          lng: d.longitude,
+          address: area || (lang === 'en' ? 'Approximate area' : 'منطقتك التقريبية'),
+          approximate: true,
+        };
+      }
+    }
+  } catch {
+    // Fall through to server public-IP-only proxy
+  }
+
   try {
     const res = await fetch(`/api/public/maps/ip-locate?lang=${encodeURIComponent(lang)}`);
     if (res.ok) {
       const data = (await res.json()) as {
+        available?: boolean;
         lat?: number;
         lng?: number;
         address?: string;
         approximate?: boolean;
       };
-      if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+      if (
+        data.available !== false &&
+        typeof data.lat === 'number' &&
+        typeof data.lng === 'number'
+      ) {
         return {
           lat: data.lat,
           lng: data.lng,
-          address: data.address || (lang === 'en' ? 'Dubai, UAE' : 'دبي، الإمارات العربية المتحدة'),
+          address: data.address || (lang === 'en' ? 'Approximate area' : 'منطقتك التقريبية'),
           approximate: Boolean(data.approximate ?? true),
         };
       }
     }
   } catch {
-    // Fallback below
+    // Ignore
   }
-  return {
-    lat: 25.2048,
-    lng: 55.2708,
-    address: lang === 'en' ? 'Dubai, UAE' : 'دبي، الإمارات العربية المتحدة',
-    approximate: true,
-  };
+  return null;
 }
 
 export async function askMinePlusAssistant(payload: {

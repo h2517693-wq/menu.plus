@@ -14,6 +14,7 @@ import type {
   RestaurantSupervisor,
   RestaurantTable,
   RestaurantWaiter,
+  RestaurantDriver,
   TableReservation,
 } from '../types.ts';
 
@@ -32,6 +33,7 @@ export interface FirestoreWorkspaceSnapshot {
   notifications: RestaurantNotification[];
   supervisors: RestaurantSupervisor[];
   waiters: RestaurantWaiter[];
+  drivers?: RestaurantDriver[];
   posLogs?: PosSyncLog[];
   reviews: CustomerReview[];
   foodFaqs: FoodFaqItem[];
@@ -236,6 +238,7 @@ export function buildOwnerWorkspaceSnapshot(
     notifications: db.notifications.filter((n) => restIds.has(n.restaurantId)).slice(-100),
     supervisors: db.supervisors.filter((s) => restIds.has(s.restaurantId)),
     waiters: db.waiters.filter((w) => restIds.has(w.restaurantId)),
+    drivers: (db.drivers || []).filter((d) => restIds.has(d.restaurantId)),
     posLogs: (db.posLogs || []).filter((lg) => restIds.has(lg.restaurantId)).slice(-200),
     reviews: db.reviews.filter((rv) => restIds.has(rv.restaurantId)).slice(-120),
     foodFaqs: db.foodFaqs.filter((fq) => restIds.has(fq.restaurantId)).slice(-120),
@@ -780,6 +783,7 @@ export function mergeSnapshotIntoDb(
   upsertById(draft.notifications, snapshot.notifications);
   upsertById(draft.supervisors, snapshot.supervisors);
   upsertById(draft.waiters, snapshot.waiters);
+  upsertById(draft.drivers, snapshot.drivers);
   upsertById(draft.posLogs, snapshot.posLogs);
   upsertById(draft.reviews, snapshot.reviews);
   upsertById(draft.foodFaqs, snapshot.foodFaqs);

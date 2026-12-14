@@ -32,6 +32,7 @@ import type {
   RestaurantSupervisor,
   RestaurantTable,
   RestaurantWaiter,
+  RestaurantDriver,
   SupervisorPermissions,
   TableReservation,
 } from './types';
@@ -136,6 +137,7 @@ export default function App() {
   const [foodFaqs, setFoodFaqs] = useState<FoodFaqItem[]>([]);
   const [supervisors, setSupervisors] = useState<RestaurantSupervisor[]>([]);
   const [waiters, setWaiters] = useState<RestaurantWaiter[]>([]);
+  const [drivers, setDrivers] = useState<RestaurantDriver[]>([]);
   const [isOwner, setIsOwner] = useState<boolean>(true);
   const [supervisorPermissions, setSupervisorPermissions] = useState<SupervisorPermissions | null>(null);
   const [trialDaysRemaining, setTrialDaysRemaining] = useState<number>(7);
@@ -182,6 +184,7 @@ export default function App() {
     return 'al-diwan-royal';
   });
   const [driverSlug, setDriverSlug] = useState<string>('');
+  const [driverParamId, setDriverParamId] = useState<string>('');
   const [printerBridgeToken, setPrinterBridgeToken] = useState<string>('');
   const [tableParam, setTableParam] = useState<string>('');
 
@@ -235,6 +238,7 @@ export default function App() {
       setView('printer_bridge');
     } else if (drvSlug) {
       setDriverSlug(drvSlug);
+      setDriverParamId(params.get('d') || params.get('driverId') || '');
       setView('driver_portal');
     } else if (menuSlug) {
       setPublicMenuSlug(menuSlug);
@@ -367,6 +371,7 @@ export default function App() {
       setSupervisors(data.supervisors || []);
       setSupervisorPermissions(data.supervisorPermissions || null);
       setWaiters(data.waiters || []);
+      setDrivers(data.drivers || []);
       setIsOwner(data.isOwner !== false);
       setTrialDaysRemaining(data.trialDaysRemaining ?? 7);
       setIsSubscriptionExpired(Boolean(data.isSubscriptionExpired));
@@ -619,6 +624,7 @@ export default function App() {
     setSupervisors([]);
     setSupervisorPermissions(null);
     setWaiters([]);
+    setDrivers([]);
     setIsOwner(true);
     setTrialDaysRemaining(7);
     setIsSubscriptionExpired(false);
@@ -743,14 +749,9 @@ export default function App() {
       ) : view === 'driver_portal' && driverSlug ? (
         <DriverPortalView
           slug={driverSlug}
+          driverId={driverParamId || undefined}
           lang={lang}
           onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
-          onBackHome={() => {
-            if (window.location.search.includes('driver=')) {
-              window.history.replaceState({}, '', '/');
-            }
-            setView(user && restaurant ? 'dashboard' : 'landing');
-          }}
         />
       ) : view === 'public_menu' ? (
         <PublicMenuView
@@ -787,6 +788,7 @@ export default function App() {
           supervisors={supervisors}
           supervisorPermissions={supervisorPermissions}
           waiters={waiters}
+          drivers={drivers}
           isOwner={isOwner}
           trialDaysRemaining={trialDaysRemaining}
           isSubscriptionExpired={isSubscriptionExpired}

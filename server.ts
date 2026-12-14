@@ -98,6 +98,7 @@ import {
   type RestaurantSupervisor,
   type RestaurantTable,
   type RestaurantWaiter,
+  type RestaurantDriver,
   type SupervisorPermissions,
   type TableReservation,
   type TableStatus,
@@ -1790,16 +1791,25 @@ async function startServer(): Promise<void> {
           res.status(429).json({ error: 'Google Maps Geocoding quota reached', quotaExceeded: true });
           return;
         }
-        const first = gData.results?.[0];
-        if (
-          gRes.ok &&
-          typeof first?.location?.latitude === 'number' &&
-          typeof first?.location?.longitude === 'number'
-        ) {
+        const validResults = (gData.results || [])
+          .filter(
+            (r) =>
+              typeof r?.location?.latitude === 'number' &&
+              typeof r?.location?.longitude === 'number'
+          )
+          .slice(0, 5)
+          .map((r) => ({
+            lat: r.location!.latitude!,
+            lng: r.location!.longitude!,
+            address: r.formattedAddress || query,
+          }));
+        const first = validResults[0];
+        if (gRes.ok && first) {
           res.json({
-            lat: first.location.latitude,
-            lng: first.location.longitude,
-            address: first.formattedAddress || query,
+            lat: first.lat,
+            lng: first.lng,
+            address: first.address,
+            suggestions: validResults,
             source: 'google',
           });
           return;
@@ -1811,7 +1821,7 @@ async function startServer(): Promise<void> {
 
     try {
       const nomResp = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(
           query
         )}&accept-language=${langCode}`,
         { headers: { 'User-Agent': 'MenuPlus/1.0' } }
@@ -1822,14 +1832,25 @@ async function startServer(): Promise<void> {
           lon?: string;
           display_name?: string;
         }>;
-        const first = arr?.[0];
-        const lat = Number(first?.lat);
-        const lng = Number(first?.lon);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        const suggestions = (arr || [])
+          .map((item) => {
+            const lat = Number(item?.lat);
+            const lng = Number(item?.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            return {
+              lat,
+              lng,
+              address: item?.display_name?.split(',').slice(0, 4).join('، ') || query,
+            };
+          })
+          .filter((x): x is { lat: number; lng: number; address: string } => Boolean(x));
+        const first = suggestions[0];
+        if (first) {
           res.json({
-            lat,
-            lng,
-            address: first?.display_name?.split(',').slice(0, 3).join('، ') || query,
+            lat: first.lat,
+            lng: first.lng,
+            address: first.address,
+            suggestions,
             source: 'nominatim',
           });
           return;
@@ -1842,23 +1863,42 @@ async function startServer(): Promise<void> {
     res.status(404).json({ error: 'لم يتم العثور على العنوان.' });
   });
 
-  // IP-based coarse location fallback when browser GPS is unavailable or blocked inside iframe
+  // IP-based coarse location fallback when browser GPS is unavailable (uses real public client IP only, never server IP or hardcoded city)
   app.get('/api/public/maps/ip-locate', async (req, res) => {
     const langCode = req.query.lang === 'en' ? 'en' : 'ar';
-    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    const isPrivateIp =
-      !fwd ||
-      fwd === '127.0.0.1' ||
-      fwd === '::1' ||
-      fwd.startsWith('10.') ||
-      fwd.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(fwd);
+    const rawCandidates = [
+      String(req.headers['cf-connecting-ip'] || ''),
+      String(req.headers['x-forwarded-for'] || '').split(',')[0],
+      String(req.headers['x-real-ip'] || ''),
+      String(req.headers['fastly-client-ip'] || ''),
+      String(req.ip || ''),
+    ]
+      .map((s) => s.trim().replace(/^::ffff:/i, ''))
+      .filter(Boolean);
+
+    const isPrivateOrLoopback = (ip: string): boolean =>
+      !ip ||
+      ip === '127.0.0.1' ||
+      ip === '::1' ||
+      ip.startsWith('10.') ||
+      ip.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+      ip.toLowerCase().startsWith('fc') ||
+      ip.toLowerCase().startsWith('fd') ||
+      ip.toLowerCase().startsWith('fe80:');
+
+    const publicClientIp = rawCandidates.find((ip) => !isPrivateOrLoopback(ip));
+    if (!publicClientIp) {
+      res.json({ available: false, reason: 'private_ip' });
+      return;
+    }
 
     try {
-      const targetUrl = isPrivateIp ? 'https://ipwho.is/' : `https://ipwho.is/${encodeURIComponent(fwd)}`;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3500);
-      const resp = await fetch(targetUrl, { signal: controller.signal });
+      const resp = await fetch(`https://ipwho.is/${encodeURIComponent(publicClientIp)}`, {
+        signal: controller.signal,
+      });
       clearTimeout(timeout);
       if (resp.ok) {
         const data = (await resp.json()) as {
@@ -1872,24 +1912,21 @@ async function startServer(): Promise<void> {
         if (data.success && typeof data.latitude === 'number' && typeof data.longitude === 'number') {
           const area = [data.city, data.region, data.country].filter(Boolean).join('، ');
           res.json({
+            available: true,
             lat: data.latitude,
             lng: data.longitude,
             address: area || (langCode === 'en' ? 'Current approximate city' : 'موقعك التقريبي الحالي'),
+            approximate: true,
             source: 'ip',
           });
           return;
         }
       }
     } catch {
-      // Fallback safely below
+      // Do not substitute server IP or hardcoded city coordinates
     }
 
-    res.json({
-      lat: 25.2048,
-      lng: 55.2708,
-      address: langCode === 'en' ? 'Dubai (Adjust pin on map)' : 'دبي (حرّك الدبوس على الخريطة بدقة)',
-      source: 'default',
-    });
+    res.json({ available: false, reason: 'lookup_failed' });
   });
 
   // Public menu by slug (for QR code scans & live demo)
@@ -2461,6 +2498,15 @@ async function startServer(): Promise<void> {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 40);
 
+    const savedDrivers = (db.drivers || [])
+      .filter((d) => d.restaurantId === restaurant.id && d.active !== false)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        phone: d.phone,
+      }));
+
     res.json({
       restaurant: {
         id: restaurant.id,
@@ -2474,6 +2520,7 @@ async function startServer(): Promise<void> {
         googleMapsUrl: restaurant.googleMapsUrl || '',
         defaultDriverName: restaurant.defaultDriverName || '',
         defaultDriverPhone: restaurant.defaultDriverPhone || '',
+        drivers: savedDrivers,
       },
       orders,
     });
@@ -3700,6 +3747,11 @@ async function startServer(): Promise<void> {
           .filter((w) => w.restaurantId === activeRestaurant.id)
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       : [];
+    const drivers = activeRestaurant
+      ? (freshDb.drivers || [])
+          .filter((d) => d.restaurantId === activeRestaurant.id)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
     const reviews = activeRestaurant
       ? freshDb.reviews
           .filter((rv) => rv.restaurantId === activeRestaurant.id)
@@ -3730,6 +3782,7 @@ async function startServer(): Promise<void> {
       supervisors,
       supervisorPermissions,
       waiters,
+      drivers,
       reviews,
       foodFaqs,
       trialDaysRemaining: access?.daysRemaining ?? 0,
@@ -6588,6 +6641,86 @@ async function startServer(): Promise<void> {
     res.json({ deleted: true });
   });
 
+  // Restaurant Delivery Drivers CRUD (Full Name + Phone, unlimited team members)
+  app.post('/api/drivers', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const name = sanitizeString(req.body?.name, 80);
+    const phone = sanitizeString(req.body?.phone, 32);
+
+    if (!restaurantId || name.length < 2 || phone.length < 5) {
+      res.status(400).json({ error: 'يرجى إدخال الاسم الكامل لمندوب الدلفري ورقم هاتفه بشكل صحيح.' });
+      return;
+    }
+
+    const db = readDb();
+    const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
+    if (
+      !rest ||
+      (!hasRestaurantPermission(db, rest, req.auth!.sub, 'manageOrders') &&
+        !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings'))
+    ) {
+      res.status(403).json({ error: 'غير مصرح لك بإضافة مندوبي دلفري لهذا المطعم.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف إدارة مندوبي التوصيل حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
+
+    const driver: RestaurantDriver = {
+      id: `drv_${crypto.randomUUID().slice(0, 8)}`,
+      restaurantId: rest.id,
+      name,
+      phone,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    await mutateDb((draft) => {
+      if (!Array.isArray(draft.drivers)) draft.drivers = [];
+      draft.drivers.push(driver);
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.status(201).json({ driver });
+  });
+
+  app.delete('/api/drivers/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const id = sanitizeString(req.params.id, 60);
+    const db = readDb();
+    const existing = (db.drivers || []).find((d) => d.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'مندوب التوصيل غير موجود.' });
+      return;
+    }
+    const rest = db.restaurants.find((r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub));
+    if (
+      !rest ||
+      (!hasRestaurantPermission(db, rest, req.auth!.sub, 'manageOrders') &&
+        !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageSettings'))
+    ) {
+      res.status(403).json({ error: 'غير مصرح لك بحذف هذا المندوب.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(403).json({
+        error: 'انتهى الاشتراك — تم إيقاف تعديل مندوبي التوصيل حتى يتم تجديد الاشتراك.',
+        upgradeRequired: true,
+      });
+      return;
+    }
+
+    await mutateDb((draft) => {
+      draft.drivers = (draft.drivers || []).filter((d) => d.id !== id);
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ deleted: true });
+  });
+
   // Verify PayPal API connectivity (safe boolean check — zero secrets exposed)
   app.get('/api/paypal/status', async (_req, res) => {
     const { clientId, clientSecret, mode } = getEffectivePayPalConfig();
@@ -7308,7 +7441,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const db = readDb();
-    if (db.platformSettings.adminPasscodeHash) {
+    if (db.platformSettings.adminPasscodeHash && db.platformSettings.adminSalt) {
       res.status(409).json({ error: 'تم تعيين رمز مسؤول المنصة مسبقاً.' });
       return;
     }
@@ -7326,7 +7459,12 @@ async function startServer(): Promise<void> {
     });
     const fbCfg = getEffectiveFirebaseConfig();
     if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
-      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+      if (platformCloudSaveTimer) {
+        clearTimeout(platformCloudSaveTimer);
+        platformCloudSaveTimer = null;
+      }
+      const savedCloud = await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => false);
+      if (!savedCloud) schedulePlatformCloudRetry();
     }
 
     const token = signToken({ sub: 'platform_admin', email: 'admin@menuplus', role: 'platform_admin' });
@@ -7345,7 +7483,7 @@ async function startServer(): Promise<void> {
     const db = readDb();
 
     let valid = false;
-    if (db.platformSettings.adminPasscodeHash) {
+    if (db.platformSettings.adminPasscodeHash && db.platformSettings.adminSalt) {
       valid = verifyPassword(
         passcode,
         db.platformSettings.adminPasscodeHash,
@@ -7384,7 +7522,7 @@ async function startServer(): Promise<void> {
     const db = readDb();
 
     let oldValid = false;
-    if (db.platformSettings.adminPasscodeHash) {
+    if (db.platformSettings.adminPasscodeHash && db.platformSettings.adminSalt) {
       oldValid = verifyPassword(
         oldPasscode,
         db.platformSettings.adminPasscodeHash,
@@ -7410,9 +7548,29 @@ async function startServer(): Promise<void> {
       draft.platformSettings.adminSalt = salt;
       draft.platformSettings.updatedAt = new Date().toISOString();
     });
+
+    const verifiedAfterSave = readDb();
+    if (
+      !verifyPassword(
+        newPasscode,
+        verifiedAfterSave.platformSettings.adminPasscodeHash,
+        verifiedAfterSave.platformSettings.adminSalt
+      )
+    ) {
+      res.status(500).json({ error: 'تعذر التحقق من حفظ كلمة المرور الجديدة.' });
+      return;
+    }
+
     const fbCfg = getEffectiveFirebaseConfig();
     if (fbCfg && hasFirestoreServiceAccount(fbCfg.projectId)) {
-      await saveFullPlatformToFirestore(readDb(), fbCfg).catch(() => undefined);
+      if (platformCloudSaveTimer) {
+        clearTimeout(platformCloudSaveTimer);
+        platformCloudSaveTimer = null;
+      }
+      const savedCloud = await saveFullPlatformToFirestore(verifiedAfterSave, fbCfg).catch(
+        () => false
+      );
+      if (!savedCloud) schedulePlatformCloudRetry();
     }
 
     const token = signToken({ sub: 'platform_admin', email: 'admin@menuplus', role: 'platform_admin' });

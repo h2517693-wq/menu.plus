@@ -1764,6 +1764,12 @@ export function PublicMenuView({
                     apiKey={googleMapsApiKey}
                     lat={deliveryLat}
                     lng={deliveryLng}
+                    defaultCenter={
+                      typeof restaurant.locationLat === 'number' &&
+                      typeof restaurant.locationLng === 'number'
+                        ? { lat: restaurant.locationLat, lng: restaurant.locationLng }
+                        : null
+                    }
                     onSelectLocation={({ lat, lng, address }) => {
                       setDeliveryLat(lat);
                       setDeliveryLng(lng);

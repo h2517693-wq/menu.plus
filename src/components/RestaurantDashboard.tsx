@@ -77,12 +77,14 @@ import {
   changeOrderCancellationCode,
   clearAllNotifications,
   createCategory,
+  createDriver,
   createItem,
   createRestaurant,
   createRestaurantFaq,
   createTable,
   createWaiter,
   deleteCategory,
+  deleteDriver,
   deleteItem,
   deleteNotification,
   deleteRestaurantFaq,
@@ -173,6 +175,7 @@ import {
   type RestaurantSupervisor,
   type RestaurantTable,
   type RestaurantWaiter,
+  type RestaurantDriver,
   type SupervisorPermissions,
   type TableReservation,
   type TableStatus,
@@ -208,6 +211,7 @@ interface RestaurantDashboardProps {
   foodFaqs?: FoodFaqItem[];
   supervisors?: RestaurantSupervisor[];
   waiters?: RestaurantWaiter[];
+  drivers?: RestaurantDriver[];
   isOwner?: boolean;
   supervisorPermissions?: SupervisorPermissions | null;
   trialDaysRemaining?: number;
@@ -381,6 +385,7 @@ export function RestaurantDashboard({
   foodFaqs = [],
   supervisors = [],
   waiters = [],
+  drivers = [],
   isOwner = true,
   supervisorPermissions = null,
   trialDaysRemaining = 7,
@@ -873,6 +878,11 @@ export function RestaurantDashboard({
   const [waiterName, setWaiterName] = useState('');
   const [waiterPhone, setWaiterPhone] = useState('');
   const [waiterBusy, setWaiterBusy] = useState(false);
+  const [driverNameInput, setDriverNameInput] = useState('');
+  const [driverPhoneInput, setDriverPhoneInput] = useState('');
+  const [driverBusy, setDriverBusy] = useState(false);
+  const [copiedIndividualDriverId, setCopiedIndividualDriverId] = useState<string | null>(null);
+  const [showDriversManager, setShowDriversManager] = useState(false);
 
   useEffect(() => {
     setOptimisticReadAt(0);
@@ -2430,6 +2440,44 @@ export function RestaurantDashboard({
       showNotice(isAr ? 'تم حذف الويتر.' : 'Waiter removed.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حذف الويتر.');
+    }
+  };
+
+  const handleAddDriver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (guardExpired() || !driverNameInput.trim() || !driverPhoneInput.trim()) return;
+    setDriverBusy(true);
+    setStatusError('');
+    try {
+      const res = await createDriver(token, {
+        restaurantId: restaurant.id,
+        name: driverNameInput.trim(),
+        phone: driverPhoneInput.trim(),
+      });
+      setDriverNameInput('');
+      setDriverPhoneInput('');
+      await onRefresh(restaurant.id);
+      showNotice(
+        isAr
+          ? `تم حفظ مندوب التوصيل (${res.driver.name}) بنجاح.`
+          : `Courier (${res.driver.name}) saved.`
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر إضافة مندوب التوصيل.');
+    } finally {
+      setDriverBusy(false);
+    }
+  };
+
+  const handleDeleteDriver = async (driverId: string) => {
+    if (guardExpired()) return;
+    setStatusError('');
+    try {
+      await deleteDriver(token, driverId);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حذف مندوب التوصيل.' : 'Courier removed.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حذف مندوب التوصيل.');
     }
   };
 
@@ -5225,11 +5273,11 @@ export function RestaurantDashboard({
                   </p>
                 </div>
 
-                {/* Shared Driver Portal Link */}
+                {/* Shared Driver Portal Link + Drivers Team Drawer Toggle */}
                 <div className="p-2.5 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/40 flex flex-wrap items-center gap-2 text-xs">
                   <Truck className="w-4 h-4 text-[#D4AF6A]" />
                   <span className="font-bold text-[#F5EFE6]">
-                    {isAr ? 'رابط الدلفري المشترك:' : 'Courier Portal:'}
+                    {isAr ? 'رابط الدلفري:' : 'Courier Portal:'}
                   </span>
                   <button
                     type="button"
@@ -5241,7 +5289,7 @@ export function RestaurantDashboard({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] font-bold"
                   >
                     {copiedDriverUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />}
-                    <span>{copiedDriverUrl ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ للمندوبين' : 'Copy Link'}</span>
+                    <span>{copiedDriverUrl ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ رابط الدلفري' : 'Copy Link'}</span>
                   </button>
                   <a
                     href={driverPortalUrl}
@@ -5252,8 +5300,122 @@ export function RestaurantDashboard({
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>{isAr ? 'فتح صفحة الدلفري' : 'Open'}</span>
                   </a>
+                  <button
+                    type="button"
+                    onClick={() => setShowDriversManager((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold transition-colors ${
+                      showDriversManager
+                        ? 'bg-[#D4AF6A]/20 border-[#D4AF6A] text-[#D4AF6A]'
+                        : 'bg-[#191612] border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB]'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                    <span>
+                      {isAr
+                        ? `مندوبو الدلفري (${drivers.length})`
+                        : `Couriers (${drivers.length})`}
+                    </span>
+                  </button>
                 </div>
               </div>
+
+              {showDriversManager && (
+                <div className="p-4 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/40 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-[#F5EFE6] flex items-center gap-2">
+                        <Truck className="w-4 h-4 text-[#D4AF6A]" />
+                        <span>{isAr ? 'إدارة مندوبي التوصيل (الدلفري)' : 'Delivery Couriers Manager'}</span>
+                      </h3>
+                      <p className="text-[11px] text-[#A89D8D] mt-0.5">
+                        {isAr
+                          ? 'أضف أكثر من مندوب توصيل بالاسم الكامل ورقم الجوال، واحفظهم لنسخ رابط كل مندوب أو تعيينه على الطلبات وحذفه في أي وقت.'
+                          : 'Add multiple couriers with full name and phone number, save, copy individual courier links, or delete anytime.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleAddDriver} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      value={driverNameInput}
+                      onChange={(e) => setDriverNameInput(e.target.value)}
+                      placeholder={isAr ? 'الاسم الكامل للمندوب' : 'Courier full name'}
+                      className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      dir="ltr"
+                      value={driverPhoneInput}
+                      onChange={(e) => setDriverPhoneInput(e.target.value)}
+                      placeholder="+971500000000"
+                      className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={driverBusy || isExpired}
+                      className="py-2 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                    >
+                      {driverBusy ? '...' : isAr ? '+ إضافة وحفظ المندوب' : '+ Add & Save Courier'}
+                    </button>
+                  </form>
+
+                  {drivers.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+                      {drivers.map((drv) => {
+                        const individualDriverUrl = `${window.location.origin}/?driver=${encodeURIComponent(
+                          restaurant.slug
+                        )}&d=${encodeURIComponent(drv.id)}`;
+                        return (
+                          <div
+                            key={drv.id}
+                            className="p-3 rounded-xl bg-[#191612] border border-[#2D261E] flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="font-bold text-[#F5EFE6] truncate">{drv.name}</div>
+                              <div className="text-[11px] font-mono-tabular text-[#A89D8D]" dir="ltr">
+                                {drv.phone}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await navigator.clipboard
+                                    .writeText(individualDriverUrl)
+                                    .catch(() => undefined);
+                                  setCopiedIndividualDriverId(drv.id);
+                                  setTimeout(() => setCopiedIndividualDriverId(null), 2000);
+                                }}
+                                title={isAr ? 'نسخ رابط هذا المندوب' : 'Copy courier link'}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#12100E] border border-[#2D261E] hover:border-[#D4AF6A] text-[11px] font-bold text-[#D4AF6A]"
+                              >
+                                {copiedIndividualDriverId === drv.id ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>{copiedIndividualDriverId === drv.id ? (isAr ? 'تم' : 'Copied') : isAr ? 'الرابط' : 'Link'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isExpired}
+                                onClick={() => void handleDeleteDriver(drv.id)}
+                                aria-label="Delete driver"
+                                className="p-1.5 rounded-lg text-[#A89D8D] hover:text-red-400 hover:bg-red-950/50 disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Per-Restaurant Order Cancellation PIN Bar (Editable by Owner Only, Usable by Authorized Staff) */}
               <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3">
@@ -5281,7 +5443,10 @@ export function RestaurantDashboard({
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
                       <input
+                        id="orders-tab-cancel-pin"
+                        name="restaurant_cancel_pin_orders"
                         type={showBrandCancellationCode ? 'text' : 'password'}
+                        autoComplete="off"
                         dir="ltr"
                         maxLength={16}
                         value={brandCancellationCode}
@@ -5952,6 +6117,35 @@ export function RestaurantDashboard({
                                 {!isOrderLocked && (
                                   <div className="p-2.5 rounded-xl bg-[#181410] border border-[#2D261E] flex flex-wrap items-center gap-2 text-[11px]">
                                     <Truck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    {drivers.length > 0 && (
+                                      <select
+                                        value=""
+                                        onChange={(e) => {
+                                          const picked = drivers.find((d) => d.id === e.target.value);
+                                          if (!picked) return;
+                                          setDriverDrafts((prev) => ({
+                                            ...prev,
+                                            [order.id]: {
+                                              driverName: picked.name,
+                                              driverPhone: picked.phone,
+                                              estimatedMinutes:
+                                                prev[order.id]?.estimatedMinutes ??
+                                                String(order.estimatedMinutes ?? 25),
+                                            },
+                                          }));
+                                        }}
+                                        className="bg-[#12100E] border border-[#D4AF6A]/40 rounded-lg px-2 py-1 text-[11px] text-[#D4AF6A] font-semibold focus:outline-none"
+                                      >
+                                        <option value="">
+                                          {isAr ? 'اختر مندوب محفوظ...' : 'Pick saved courier...'}
+                                        </option>
+                                        {drivers.map((drv) => (
+                                          <option key={drv.id} value={drv.id}>
+                                            {drv.name} ({drv.phone})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
                                     <input
                                       type="text"
                                       value={
@@ -8917,15 +9111,15 @@ export function RestaurantDashboard({
                     </div>
                   </div>
 
-                  <div className="pt-4 border-t border-[#2D261E] space-y-3">
+                  <div className="pt-4 border-t border-[#2D261E] space-y-4">
                     <div>
                       <div className="text-sm font-bold text-[#F5EFE6]">
-                        {isAr ? 'مندوب التوصيل الافتراضي (الدلفري)' : 'Default Delivery Courier'}
+                        {isAr ? 'مندوب التوصيل الافتراضي وفريق المندوبين (الدلفري)' : 'Default Courier & Saved Delivery Drivers'}
                       </div>
                       <p className="text-xs text-[#A89D8D] mt-0.5">
                         {isAr
-                          ? 'يُعرض اسمه ورقمه تلقائياً للزبون في شاشة التوصيل المباشر (مع إمكانية تغييره لكل طلب).'
-                          : 'Shown automatically to customers on the live delivery screen.'}
+                          ? 'حدد المندوب الافتراضي، أو أضف أكثر من مندوب توصيل بالاسم الكامل والرقم واحفظهم أو احذفهم في أي وقت.'
+                          : 'Set a default courier or manage multiple saved delivery couriers with full name and phone.'}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -8944,6 +9138,93 @@ export function RestaurantDashboard({
                         placeholder="+966500000000"
                         className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                       />
+                    </div>
+
+                    {/* Multi-Driver Quick Add & Saved List inside Order Settings */}
+                    <div className="p-3.5 rounded-xl bg-[#090807] border border-[#2D261E] space-y-3">
+                      <div className="text-xs font-bold text-[#D4AF6A]">
+                        {isAr
+                          ? `قائمة مندوبي التوصيل المحفوظين (${drivers.length})`
+                          : `Saved Delivery Couriers (${drivers.length})`}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <input
+                          type="text"
+                          value={driverNameInput}
+                          onChange={(e) => setDriverNameInput(e.target.value)}
+                          placeholder={isAr ? 'الاسم الكامل للمندوب' : 'Courier full name'}
+                          className="bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                        <input
+                          type="tel"
+                          dir="ltr"
+                          value={driverPhoneInput}
+                          onChange={(e) => setDriverPhoneInput(e.target.value)}
+                          placeholder="+971500000000"
+                          className="bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                        <button
+                          type="button"
+                          disabled={driverBusy || isExpired || !driverNameInput.trim() || !driverPhoneInput.trim()}
+                          onClick={(e) => void handleAddDriver(e)}
+                          className="py-2 px-3 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                        >
+                          {driverBusy ? '...' : isAr ? '+ حفظ المندوب' : '+ Save Courier'}
+                        </button>
+                      </div>
+
+                      {drivers.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {drivers.map((drv) => {
+                            const individualDriverUrl = `${window.location.origin}/?driver=${encodeURIComponent(
+                              restaurant.slug
+                            )}&d=${encodeURIComponent(drv.id)}`;
+                            return (
+                              <div
+                                key={drv.id}
+                                className="p-2.5 rounded-xl bg-[#12100E] border border-[#2D261E] flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-[#F5EFE6] truncate">{drv.name}</div>
+                                  <div className="text-[11px] font-mono-tabular text-[#A89D8D]" dir="ltr">
+                                    {drv.phone}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await navigator.clipboard
+                                        .writeText(individualDriverUrl)
+                                        .catch(() => undefined);
+                                      setCopiedIndividualDriverId(drv.id);
+                                      setTimeout(() => setCopiedIndividualDriverId(null), 2000);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[11px] font-bold text-[#D4AF6A]"
+                                  >
+                                    {copiedIndividualDriverId === drv.id
+                                      ? isAr
+                                        ? 'تم النسخ'
+                                        : 'Copied'
+                                      : isAr
+                                      ? 'نسخ الرابط'
+                                      : 'Copy Link'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isExpired}
+                                    onClick={() => void handleDeleteDriver(drv.id)}
+                                    aria-label="Delete courier"
+                                    className="p-1.5 rounded-lg text-[#A89D8D] hover:text-red-400 hover:bg-red-950/50 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -8974,7 +9255,10 @@ export function RestaurantDashboard({
                       <div className="flex flex-wrap items-center gap-2.5">
                         <div className="relative max-w-xs flex-1 min-w-[160px]">
                           <input
+                            id="settings-cancel-pin"
+                            name="restaurant_cancel_pin_settings"
                             type={showBrandCancellationCode ? 'text' : 'password'}
+                            autoComplete="off"
                             dir="ltr"
                             maxLength={16}
                             value={brandCancellationCode}
@@ -13860,7 +14144,10 @@ export function RestaurantDashboard({
                 </label>
                 <div className="relative">
                   <input
+                    id="reset-cancel-pin-old"
+                    name="reset_cancel_pin_old"
                     type={showOldCancelCode ? 'text' : 'password'}
+                    autoComplete="off"
                     dir="ltr"
                     required
                     maxLength={16}
@@ -13885,7 +14172,10 @@ export function RestaurantDashboard({
                 </label>
                 <div className="relative">
                   <input
+                    id="reset-cancel-pin-new"
+                    name="reset_cancel_pin_new"
                     type={showNewCancelCode ? 'text' : 'password'}
+                    autoComplete="new-password"
                     dir="ltr"
                     required
                     minLength={3}
