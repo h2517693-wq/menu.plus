@@ -48,6 +48,7 @@ import {
   getFirestoreSyncStatus,
   hasFirestoreServiceAccount,
   loadFullPlatformFromFirestore,
+  loadMediaFromFirestore,
   loadPublicMenuFromFirestore,
   loadUserWorkspaceDetailed,
   loadUserWorkspaceFromFirestore,
@@ -55,8 +56,17 @@ import {
   mergeSnapshotIntoDb,
   saveFullPlatformToFirestore,
   saveUserWorkspaceToFirestore,
+  syncMediaIdsToFirestore,
   type FirestoreWorkspaceSnapshot,
 } from './src/server/firestoreSync.ts';
+import {
+  extractInlineImagesInDb,
+  isValidMediaApiUrl,
+  isValidMediaId,
+  normalizeOrPersistImageUrl,
+  persistDataUrlToMedia,
+  readMediaFromDiskOrCache,
+} from './src/server/mediaStore.ts';
 import {
   backfillRestaurantMenuTranslations,
   resolveBilingualPair,
@@ -593,8 +603,11 @@ function isSafeImageUrl(val: unknown): val is string {
   if (trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/')) {
     return trimmed.length <= 300;
   }
+  if (isValidMediaApiUrl(trimmed)) {
+    return trimmed.length <= 200;
+  }
   if (/^data:image\/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$/.test(trimmed)) {
-    return trimmed.length <= 700_000;
+    return trimmed.length <= 2_500_000;
   }
   return isSafeHttpUrl(trimmed);
 }
@@ -1556,14 +1569,24 @@ async function getPayPalAccessToken(
 
 async function startServer(): Promise<void> {
   // Initialize local DB immediately so port binding & /api/health never block on slow network I/O
-  readDb();
+  const bootDb = readDb();
+  if (extractInlineImagesInDb(bootDb).changed) {
+    await mutateDb((draft) => {
+      extractInlineImagesInDb(draft);
+    });
+  }
   const bootFbCfg = getEffectiveFirebaseConfig();
   const initialHydrationPromise = (async () => {
     if (hasFirestoreServiceAccount(bootFbCfg?.projectId)) {
       try {
         const cloudDb = await loadFullPlatformFromFirestore(bootFbCfg);
         if (cloudDb) {
-          hydrateDbFromCloud(cloudDb);
+          const hydrated = hydrateDbFromCloud(cloudDb);
+          if (extractInlineImagesInDb(hydrated).changed) {
+            await mutateDb((draft) => {
+              extractInlineImagesInDb(draft);
+            });
+          }
         }
       } catch {
         // Fall back safely to local disk store
@@ -1584,7 +1607,7 @@ async function startServer(): Promise<void> {
     })
   );
   app.use('/api', async (req, res, next) => {
-    if (!req.path.startsWith('/travio-logo-video')) {
+    if (!req.path.startsWith('/travio-logo-video') && !req.path.startsWith('/media/')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       res.setHeader('Pragma', 'no-cache');
     }
@@ -1927,6 +1950,130 @@ async function startServer(): Promise<void> {
     }
 
     res.json({ available: false, reason: 'lookup_failed' });
+  });
+
+  // Permanent content-addressed image delivery (local disk + LRU cache + transparent cloud restore)
+  app.get('/api/media/:mediaId', async (req, res) => {
+    const mediaId = typeof req.params.mediaId === 'string' ? req.params.mediaId.trim() : '';
+    if (!isValidMediaId(mediaId)) {
+      res.status(400).json({ error: 'Invalid media identifier.' });
+      return;
+    }
+
+    let entry = readMediaFromDiskOrCache(mediaId);
+    if (!entry) {
+      // Check if an active owner Firebase session in RAM holds the workspace chunk hint
+      let hintUid: string | undefined;
+      let hintToken: string | undefined;
+      const db = readDb();
+      const targetUrl = `/api/media/${mediaId}`;
+      const ownerItem = db.menuItems.find(
+        (it) => it.imageUrl === targetUrl || it.imageUrls?.includes(targetUrl)
+      );
+      const ownerRest = ownerItem
+        ? db.restaurants.find((r) => r.id === ownerItem.restaurantId)
+        : db.restaurants.find((r) => r.logoUrl === targetUrl || r.coverImageUrl === targetUrl);
+      if (ownerRest) {
+        const ownerSess = activeFirebaseSessions.get(ownerRest.ownerId);
+        hintUid = ownerRest.ownerFirebaseUid || ownerSess?.firebaseUid;
+        if (ownerSess && isFirebaseTokenUsable(ownerSess)) {
+          hintToken = ownerSess.idToken;
+        }
+      }
+      entry = await loadMediaFromFirestore(mediaId, {
+        fbCfg: getEffectiveFirebaseConfig(),
+        hintUid,
+        hintToken,
+      });
+    }
+
+    if (!entry) {
+      res.status(404).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', entry.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.send(entry.buffer);
+  });
+
+  // Authenticated permanent media upload (persists binary on disk + immediately syncs to Firestore)
+  app.post('/api/media/upload', requireAuth, async (req: AuthedRequest, res) => {
+    const fbSess = await captureFirebaseHeaderSession(req, req.auth!.sub, req.auth!.email);
+    const db = readDb();
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    let targetOwnerId = req.auth!.sub;
+    if (restaurantId) {
+      const rest = db.restaurants.find(
+        (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+      );
+      if (!rest) {
+        res.status(403).json({ error: 'غير مصرح لك برفع صور لهذا المطعم.' });
+        return;
+      }
+      if (getRestaurantAccessState(rest).isExpired) {
+        res.status(402).json({
+          error: 'انتهت الفترة التجريبية (7 أيام). يرجى الاشتراك لحفظ ورفع الصور.',
+        });
+        return;
+      }
+      targetOwnerId = rest.ownerId;
+    }
+
+    const rawList: string[] = [];
+    if (Array.isArray(req.body?.images)) {
+      for (const entry of req.body.images.slice(0, 12)) {
+        if (typeof entry === 'string' && entry.trim()) rawList.push(entry.trim());
+      }
+    } else if (typeof req.body?.dataUrl === 'string' && req.body.dataUrl.trim()) {
+      rawList.push(req.body.dataUrl.trim());
+    }
+
+    if (rawList.length === 0) {
+      res.status(400).json({ error: 'لم يتم إرسال صور صالحة للرفع.' });
+      return;
+    }
+
+    const urls: string[] = [];
+    const mediaIds: string[] = [];
+    for (const rawDataUrl of rawList) {
+      const saved = persistDataUrlToMedia(rawDataUrl);
+      if (saved) {
+        urls.push(saved.url);
+        mediaIds.push(saved.mediaId);
+      }
+    }
+
+    if (urls.length === 0) {
+      res.status(400).json({ error: 'صيغة الصورة غير مدعومة أو حجمها يتجاوز الحد المسموح.' });
+      return;
+    }
+
+    const fbCfg = getEffectiveFirebaseConfig();
+    const ownerUser = db.users.find((u) => u.id === targetOwnerId);
+    const ownerSess = activeFirebaseSessions.get(targetOwnerId);
+    const syncUid =
+      (targetOwnerId === req.auth!.sub ? fbSess?.firebaseUid : undefined) ||
+      ownerUser?.firebaseUid ||
+      ownerSess?.firebaseUid;
+    const syncToken =
+      (targetOwnerId === req.auth!.sub ? fbSess?.idToken : undefined) ||
+      (isFirebaseTokenUsable(ownerSess) ? ownerSess!.idToken : undefined);
+
+    if (fbCfg) {
+      await Promise.race([
+        syncMediaIdsToFirestore(mediaIds, {
+          firebaseUid: syncUid,
+          idToken: syncToken,
+          fbCfg,
+        }).catch(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
+    }
+
+    res.status(201).json({ urls, mediaIds });
   });
 
   // Public menu by slug (for QR code scans & live demo)
@@ -4062,11 +4209,11 @@ async function startServer(): Promise<void> {
 
     const logoUrl =
       req.body?.logoUrl !== undefined && isSafeImageUrl(req.body.logoUrl)
-        ? String(req.body.logoUrl).trim()
+        ? normalizeOrPersistImageUrl(req.body.logoUrl).url
         : target.logoUrl;
     const coverImageUrl =
       req.body?.coverImageUrl !== undefined && isSafeImageUrl(req.body.coverImageUrl)
-        ? String(req.body.coverImageUrl).trim()
+        ? normalizeOrPersistImageUrl(req.body.coverImageUrl).url
         : target.coverImageUrl || '';
 
     const sanitizePrinterPayload = (
@@ -5002,7 +5149,9 @@ async function startServer(): Promise<void> {
     const discountPercent = Number.isFinite(discountPercentRaw)
       ? Math.min(95, Math.max(0, Math.round(discountPercentRaw)))
       : 0;
-    const imageUrl = isSafeImageUrl(req.body?.imageUrl) ? String(req.body.imageUrl).trim() : '';
+    const imageUrl = isSafeImageUrl(req.body?.imageUrl)
+      ? normalizeOrPersistImageUrl(req.body.imageUrl).url
+      : '';
 
     if (!restaurantId || !categoryId || !rawName || !Number.isFinite(price) || price <= 0 || price > 100000) {
       res.status(400).json({ error: 'يرجى التحقق من اسم الصنف والتصنيف والسعر الصحيح.' });
@@ -5077,7 +5226,8 @@ async function startServer(): Promise<void> {
       new Set(
         rawImageUrls
           .filter((u): u is string => isSafeImageUrl(u) && String(u).trim().length > 0)
-          .map((u) => String(u).trim())
+          .map((u) => normalizeOrPersistImageUrl(String(u).trim()).url)
+          .filter(Boolean)
       )
     ).slice(0, 8);
     const primaryImage =
@@ -5290,7 +5440,7 @@ async function startServer(): Promise<void> {
 
     const imageUrl =
       req.body?.imageUrl !== undefined && isSafeImageUrl(req.body.imageUrl)
-        ? String(req.body.imageUrl).trim()
+        ? normalizeOrPersistImageUrl(req.body.imageUrl).url
         : existing.imageUrl;
 
     const hasImageUrlsPayload = Array.isArray(req.body?.imageUrls);
@@ -5299,7 +5449,8 @@ async function startServer(): Promise<void> {
           new Set(
             (req.body.imageUrls as unknown[])
               .filter((u): u is string => isSafeImageUrl(u) && String(u).trim().length > 0)
-              .map((u) => String(u).trim())
+              .map((u) => normalizeOrPersistImageUrl(String(u).trim()).url)
+              .filter(Boolean)
           )
         ).slice(0, 8)
       : null;
@@ -5425,7 +5576,9 @@ async function startServer(): Promise<void> {
     const chairs = Math.floor(Number(req.body?.chairs));
     const tableType = isValidTableType(req.body?.tableType) ? req.body.tableType : 'indoor';
     const notes = sanitizeString(req.body?.notes, 120);
-    const rawImg = isSafeImageUrl(req.body?.imageUrl) ? String(req.body.imageUrl).trim() : '';
+    const rawImg = isSafeImageUrl(req.body?.imageUrl)
+      ? normalizeOrPersistImageUrl(req.body.imageUrl).url
+      : '';
 
     if (!restaurantId || !tableNumber || !Number.isFinite(chairs) || chairs < 1 || chairs > 30) {
       res.status(400).json({ error: 'يرجى إدخال رقم الطاولة وعدد الكراسي (1 إلى 30).' });
@@ -5529,7 +5682,7 @@ async function startServer(): Promise<void> {
       if (validStatus) target.status = validStatus;
       if (req.body?.notes !== undefined) target.notes = sanitizeString(req.body.notes, 120);
       if (req.body?.imageUrl !== undefined && isSafeImageUrl(req.body.imageUrl)) {
-        const cleanUrl = String(req.body.imageUrl).trim();
+        const cleanUrl = normalizeOrPersistImageUrl(req.body.imageUrl).url;
         target.imageUrl = cleanUrl || getDefaultTableImage(target.tableType);
       }
       return target;

@@ -142,6 +142,33 @@ export interface DatabaseSchema {
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const DB_FILE = path.join(DATA_DIR, 'menuplus.json');
 
+export function getDataDir(): string {
+  return DATA_DIR;
+}
+
+export function isPlatformDefaultImageUrl(url?: string | null): boolean {
+  if (!url) return true;
+  const clean = url.trim();
+  if (!clean) return true;
+  return (
+    clean.startsWith('/src/assets/images/dish_') ||
+    clean.startsWith('/src/assets/images/table_') ||
+    clean === '/assets/aistudio/1795612252867_04bc7e00.jpg' ||
+    clean === '/src/assets/images/hero_royal_dining_1795740416255.jpg'
+  );
+}
+
+export function getCustomImagesForItem(item?: Partial<MenuItem> | null): string[] {
+  if (!item) return [];
+  const all = [
+    ...(Array.isArray(item.imageUrls) ? item.imageUrls : []),
+    ...(item.imageUrl ? [item.imageUrl] : []),
+  ]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter((u) => u.length > 0 && !isPlatformDefaultImageUrl(u));
+  return Array.from(new Set(all));
+}
+
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -979,16 +1006,78 @@ export function hydrateDbFromCloud(cloudPartial: Partial<DatabaseSchema>): Datab
     })(),
   };
 
+  const upsertProtectiveList = <T extends { id: string }>(
+    target: T[],
+    incoming: T[],
+    mergeItem?: (existing: T, next: T) => T
+  ): T[] => {
+    const map = new Map<string, T>();
+    for (const item of target) {
+      if (item?.id) map.set(item.id, item);
+    }
+    for (const item of incoming) {
+      if (!item?.id) continue;
+      const existing = map.get(item.id);
+      if (!existing) {
+        map.set(item.id, item);
+      } else if (mergeItem) {
+        map.set(item.id, mergeItem(existing, item));
+      } else {
+        map.set(item.id, item);
+      }
+    }
+    return Array.from(map.values());
+  };
+
   const merged: DatabaseSchema = {
     users: upsertList(local.users, normalizedCloud.users),
-    restaurants: upsertList(local.restaurants, normalizedCloud.restaurants),
+    restaurants: upsertProtectiveList(local.restaurants, normalizedCloud.restaurants, (existing, next) => {
+      const keepExistingLogo =
+        !isPlatformDefaultImageUrl(existing.logoUrl) && isPlatformDefaultImageUrl(next.logoUrl);
+      const keepExistingCover =
+        !isPlatformDefaultImageUrl(existing.coverImageUrl) && isPlatformDefaultImageUrl(next.coverImageUrl);
+      return {
+        ...next,
+        logoUrl: keepExistingLogo ? existing.logoUrl : next.logoUrl,
+        coverImageUrl: keepExistingCover ? existing.coverImageUrl : next.coverImageUrl,
+      };
+    }),
     categories: upsertList(local.categories, normalizedCloud.categories),
-    menuItems: upsertList(local.menuItems, normalizedCloud.menuItems),
+    menuItems: upsertProtectiveList(local.menuItems, normalizedCloud.menuItems, (existing, next) => {
+      const existingCustom = getCustomImagesForItem(existing);
+      const nextCustom = getCustomImagesForItem(next);
+      const existingTs = Date.parse(existing.posUpdatedAt || existing.createdAt || '') || 0;
+      const nextTs = Date.parse(next.posUpdatedAt || next.createdAt || '') || 0;
+      const base = existingTs > nextTs ? existing : next;
+      // NEVER let a cloud snapshot overwrite custom dish photos with platform placeholders
+      if (existingCustom.length > 0 && nextCustom.length === 0) {
+        return {
+          ...base,
+          imageUrl: existingCustom[0],
+          imageUrls: existingCustom,
+        };
+      }
+      if (nextCustom.length > 0 && existingCustom.length === 0) {
+        return {
+          ...base,
+          imageUrl: nextCustom[0],
+          imageUrls: nextCustom,
+        };
+      }
+      return base;
+    }),
     payments: mergePaymentListsProtectively(
       mergePaymentListsProtectively(ledgerPayments, local.payments),
       normalizedCloud.payments
     ),
-    tables: upsertList(local.tables, normalizedCloud.tables),
+    tables: upsertProtectiveList(local.tables, normalizedCloud.tables, (existing, next) => {
+      const keepExistingImg =
+        !isPlatformDefaultImageUrl(existing.imageUrl) && isPlatformDefaultImageUrl(next.imageUrl);
+      return {
+        ...next,
+        imageUrl: keepExistingImg ? existing.imageUrl : next.imageUrl,
+      };
+    }),
     orders: upsertList(local.orders, normalizedCloud.orders),
     reservations: upsertList(local.reservations, normalizedCloud.reservations),
     notifications: upsertList(local.notifications, normalizedCloud.notifications),

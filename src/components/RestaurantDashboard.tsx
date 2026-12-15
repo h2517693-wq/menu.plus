@@ -112,6 +112,7 @@ import {
   updateRestaurantReview,
   updateSupervisor,
   updateTable,
+  uploadMediaImages,
 } from '../lib/api';
 import { SUPPORTED_CURRENCIES } from '../lib/currencies';
 import {
@@ -341,7 +342,7 @@ const ORDER_STATUS_LABELS: Record<OrderStatus, { ar: string; en: string; cls: st
   },
 };
 
-async function compressImageFile(file: File, maxDim = 520): Promise<string> {
+async function compressImageFile(file: File, maxDim = 560): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -357,7 +358,12 @@ async function compressImageFile(file: File, maxDim = 520): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.74));
+        const webpDataUrl = canvas.toDataURL('image/webp', 0.78);
+        if (webpDataUrl.startsWith('data:image/webp')) {
+          resolve(webpDataUrl);
+          return;
+        }
+        resolve(canvas.toDataURL('image/jpeg', 0.76));
       };
       img.onerror = () => reject(new Error('Invalid image file'));
       img.src = String(reader.result);
@@ -575,6 +581,8 @@ export function RestaurantDashboard({
   const [itemCookingMethod, setItemCookingMethod] = useState('');
   const [itemSortOrder, setItemSortOrder] = useState('');
   const [itemBusy, setItemBusy] = useState(false);
+  const [dishImageUploading, setDishImageUploading] = useState(false);
+  const [presetExplicitlyChosen, setPresetExplicitlyChosen] = useState(false);
   const [itemOrderBusy, setItemOrderBusy] = useState(false);
 
   // Settings & Branding state
@@ -1640,6 +1648,8 @@ export function RestaurantDashboard({
     setItemCalories('');
     setItemCookingMethod('');
     setItemSortOrder('');
+    setPresetExplicitlyChosen(false);
+    setDishImageUploading(false);
     setItemModalOpen(true);
   };
 
@@ -1670,6 +1680,8 @@ export function RestaurantDashboard({
     setItemCookingMethod(item.cookingMethod || '');
     const posInfo = itemPositionMap.get(item.id);
     setItemSortOrder(posInfo ? String(posInfo.pos) : '');
+    setPresetExplicitlyChosen(false);
+    setDishImageUploading(false);
     setItemModalOpen(true);
   };
 
@@ -3517,37 +3529,61 @@ export function RestaurantDashboard({
     try {
       const dataUrl = await compressImageFile(file, maxDim);
       setter(dataUrl);
+      try {
+        const res = await uploadMediaImages(token, [dataUrl], restaurant.id);
+        if (res.urls?.[0]) {
+          setter(res.urls[0]);
+        }
+      } catch {
+        // Fallback to compressed dataUrl; server normalizes & persists on save
+      }
     } catch {
       setStatusError(isAr ? 'تعذر قراءة الصورة المختارة.' : 'Could not load selected image.');
+    } finally {
+      e.target.value = '';
     }
   };
 
   const handleMultiDishImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
+    setDishImageUploading(true);
     try {
-      const uploaded: string[] = [];
-      for (const file of files.slice(0, 8)) {
-        const dataUrl = await compressImageFile(file, 640);
-        uploaded.push(dataUrl);
+      const compressedList = await Promise.all(
+        files.slice(0, 8).map((file) => compressImageFile(file, 600))
+      );
+      let finalUploadedUrls = compressedList;
+      try {
+        const res = await uploadMediaImages(token, compressedList, restaurant.id);
+        if (Array.isArray(res.urls) && res.urls.length > 0) {
+          finalUploadedUrls = res.urls;
+        }
+      } catch {
+        // Fallback to compressed data URLs; backend converts to permanent /api/media/ on save
       }
       setItemImages((prev) => {
-        const merged = [...prev];
-        for (const u of uploaded) {
+        const isOnlyUntouchedDefault =
+          !presetExplicitlyChosen &&
+          prev.length === 1 &&
+          prev[0] === PRESET_DISH_IMAGES[0].url;
+        const merged = isOnlyUntouchedDefault ? [] : [...prev];
+        for (const u of finalUploadedUrls) {
           if (!merged.includes(u) && merged.length < 8) {
             merged.push(u);
           }
         }
-        return merged.slice(0, 8);
+        return (merged.length > 0 ? merged : finalUploadedUrls).slice(0, 8);
       });
     } catch {
       setStatusError(isAr ? 'تعذر قراءة الصور المختارة.' : 'Could not load selected images.');
     } finally {
+      setDishImageUploading(false);
       e.target.value = '';
     }
   };
 
   const togglePresetDishImage = (url: string) => {
+    setPresetExplicitlyChosen(true);
     setItemImages((prev) => {
       if (prev.includes(url)) {
         if (prev.length === 1) return prev;
@@ -13836,11 +13872,20 @@ export function RestaurantDashboard({
                     );
                   })}
                   <label className="cursor-pointer rounded-xl border border-dashed border-[#2D261E] bg-[#191612] hover:border-[#D4AF6A] flex flex-col items-center justify-center gap-1 text-[10px] text-[#A89D8D] h-14 px-1 text-center">
-                    <ImageIcon className="w-4 h-4 text-[#D4AF6A]" />
-                    <span>{isAr ? 'رفع صور' : 'Upload'}</span>
+                    <ImageIcon className={`w-4 h-4 text-[#D4AF6A] ${dishImageUploading ? 'animate-pulse' : ''}`} />
+                    <span>
+                      {dishImageUploading
+                        ? isAr
+                          ? 'جاري الرفع...'
+                          : 'Uploading...'
+                        : isAr
+                        ? 'رفع صور'
+                        : 'Upload'}
+                    </span>
                     <input
                       type="file"
                       multiple
+                      disabled={dishImageUploading}
                       accept="image/png,image/jpeg,image/webp"
                       className="hidden"
                       onChange={handleMultiDishImageUpload}
@@ -13966,10 +14011,14 @@ export function RestaurantDashboard({
                 <button
                   type="submit"
                   form="dish-modal-form"
-                  disabled={itemBusy || categories.length === 0}
+                  disabled={itemBusy || dishImageUploading || categories.length === 0}
                   className="px-6 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#DFBE7D] disabled:opacity-60 shadow-lg"
                 >
-                  {itemBusy
+                  {dishImageUploading
+                    ? isAr
+                      ? 'جاري رفع الصور...'
+                      : 'Uploading photos...'
+                    : itemBusy
                     ? isAr
                       ? 'جاري الحفظ...'
                       : 'Saving...'

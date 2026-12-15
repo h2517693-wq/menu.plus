@@ -667,6 +667,21 @@ export function deleteCategory(token: string, id: string): Promise<{ deleted: bo
   return apiRequest(`/api/categories/${encodeURIComponent(id)}`, { method: 'DELETE' }, token);
 }
 
+export function uploadMediaImages(
+  token: string,
+  images: string[],
+  restaurantId?: string
+): Promise<{ urls: string[]; mediaIds: string[] }> {
+  return apiRequest(
+    '/api/media/upload',
+    {
+      method: 'POST',
+      body: JSON.stringify({ images, ...(restaurantId ? { restaurantId } : {}) }),
+    },
+    token
+  );
+}
+
 export function createItem(
   token: string,
   payload: {
