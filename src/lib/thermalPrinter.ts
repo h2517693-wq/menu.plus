@@ -1,8 +1,12 @@
 import type {
+  CloudPrintJob,
+  CloudPrintJobOrderMeta,
   CustomerOrder,
+  KitchenDepartment,
   Language,
   MenuCategory,
   MenuItem,
+  OrderItemSnapshot,
   PrinterConfig,
   PrinterPaperWidth,
   Restaurant,
@@ -128,6 +132,256 @@ export function createSampleTestOrder(
     grandTotal: 80,
     currency: restaurant.currency || '$',
     createdAt: new Date().toISOString(),
+  };
+}
+
+export const KITCHEN_DEPARTMENT_PRESETS: Array<{
+  name: string;
+  nameEn: string;
+  isCashier?: boolean;
+}> = [
+  { name: 'الساخن', nameEn: 'Hot Kitchen' },
+  { name: 'المشاوي', nameEn: 'Grill' },
+  { name: 'الفرن', nameEn: 'Oven' },
+  { name: 'المقبلات', nameEn: 'Appetizers' },
+  { name: 'البارد والسلطات', nameEn: 'Cold & Salads' },
+  { name: 'الحلويات', nameEn: 'Desserts' },
+  { name: 'العصائر والمشروبات', nameEn: 'Drinks & Juices' },
+  { name: 'الكاشير', nameEn: 'Cashier', isCashier: true },
+];
+
+export const UNASSIGNED_DEPT_ID = 'kdept_unassigned';
+
+export interface DepartmentTicket {
+  key: string;
+  department: KitchenDepartment;
+  items: OrderItemSnapshot[];
+  scopedOrder: CustomerOrder;
+  isUnassigned?: boolean;
+}
+
+export function resolveItemKitchenDepartmentIds(
+  line: Pick<OrderItemSnapshot, 'itemId' | 'categoryId' | 'kitchenDepartmentId'>,
+  departments: KitchenDepartment[],
+  catMap: Map<string, MenuCategory>,
+  itemMap?: Map<string, MenuItem>
+): string[] {
+  const nonCashierDepts = departments.filter((d) => d && d.enabled !== false && !d.isCashier);
+  const validDeptIds = new Set(nonCashierDepts.map((d) => d.id));
+  if (validDeptIds.size === 0) return [];
+
+  if (line.kitchenDepartmentId && validDeptIds.has(line.kitchenDepartmentId)) {
+    return [line.kitchenDepartmentId];
+  }
+  const menuItem = itemMap?.get(line.itemId);
+  if (menuItem?.kitchenDepartmentId && validDeptIds.has(menuItem.kitchenDepartmentId)) {
+    return [menuItem.kitchenDepartmentId];
+  }
+  const effectiveCatId = line.categoryId || menuItem?.categoryId;
+  const cat = effectiveCatId ? catMap.get(effectiveCatId) : undefined;
+  if (cat?.kitchenDepartmentId && validDeptIds.has(cat.kitchenDepartmentId)) {
+    return [cat.kitchenDepartmentId];
+  }
+  if (effectiveCatId) {
+    const matched = nonCashierDepts
+      .filter((d) => Array.isArray(d.categoryIds) && d.categoryIds.includes(effectiveCatId))
+      .map((d) => d.id);
+    if (matched.length > 0) return matched;
+  }
+  return [];
+}
+
+function buildScopedOrderForItems(order: CustomerOrder, items: OrderItemSnapshot[]): CustomerOrder {
+  const subtotal = Number(
+    items.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0).toFixed(2)
+  );
+  const lineTotalSum = Number(items.reduce((sum, l) => sum + l.lineTotal, 0).toFixed(2));
+  const totalDiscount = Number(Math.max(0, subtotal - lineTotalSum).toFixed(2));
+  return {
+    ...order,
+    items,
+    subtotal,
+    totalDiscount,
+    deliveryFee: 0,
+    grandTotal: lineTotalSum,
+  };
+}
+
+export function buildDepartmentTicketsForOrder(
+  order: CustomerOrder,
+  departments: KitchenDepartment[] | undefined,
+  categories: MenuCategory[] | undefined,
+  menuItems: MenuItem[] | undefined,
+  lang: Language,
+  options?: {
+    mode?: 'all' | 'department' | 'reprint' | 'auto';
+    departmentId?: string;
+    includeUnassigned?: boolean;
+  }
+): DepartmentTicket[] {
+  const isAr = lang === 'ar';
+  const mode = options?.mode || 'all';
+  const includeUnassigned = options?.includeUnassigned !== false;
+  const allActive = (Array.isArray(departments) ? departments : [])
+    .filter((d) => d && d.enabled !== false)
+    .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+
+  if (allActive.length === 0 || order.items.length === 0) return [];
+
+  const catMap = new Map<string, MenuCategory>();
+  for (const c of categories || []) catMap.set(c.id, c);
+  const itemMap = new Map<string, MenuItem>();
+  for (const m of menuItems || []) itemMap.set(m.id, m);
+
+  const nonCashierDepts = allActive.filter((d) => !d.isCashier);
+
+  const targetDepts =
+    (mode === 'department' || mode === 'reprint') && options?.departmentId
+      ? options.departmentId === UNASSIGNED_DEPT_ID
+        ? []
+        : allActive.filter((d) => d.id === options.departmentId)
+      : mode === 'auto'
+      ? allActive.filter((d) => d.autoPrint !== false)
+      : allActive;
+
+  const tickets: DepartmentTicket[] = [];
+  const assignedLineIndexes = new Set<number>();
+
+  // Track assignment across ALL active non-cashier departments so unassigned detection is accurate
+  if (nonCashierDepts.length > 0) {
+    order.items.forEach((line, idx) => {
+      const ids = resolveItemKitchenDepartmentIds(line, allActive, catMap, itemMap);
+      if (ids.length > 0) assignedLineIndexes.add(idx);
+    });
+  }
+
+  for (const dept of targetDepts) {
+    if (dept.isCashier) {
+      tickets.push({
+        key: `${dept.id}`,
+        department: dept,
+        items: order.items,
+        scopedOrder: order,
+      });
+      continue;
+    }
+
+    const matchedItems = order.items.filter((line) =>
+      resolveItemKitchenDepartmentIds(line, allActive, catMap, itemMap).includes(dept.id)
+    );
+    if (matchedItems.length === 0) continue;
+
+    tickets.push({
+      key: `${dept.id}`,
+      department: dept,
+      items: matchedItems,
+      scopedOrder: dept.ticketMode === 'customer' ? buildScopedOrderForItems(order, matchedItems) : { ...order, items: matchedItems },
+    });
+  }
+
+  // Never drop unassigned items silently when printing kitchen tickets!
+  const wantsUnassigned =
+    includeUnassigned &&
+    ((mode === 'all' || mode === 'reprint' || mode === 'auto') ||
+      ((mode === 'department' || mode === 'reprint') && options?.departmentId === UNASSIGNED_DEPT_ID));
+
+  if (wantsUnassigned) {
+    const unassignedItems =
+      nonCashierDepts.length > 0
+        ? order.items.filter((_, idx) => !assignedLineIndexes.has(idx))
+        : [];
+    if (unassignedItems.length > 0) {
+      const fallbackPaper: PrinterPaperWidth = allActive[0]?.paperWidth === '58mm' ? '58mm' : '80mm';
+      tickets.push({
+        key: UNASSIGNED_DEPT_ID,
+        isUnassigned: true,
+        department: {
+          id: UNASSIGNED_DEPT_ID,
+          name: isAr ? 'مطبخ عام (أصناف غير موزعة)' : 'General Kitchen (Unassigned)',
+          nameEn: 'General Kitchen (Unassigned)',
+          printerName: allActive.find((d) => !d.isCashier)?.printerName || allActive[0]?.printerName || 'General Kitchen',
+          ipAddress: undefined,
+          port: 9100,
+          paperWidth: fallbackPaper,
+          copies: 1,
+          ticketMode: 'kitchen',
+          isCashier: false,
+          autoPrint: true,
+          categoryIds: [],
+          enabled: true,
+          sortOrder: 999,
+        },
+        items: unassignedItems,
+        scopedOrder: { ...order, items: unassignedItems },
+      });
+    }
+  }
+
+  return tickets;
+}
+
+export function buildOrderMetaFromOrder(order: CustomerOrder): CloudPrintJobOrderMeta {
+  return {
+    fulfillmentType: order.fulfillmentType,
+    tableNumber: order.tableNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    paymentMethod: order.paymentMethod,
+    deliveryLocation: order.deliveryLocation,
+    buildingName: order.buildingName,
+    floorNumber: order.floorNumber,
+    apartmentNumber: order.apartmentNumber,
+    deliveryNotes: order.deliveryNotes,
+    subtotal: order.subtotal,
+    totalDiscount: order.totalDiscount,
+    deliveryFee: order.deliveryFee,
+    grandTotal: order.grandTotal,
+    currency: order.currency,
+    status: order.status,
+    cancelledByName: order.cancelledByName,
+    cancelledByRole: order.cancelledByRole,
+    createdAt: order.createdAt,
+  };
+}
+
+export function buildOrderFromCloudPrintJob(
+  job: CloudPrintJob,
+  restaurantInfo?: Pick<Restaurant, 'id' | 'currency'> | null
+): CustomerOrder | null {
+  if (!job.orderMeta || !Array.isArray(job.departmentItems) || job.departmentItems.length === 0) {
+    return null;
+  }
+  const m = job.orderMeta;
+  const items = job.departmentItems;
+  const computedSub = items.reduce((s, l) => s + (l.unitPrice || 0) * (l.quantity || 1), 0);
+  const computedTotal = items.reduce((s, l) => s + (l.lineTotal || 0), 0);
+  return {
+    id: job.orderId || job.id,
+    orderNumber: job.orderNumber,
+    restaurantId: job.restaurantId || restaurantInfo?.id || '',
+    fulfillmentType: m.fulfillmentType || 'dine_in',
+    status: m.status || 'accepted',
+    customerName: m.customerName || 'Guest',
+    customerPhone: m.customerPhone || '',
+    tableNumber: m.tableNumber,
+    deliveryLocation: m.deliveryLocation,
+    buildingName: m.buildingName,
+    floorNumber: m.floorNumber,
+    apartmentNumber: m.apartmentNumber,
+    paymentMethod: m.paymentMethod,
+    deliveryNotes: m.deliveryNotes,
+    items,
+    subtotal: typeof m.subtotal === 'number' ? m.subtotal : Number(computedSub.toFixed(2)),
+    totalDiscount:
+      typeof m.totalDiscount === 'number'
+        ? m.totalDiscount
+        : Number(Math.max(0, computedSub - computedTotal).toFixed(2)),
+    deliveryFee: typeof m.deliveryFee === 'number' ? m.deliveryFee : 0,
+    grandTotal: typeof m.grandTotal === 'number' ? m.grandTotal : Number(computedTotal.toFixed(2)),
+    currency: m.currency || restaurantInfo?.currency || '$',
+    cancelledByName: m.cancelledByName,
+    cancelledByRole: m.cancelledByRole,
+    createdAt: m.createdAt || job.createdAt,
   };
 }
 
@@ -542,8 +796,17 @@ export function buildEscPosReceiptBytes(
       for (const line of grp.items) {
         ctx.font = fb(20);
         ctx.textAlign = isAr ? 'right' : 'left';
-        ctx.fillText(`${line.quantity} × ${isAr ? line.name : line.nameEn}`, startX, y);
-        y += Math.round(28 * scale);
+        for (const ln of wrapTextLines(ctx, `${line.quantity} × ${isAr ? line.name : line.nameEn}`, pxWidth - pad * 2)) {
+          ctx.fillText(ln, startX, y);
+          y += Math.round(28 * scale);
+        }
+        if (line.notes) {
+          ctx.font = f(15);
+          for (const ln of wrapTextLines(ctx, `• ${line.notes}`, pxWidth - pad * 2 - 12)) {
+            ctx.fillText(ln, startX, y);
+            y += Math.round(20 * scale);
+          }
+        }
       }
       y += Math.round(6 * scale);
     }
@@ -557,6 +820,13 @@ export function buildEscPosReceiptBytes(
         ctx.fillText(`${order.currency}${line.lineTotal.toFixed(2)}`, endX, y);
       }
       y += Math.round(24 * scale);
+
+      if (line.notes) {
+        ctx.font = f(14);
+        ctx.textAlign = isAr ? 'right' : 'left';
+        ctx.fillText(`• ${line.notes}`, startX, y);
+        y += Math.round(20 * scale);
+      }
 
       if (showPrices) {
         ctx.font = f(14);
@@ -721,7 +991,7 @@ export async function pairSerialThermalPrinter(): Promise<{
   };
 }
 
-async function sendBytesOverWebUsb(bytes: Uint8Array, cfg: Partial<PrinterConfig>): Promise<void> {
+export async function sendBytesOverWebUsb(bytes: Uint8Array, cfg: Partial<PrinterConfig>): Promise<void> {
   const usb = (navigator as unknown as { usb?: NavigatorUsbLike }).usb;
   if (!usb) {
     throw new Error('WebUSB is unavailable in this browser.');
@@ -773,7 +1043,7 @@ async function sendBytesOverWebUsb(bytes: Uint8Array, cfg: Partial<PrinterConfig
   }
 }
 
-async function sendBytesOverSerial(bytes: Uint8Array, cfg: Partial<PrinterConfig>): Promise<void> {
+export async function sendBytesOverSerial(bytes: Uint8Array, cfg: Partial<PrinterConfig>): Promise<void> {
   const serial = (navigator as unknown as { serial?: NavigatorSerialLike }).serial;
   if (!serial) {
     throw new Error('Web Serial is unavailable in this browser.');
@@ -1013,6 +1283,7 @@ export function printViaSystemThermalFrame(
             <div class="row bold" style="font-size:13px;">
               <span>${it.quantity} × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
             </div>
+            ${it.notes ? `<div class="note" style="font-weight:700;padding-inline-start:8px;">• ${escapeHtml(it.notes)}</div>` : ''}
           </div>`
             )
             .join('')}`
@@ -1026,6 +1297,7 @@ export function printViaSystemThermalFrame(
               <span>${it.quantity} × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
               ${showPrices ? `<span>${escapeHtml(order.currency)}${it.lineTotal.toFixed(2)}</span>` : ''}
             </div>
+            ${it.notes ? `<div class="note" style="padding-inline-start:8px;">• ${escapeHtml(it.notes)}</div>` : ''}
             ${
               showPrices
                 ? `<div class="unit">${escapeHtml(order.currency)}${it.finalUnitPrice.toFixed(2)}${
@@ -1169,10 +1441,212 @@ export function printViaSystemThermalFrame(
   });
 }
 
+/**
+ * Prints ALL matched department tickets in ONE isolated thermal roll document with automatic
+ * page-break cuts between each department slip (and copy) so browser thermal printing never
+ * drops subsequent tickets.
+ */
+export function printDepartmentTicketsViaSystemFrame(
+  order: CustomerOrder,
+  restaurant: Pick<
+    Restaurant,
+    'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig'
+  > &
+    Partial<Pick<Restaurant, 'taxNumber'>>,
+  tickets: DepartmentTicket[],
+  lang: Language,
+  fallbackPaperWidth?: PrinterPaperWidth
+): Promise<void> {
+  if (tickets.length === 0) return Promise.resolve();
+  const isAr = lang === 'ar';
+  const paper: PrinterPaperWidth =
+    tickets[0]?.department.paperWidth ||
+    fallbackPaperWidth ||
+    restaurant.printerConfig?.paperWidth ||
+    '80mm';
+  const created = new Date(order.createdAt);
+  const typeLabel =
+    order.fulfillmentType === 'delivery'
+      ? isAr ? 'توصيل للموقع' : 'DELIVERY'
+      : order.fulfillmentType === 'pickup'
+      ? isAr ? 'استلام من المطعم' : 'PICKUP'
+      : isAr ? `طاولة (${order.tableNumber || '01'})` : `TABLE ${order.tableNumber || '01'}`;
+  const fullAddr = formatFullDeliveryAddress(order, lang);
+  const isCancelled = order.status === 'cancelled';
+  const taxNum = (restaurant.taxNumber || '').trim();
+  const rawLogo = (restaurant.logoUrl || '').trim();
+  const safeLogoUrl =
+    rawLogo.startsWith('https://') ||
+    rawLogo.startsWith('http://') ||
+    rawLogo.startsWith('/') ||
+    rawLogo.startsWith('data:image/')
+      ? rawLogo
+      : '';
+
+  const allSheets: string[] = [];
+  for (const tk of tickets) {
+    const dept = tk.department;
+    const copies = Math.max(1, Math.min(5, dept.copies || 1));
+    const isCashier = Boolean(dept.isCashier) || dept.ticketMode === 'customer';
+    const showPrices = isCashier;
+    const showLogo = isCashier && Boolean(safeLogoUrl) && restaurant.printerConfig?.showRestaurantLogo !== false;
+    const deptTitle = isAr
+      ? dept.name || dept.nameEn
+      : dept.nameEn || dept.name;
+
+    const sheetHtml = `
+      <div class="sheet">
+        ${
+          isCancelled
+            ? `<div class="cancel-banner">${escapeHtml(isAr ? '*** طلب ملغى · ORDER CANCELLED ***' : '*** ORDER CANCELLED ***')}</div>`
+            : ''
+        }
+        <div class="center pb">
+          ${showLogo ? `<img class="logo" src="${escapeHtml(safeLogoUrl)}" alt="" />` : ''}
+          <div class="title">${escapeHtml(isAr ? restaurant.name : restaurant.nameEn)}</div>
+          <div class="dept-band">${escapeHtml(
+            dept.isCashier
+              ? isAr ? 'فاتورة الكاشير (الطلب الكامل)' : 'CASHIER RECEIPT (FULL ORDER)'
+              : isAr ? `قسم: ${deptTitle}` : `DEPT: ${deptTitle}`
+          )}</div>
+          ${showPrices && taxNum ? `<div class="mono">TRN: ${escapeHtml(taxNum)}</div>` : ''}
+          <div class="order-no">${escapeHtml(isAr ? `طلب رقم #${order.orderNumber}${isCancelled ? ' (ملغى)' : ''}` : `ORDER #${order.orderNumber}`)}</div>
+          <div class="date">${escapeHtml(created.toLocaleDateString())} · ${escapeHtml(created.toLocaleTimeString())}</div>
+        </div>
+
+        <div class="section">
+          <div class="row bold"><span>${isAr ? 'النوع:' : 'TYPE:'}</span><span>${escapeHtml(typeLabel)}</span></div>
+          <div class="row"><span>${isAr ? 'العميل:' : 'CUSTOMER:'}</span><span>${escapeHtml(order.customerName)}</span></div>
+          ${showPrices && order.customerPhone ? `<div class="row"><span>${isAr ? 'الهاتف:' : 'PHONE:'}</span><span dir="ltr">${escapeHtml(order.customerPhone)}</span></div>` : ''}
+          ${showPrices ? `<div class="row"><span>${isAr ? 'الدفع:' : 'PAYMENT:'}</span><span>${escapeHtml(formatPaymentLabel(order, lang))}</span></div>` : ''}
+          ${showPrices && order.fulfillmentType === 'delivery' && fullAddr ? `<div class="note"><strong>${isAr ? 'العنوان:' : 'Addr:'}</strong> ${escapeHtml(fullAddr)}</div>` : ''}
+          ${order.deliveryNotes ? `<div class="note"><strong>${isAr ? 'ملاحظات الطلب:' : 'Order Note:'}</strong> ${escapeHtml(order.deliveryNotes)}</div>` : ''}
+        </div>
+
+        <div class="section">
+          <div class="row head"><span>${isAr ? 'الصنف × الكمية' : 'ITEM x QTY'}</span>${showPrices ? `<span>${isAr ? 'السعر' : 'TOTAL'}</span>` : ''}</div>
+          ${tk.items
+            .map(
+              (it) => `
+            <div class="item">
+              <div class="row bold" style="font-size:${showPrices ? '12px' : '14px'};">
+                <span>${it.quantity} × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
+                ${showPrices ? `<span>${escapeHtml(order.currency)}${it.lineTotal.toFixed(2)}</span>` : ''}
+              </div>
+              ${it.notes ? `<div class="item-note">• ${escapeHtml(it.notes)}</div>` : ''}
+            </div>`
+            )
+            .join('')}
+        </div>
+
+        ${
+          showPrices
+            ? `<div class="section">
+          <div class="row"><span>${isAr ? 'المجموع الفرعي:' : 'Subtotal:'}</span><span>${escapeHtml(order.currency)}${(tk.scopedOrder.subtotal ?? order.subtotal).toFixed(2)}</span></div>
+          ${(tk.scopedOrder.totalDiscount ?? 0) > 0 ? `<div class="row"><span>${isAr ? 'الخصم:' : 'Discount:'}</span><span>-${escapeHtml(order.currency)}${tk.scopedOrder.totalDiscount.toFixed(2)}</span></div>` : ''}
+          ${dept.isCashier && order.fulfillmentType === 'delivery' ? `<div class="row"><span>${isAr ? 'التوصيل:' : 'Delivery:'}</span><span>${order.deliveryFee > 0 ? `${escapeHtml(order.currency)}${order.deliveryFee.toFixed(2)}` : isAr ? 'مجاني' : 'Free'}</span></div>` : ''}
+          <div class="row grand"><span>${isAr ? 'الإجمالي:' : 'TOTAL:'}</span><span>${escapeHtml(order.currency)}${(tk.scopedOrder.grandTotal ?? order.grandTotal).toFixed(2)}</span></div>
+        </div>`
+            : `<div class="center foot" style="font-weight:800;">${escapeHtml(isAr ? `عدد الأصناف: ${tk.items.reduce((s, i) => s + i.quantity, 0)}` : `Items: ${tk.items.reduce((s, i) => s + i.quantity, 0)}`)}</div>`
+        }
+        ${
+          showPrices && restaurant.printerConfig?.showFooterNote !== false
+            ? `<div class="center foot"><div class="bars">|||| || ||| |||| |||</div><div>${escapeHtml(restaurant.printerConfig?.footerNote?.trim() || (isAr ? 'شكراً لزيارتكم — Menu Plus' : 'Thank you — Menu Plus'))}</div></div>`
+            : ''
+        }
+      </div>
+    `;
+
+    for (let c = 0; c < copies; c += 1) {
+      allSheets.push(sheetHtml);
+    }
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="${isAr ? 'ar' : 'en'}" dir="${isAr ? 'rtl' : 'ltr'}">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: ${paper} auto; margin: 2mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; background: #fff; color: #000; font-family: Cairo, Tahoma, Arial, sans-serif; font-size: ${paper === '58mm' ? '10px' : '12px'}; line-height: 1.45; }
+  .sheet { width: ${paper === '58mm' ? '52mm' : '74mm'}; margin: 0 auto; padding: 4px 2px; }
+  .center { text-align: center; }
+  .pb { padding-bottom: 8px; border-bottom: 1px dashed #222; }
+  .cancel-banner { background: #000; color: #fff; font-weight: 900; font-size: 12px; text-align: center; padding: 4px; margin-bottom: 5px; }
+  .dept-band { background: #000; color: #fff; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '13px'}; text-align: center; padding: 4px 6px; margin: 5px 0; }
+  .logo { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; margin: 0 auto 4px; display: block; filter: grayscale(100%); }
+  .title { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 800; }
+  .mono { font-family: monospace; font-size: 11px; }
+  .order-no { font-weight: 900; font-size: 14px; margin-top: 3px; font-family: monospace; }
+  .date { font-size: 10px; color: #333; font-family: monospace; }
+  .section { padding: 7px 0; border-bottom: 1px dashed #222; }
+  .row { display: flex; justify-content: space-between; gap: 6px; }
+  .row.bold { font-weight: 700; }
+  .row.head { font-size: 10px; font-weight: 800; border-bottom: 1px solid #ccc; padding-bottom: 3px; margin-bottom: 5px; }
+  .item { margin-bottom: 6px; }
+  .item-note { font-size: 11px; font-weight: 700; padding-inline-start: 10px; }
+  .note { margin-top: 4px; font-size: 11px; }
+  .row.grand { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 900; border-top: 1px solid #222; margin-top: 4px; padding-top: 4px; }
+  .foot { padding-top: 8px; font-size: 10px; }
+  .bars { letter-spacing: 2px; font-weight: 800; font-family: monospace; }
+  .cut { page-break-after: always; break-after: page; }
+</style>
+</head>
+<body>${allSheets.join('<div class="cut"></div>')}</body>
+</html>`;
+
+  return new Promise((resolve) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    document.body.appendChild(iframe);
+
+    let fired = false;
+    const cleanup = () => {
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 2500);
+    };
+
+    const triggerPrint = () => {
+      if (fired) return;
+      fired = true;
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.print();
+      } finally {
+        cleanup();
+        resolve();
+      }
+    };
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (doc) {
+      iframe.onload = () => setTimeout(triggerPrint, 80);
+      doc.open();
+      doc.write(html);
+      doc.close();
+      setTimeout(triggerPrint, 280);
+    } else {
+      window.print();
+      cleanup();
+      resolve();
+    }
+  });
+}
+
 export function filterOrderForPrinter(
   order: CustomerOrder,
   cfg: PrinterConfig,
-  menuItems?: MenuItem[]
+  menuItems?: MenuItem[],
+  categories?: MenuCategory[]
 ): CustomerOrder | null {
   if (
     Array.isArray(cfg.orderTypes) &&
@@ -1192,6 +1666,12 @@ export function filterOrderForPrinter(
       itemCatMap.set(m.id, m.categoryId);
     }
   }
+  const catDeptMap = new Map<string, string>();
+  if (categories) {
+    for (const c of categories) {
+      if (c.kitchenDepartmentId) catDeptMap.set(c.id, c.kitchenDepartmentId);
+    }
+  }
   const filteredItems = order.items.filter((line) => {
     const catId = line.categoryId || itemCatMap.get(line.itemId);
     return catId ? allowedCats.has(catId) : false;
@@ -1199,20 +1679,7 @@ export function filterOrderForPrinter(
   if (filteredItems.length === 0) {
     return null;
   }
-  const subtotal = Number(
-    filteredItems.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0).toFixed(2)
-  );
-  const grandTotal = Number(
-    filteredItems.reduce((sum, l) => sum + l.lineTotal, 0).toFixed(2)
-  );
-  const totalDiscount = Number(Math.max(0, subtotal - grandTotal).toFixed(2));
-  return {
-    ...order,
-    items: filteredItems,
-    subtotal,
-    totalDiscount,
-    grandTotal,
-  };
+  return buildScopedOrderForItems(order, filteredItems);
 }
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -1337,8 +1804,12 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '  $PairingToken = (Read-Host "Paste your Menu Plus Pairing Token (or press Enter for Local-only mode)").Trim()',
     '}',
     '',
-    'Add-Type -TypeDefinition @"',
+    'Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"',
     'using System;',
+    'using System.Collections.Generic;',
+    'using System.Drawing;',
+    'using System.Drawing.Imaging;',
+    'using System.Drawing.Text;',
     'using System.Runtime.InteropServices;',
     'public class RawPrinterHelper {',
     '  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]',
@@ -1379,39 +1850,166 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '    } finally { ClosePrinter(hPrinter); }',
     '  }',
     '}',
+    'public static class ArabicRasterHelper {',
+    '  private static bool HasArabic(string s) {',
+    '    if (string.IsNullOrEmpty(s)) return false;',
+    '    for (int i = 0; i < s.Length; i++) {',
+    '      char c = s[i];',
+    '      if ((c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F) || (c >= 0x08A0 && c <= 0x08FF) || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF)) return true;',
+    '    }',
+    '    return false;',
+    '  }',
+    '  public static byte[] RenderTextToEscPos(string text, bool paper58, bool autoCut) {',
+    '    int width = paper58 ? 384 : 576;',
+    '    int widthBytes = width / 8;',
+    '    int padX = paper58 ? 10 : 16;',
+    '    int contentW = width - (padX * 2);',
+    '    float basePt = paper58 ? 15f : 18f;',
+    '    float headPt = paper58 ? 18f : 22f;',
+    '    string normalized = (text ?? "").Replace("\\r\\n", "\\n").Replace("\\r", "\\n");',
+    '    string[] lines = normalized.Split(new char[] { \'\\n\' });',
+    '    using (Bitmap measureBmp = new Bitmap(width, 16, PixelFormat.Format32bppArgb))',
+    '    using (Graphics mg = Graphics.FromImage(measureBmp))',
+    '    using (Font bodyFont = new Font("Tahoma", basePt, FontStyle.Regular, GraphicsUnit.Pixel))',
+    '    using (Font boldFont = new Font("Tahoma", headPt, FontStyle.Bold, GraphicsUnit.Pixel))',
+    '    using (Font subBoldFont = new Font("Tahoma", basePt, FontStyle.Bold, GraphicsUnit.Pixel)) {',
+    '      mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;',
+    '      bool textHasArabic = HasArabic(normalized);',
+    '      int[] heights = new int[lines.Length];',
+    '      int nonEmptySeen = 0;',
+    '      int totalH = 16;',
+    '      for (int i = 0; i < lines.Length; i++) {',
+    '        string line = lines[i];',
+    '        string trimmed = line.Trim();',
+    '        if (trimmed.Length == 0) { heights[i] = paper58 ? 10 : 12; totalH += heights[i]; continue; }',
+    '        bool isSep = trimmed.StartsWith("---") || trimmed.StartsWith("===");',
+    '        if (isSep) { heights[i] = 12; totalH += heights[i]; continue; }',
+    '        nonEmptySeen++;',
+    '        Font f = (nonEmptySeen <= 2) ? boldFont : (trimmed.StartsWith("[") || trimmed.StartsWith("*") || trimmed.StartsWith("#") ? subBoldFont : bodyFont);',
+    '        StringFormat sf = new StringFormat();',
+    '        if (HasArabic(line) || textHasArabic) sf.FormatFlags = StringFormatFlags.DirectionRightToLeft;',
+    '        sf.Alignment = (nonEmptySeen <= 3) ? StringAlignment.Center : StringAlignment.Near;',
+    '        SizeF sz = mg.MeasureString(trimmed, f, contentW, sf);',
+    '        sf.Dispose();',
+    '        int lh = Math.Max(22, (int)Math.Ceiling(sz.Height) + 6);',
+    '        heights[i] = lh;',
+    '        totalH += lh;',
+    '      }',
+    '      totalH += 20;',
+    '      if (totalH > 4096) totalH = 4096;',
+    '      using (Bitmap bmp = new Bitmap(width, totalH, PixelFormat.Format32bppArgb))',
+    '      using (Graphics g = Graphics.FromImage(bmp))',
+    '      using (SolidBrush brush = new SolidBrush(Color.Black))',
+    '      using (Pen sepPen = new Pen(Color.Black, 2f)) {',
+    '        g.Clear(Color.White);',
+    '        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;',
+    '        int y = 12;',
+    '        nonEmptySeen = 0;',
+    '        for (int i = 0; i < lines.Length && y < totalH; i++) {',
+    '          string line = lines[i];',
+    '          string trimmed = line.Trim();',
+    '          int lh = heights[i];',
+    '          if (trimmed.Length == 0) { y += lh; continue; }',
+    '          bool isSep = trimmed.StartsWith("---") || trimmed.StartsWith("===");',
+    '          if (isSep) {',
+    '            int ly = y + (lh / 2);',
+    '            if (trimmed.StartsWith("===")) { g.DrawLine(sepPen, padX, ly - 1, width - padX, ly - 1); g.DrawLine(sepPen, padX, ly + 2, width - padX, ly + 2); }',
+    '            else { g.DrawLine(sepPen, padX, ly, width - padX, ly); }',
+    '            y += lh; continue;',
+    '          }',
+    '          nonEmptySeen++;',
+    '          Font f = (nonEmptySeen <= 2) ? boldFont : (trimmed.StartsWith("[") || trimmed.StartsWith("*") || trimmed.StartsWith("#") ? subBoldFont : bodyFont);',
+    '          StringFormat sf = new StringFormat();',
+    '          if (HasArabic(line) || textHasArabic) sf.FormatFlags = StringFormatFlags.DirectionRightToLeft;',
+    '          sf.Alignment = (nonEmptySeen <= 3) ? StringAlignment.Center : StringAlignment.Near;',
+    '          RectangleF rect = new RectangleF(padX, y, contentW, lh + 4);',
+    '          g.DrawString(trimmed, f, brush, rect, sf);',
+    '          sf.Dispose();',
+    '          y += lh;',
+    '        }',
+    '        BitmapData bd = bmp.LockBits(new Rectangle(0, 0, width, totalH), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);',
+    '        int stride = bd.Stride;',
+    '        byte[] pixels = new byte[stride * totalH];',
+    '        Marshal.Copy(bd.Scan0, pixels, 0, pixels.Length);',
+    '        bmp.UnlockBits(bd);',
+    '        List<byte> outBytes = new List<byte>();',
+    '        outBytes.Add(0x1B); outBytes.Add(0x40);',
+    '        int maxBand = 256;',
+    '        for (int y0 = 0; y0 < totalH; y0 += maxBand) {',
+    '          int bh = Math.Min(maxBand, totalH - y0);',
+    '          outBytes.Add(0x1D); outBytes.Add(0x76); outBytes.Add(0x30); outBytes.Add(0x00);',
+    '          outBytes.Add((byte)(widthBytes & 0xFF)); outBytes.Add((byte)((widthBytes >> 8) & 0xFF));',
+    '          outBytes.Add((byte)(bh & 0xFF)); outBytes.Add((byte)((bh >> 8) & 0xFF));',
+    '          for (int ry = 0; ry < bh; ry++) {',
+    '            int rowOff = (y0 + ry) * stride;',
+    '            for (int bx = 0; bx < widthBytes; bx++) {',
+    '              byte packed = 0;',
+    '              for (int bit = 0; bit < 8; bit++) {',
+    '                int px = (bx * 8) + bit;',
+    '                int idx = rowOff + (px * 4);',
+    '                int b = pixels[idx]; int gr = pixels[idx + 1]; int r = pixels[idx + 2];',
+    '                double lum = (0.299 * r) + (0.587 * gr) + (0.114 * b);',
+    '                if (lum < 185.0) packed |= (byte)(0x80 >> bit);',
+    '              }',
+    '              outBytes.Add(packed);',
+    '            }',
+    '          }',
+    '        }',
+    '        outBytes.Add(0x0A); outBytes.Add(0x0A); outBytes.Add(0x0A);',
+    '        if (autoCut) { outBytes.Add(0x1D); outBytes.Add(0x56); outBytes.Add(0x42); outBytes.Add(0x00); }',
+    '        return outBytes.ToArray();',
+    '      }',
+    '    }',
+    '  }',
+    '}',
     '"@',
     '',
     'function Get-TargetWindowsPrinter([string]$preferred) {',
+    '  $all = @(Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue)',
     '  if ($preferred) {',
-    '    $exact = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $preferred -or $_.Name -like "*$preferred*" } | Select-Object -First 1',
+    '    $exact = $all | Where-Object { $_.Name -eq $preferred } | Select-Object -First 1',
     '    if ($exact) { return $exact.Name }',
+    '    $partial = $all | Where-Object { $_.Name -like "*$preferred*" } | Select-Object -First 1',
+    '    if ($partial) { return $partial.Name }',
     '  }',
-    '  $def = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Default -eq $true } | Select-Object -First 1',
+    '  $def = $all | Where-Object { $_.Default -eq $true } | Select-Object -First 1',
     '  if ($def) { return $def.Name }',
-    '  $first = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Select-Object -First 1',
+    '  $first = $all | Select-Object -First 1',
     '  if ($first) { return $first.Name }',
     '  return ""',
     '}',
     '',
-    'function Send-EscPosPayload([byte[]]$rawBytes, [string]$ip, [int]$port, [string]$printerLabel) {',
+    'function Convert-SafePort($raw) {',
+    '  if ($null -eq $raw) { return 0 }',
+    '  $parsed = 0',
+    '  if ([int]::TryParse([string]$raw, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) { return $parsed }',
+    '  return 0',
+    '}',
+    '',
+    'function Send-EscPosPayload([byte[]]$rawBytes, [string]$ip, [int]$port, [string]$printerLabel, [int]$copies = 1) {',
     '  if (-not $ip) { $ip = $DefaultIp }',
     '  if (-not $port -or $port -lt 1) { $port = $DefaultPort }',
     '  if (-not $port -or $port -lt 1) { $port = 9100 }',
+    '  $safeCopies = [Math]::Max(1, [Math]::Min(5, $copies))',
     '  if ($ip) {',
-    '    $client = New-Object System.Net.Sockets.TcpClient',
-    '    $iar = $client.BeginConnect($ip, $port, $null, $null)',
-    '    if (-not $iar.AsyncWaitHandle.WaitOne(4000, $false)) { $client.Close(); throw "TCP timeout connecting to ${ip}:${port}" }',
-    '    $client.EndConnect($iar)',
-    '    $stream = $client.GetStream()',
-    '    $stream.Write($rawBytes, 0, $rawBytes.Length)',
-    '    $stream.Flush(); $stream.Close(); $client.Close()',
-    '    return "TCP ${ip}:${port}"',
+    '    for ($c = 0; $c -lt $safeCopies; $c++) {',
+    '      $client = New-Object System.Net.Sockets.TcpClient',
+    '      $iar = $client.BeginConnect($ip, $port, $null, $null)',
+    '      if (-not $iar.AsyncWaitHandle.WaitOne(4000, $false)) { $client.Close(); throw "TCP timeout connecting to ${ip}:${port}" }',
+    '      $client.EndConnect($iar)',
+    '      $stream = $client.GetStream()',
+    '      $stream.Write($rawBytes, 0, $rawBytes.Length)',
+    '      $stream.Flush(); $stream.Close(); $client.Close()',
+    '    }',
+    '    return "TCP ${ip}:${port} (${safeCopies}x)"',
     '  }',
     '  $winPrinter = Get-TargetWindowsPrinter $printerLabel',
     '  if (-not $winPrinter) { throw "No Windows USB printer installed and no LAN IP specified." }',
-    '  $sent = [RawPrinterHelper]::SendBytes($winPrinter, $rawBytes)',
-    '  if (-not $sent) { throw "Windows Spooler rejected raw job for $winPrinter" }',
-    '  return "USB Spooler ($winPrinter)"',
+    '  for ($c = 0; $c -lt $safeCopies; $c++) {',
+    '    $sent = [RawPrinterHelper]::SendBytes($winPrinter, $rawBytes)',
+    '    if (-not $sent) { throw "Windows Spooler rejected raw job for $winPrinter" }',
+    '  }',
+    '  return "USB Spooler ($winPrinter, ${safeCopies}x)"',
     '}',
     '',
     '$listener = New-Object System.Net.HttpListener',
@@ -1440,22 +2038,33 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '      $res.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS")',
     '      if ($req.HttpMethod -eq "OPTIONS") { $res.StatusCode = 204; $res.Close(); continue }',
     '      if ($req.Url.AbsolutePath -eq "/status") {',
-    '        $b = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true,""platform"":""Windows Cloud+LAN Bridge"",""version"":""2.0""}")',
+    '        $b = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true,""platform"":""Windows Cloud+LAN Bridge"",""version"":""2.1""}")',
     '        $res.ContentType = "application/json"; $res.OutputStream.Write($b, 0, $b.Length); $res.Close(); continue',
     '      }',
     '      if ($req.Url.AbsolutePath -eq "/print" -and $req.HttpMethod -eq "POST") {',
     '        try {',
-    '          $sr = New-Object System.IO.StreamReader($req.InputStream)',
+    '          $sr = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)',
     '          $body = $sr.ReadToEnd() | ConvertFrom-Json',
-    '          $raw = [Convert]::FromBase64String([string]$body.escposBase64)',
-    '          $targetDesc = Send-EscPosPayload $raw ([string]$body.ipAddress) ([int]$body.port) ([string]$body.printerName)',
+    '          [byte[]]$raw = $null',
+    '          if ($body.escposBase64) {',
+    '            $raw = [Convert]::FromBase64String([string]$body.escposBase64)',
+    '          } elseif ($body.receiptText) {',
+    '            $is58 = ([string]$body.paperWidth -eq "58mm")',
+    '            $raw = [ArabicRasterHelper]::RenderTextToEscPos([string]$body.receiptText, $is58, $true)',
+    '          } else {',
+    '            throw "Missing escposBase64 or receiptText payload"',
+    '          }',
+    '          $pPort = Convert-SafePort $body.port',
+    '          $pCopies = if ($body.copies) { [Math]::Max(1, [Math]::Min(5, [int]$body.copies)) } else { 1 }',
+    '          $targetDesc = Send-EscPosPayload $raw ([string]$body.ipAddress) $pPort ([string]$body.printerName) $pCopies',
     '          Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] LOCAL PRINT (" + $raw.Length + " bytes) -> " + $targetDesc) -ForegroundColor Green',
     '          $okB = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true}")',
     '          $res.ContentType = "application/json"; $res.OutputStream.Write($okB, 0, $okB.Length)',
     '        } catch {',
     '          $res.StatusCode = 500',
-    '          $msg = ($_ | Out-String).Trim().Replace("""", "\""")',
-    '          $errB = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":false,""error"":""Printer unreachable""}")',
+    '          $msg = ($_ | Out-String).Trim()',
+    '          $errJson = @{ ok = $false; error = $msg } | ConvertTo-Json -Compress',
+    '          $errB = [System.Text.Encoding]::UTF8.GetBytes($errJson)',
     '          Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] LOCAL PRINT ERROR: " + $msg) -ForegroundColor Red',
     '          $res.ContentType = "application/json"; $res.OutputStream.Write($errB, 0, $errB.Length)',
     '        }',
@@ -1471,9 +2080,25 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '      if ($pollRes -and $pollRes.jobs) {',
     '        foreach ($job in $pollRes.jobs) {',
     '          try {',
-    '            [byte[]]$bytes = if ($job.escposBase64) { [Convert]::FromBase64String([string]$job.escposBase64) } else { [System.Text.Encoding]::UTF8.GetBytes([string]$job.receiptText + "`n`n`n") }',
-    '            $desc = Send-EscPosPayload $bytes ([string]$job.ipAddress) ([int]$job.port) ([string]$job.printerName)',
-    '            Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] CLOUD JOB #" + $job.orderNumber + " -> " + $desc) -ForegroundColor Cyan',
+    '            [byte[]]$bytes = $null',
+    '            if ($job.escposIsRaster -eq $true -and $job.escposBase64) {',
+    '              $bytes = [Convert]::FromBase64String([string]$job.escposBase64)',
+    '            } elseif ($job.receiptText) {',
+    '              try {',
+    '                $is58j = ([string]$job.paperWidth -eq "58mm")',
+    '                $bytes = [ArabicRasterHelper]::RenderTextToEscPos([string]$job.receiptText, $is58j, $true)',
+    '              } catch {',
+    '                $bytes = if ($job.escposBase64) { [Convert]::FromBase64String([string]$job.escposBase64) } else { [System.Text.Encoding]::UTF8.GetBytes([string]$job.receiptText + "`n`n`n") }',
+    '              }',
+    '            } elseif ($job.escposBase64) {',
+    '              $bytes = [Convert]::FromBase64String([string]$job.escposBase64)',
+    '            } else {',
+    '              $bytes = [System.Text.Encoding]::UTF8.GetBytes([string]$job.receiptText + "`n`n`n")',
+    '            }',
+    '            $jPort = Convert-SafePort $job.port',
+    '            $jCopies = if ($job.copies) { [Math]::Max(1, [Math]::Min(5, [int]$job.copies)) } else { 1 }',
+    '            $desc = Send-EscPosPayload $bytes ([string]$job.ipAddress) $jPort ([string]$job.printerName) $jCopies',
+    '            Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] CLOUD JOB #" + $job.orderNumber + " (" + $job.departmentName + ") -> " + $desc) -ForegroundColor Cyan',
     '            $ackBody = @{ token = $PairingToken; jobId = $job.id } | ConvertTo-Json -Compress',
     '            Invoke-RestMethod -Uri "$ServerUrl/api/printers/bridge/ack" -Method Post -ContentType "application/json" -Body $ackBody -TimeoutSec 5 | Out-Null',
     '          } catch {',
@@ -1523,17 +2148,27 @@ if not PAIRING_TOKEN and sys.stdin.isatty():
     except EOFError:
         pass
 
-def dispatch_raw(raw: bytes, ip: str, port: int, printer: str) -> str:
+def safe_port(val):
+    try:
+        p = int(val or 0)
+        return p if 1 <= p <= 65535 else 0
+    except Exception:
+        return 0
+
+def dispatch_raw(raw: bytes, ip: str, port: int, printer: str, copies: int = 1) -> str:
     target_ip = (ip or DEFAULT_IP or "").strip()
-    target_port = int(port or DEFAULT_PORT or 9100)
+    target_port = safe_port(port) or safe_port(DEFAULT_PORT) or 9100
+    safe_copies = max(1, min(5, int(copies or 1)))
     if target_ip:
-        with socket.create_connection((target_ip, target_port), timeout=4) as sock:
-            sock.sendall(raw)
-        return f"TCP {target_ip}:{target_port}"
+        for _ in range(safe_copies):
+            with socket.create_connection((target_ip, target_port), timeout=4) as sock:
+                sock.sendall(raw)
+        return f"TCP {target_ip}:{target_port} ({safe_copies}x)"
     target_printer = (printer or DEFAULT_PRINTER or "").strip()
     cmd = ["lp", "-o", "raw"] + (["-d", target_printer] if target_printer else [])
-    subprocess.run(cmd, input=raw, check=True)
-    return f"CUPS ({target_printer or 'default'})"
+    for _ in range(safe_copies):
+        subprocess.run(cmd, input=raw, check=True)
+    return f"CUPS ({target_printer or 'default'}, {safe_copies}x)"
 
 class BridgeHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -1551,7 +2186,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.rstrip("/") == "/status":
-            body = json.dumps({"ok": True, "platform": f"{sys.platform} Cloud+LAN", "version": "2.0"}).encode()
+            body = json.dumps({"ok": True, "platform": f"{sys.platform} Cloud+LAN", "version": "2.1"}).encode()
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "application/json")
@@ -1573,8 +2208,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             desc = dispatch_raw(
                 raw,
                 data.get("ipAddress") or "",
-                int(data.get("port") or 0),
+                safe_port(data.get("port")),
                 data.get("printerName") or "",
+                int(data.get("copies") or 1),
             )
             print(f"[LOCAL PRINT] {len(raw)} bytes -> {desc}", flush=True)
             out = json.dumps({"ok": True}).encode()
@@ -1609,10 +2245,11 @@ def cloud_poller():
                     desc = dispatch_raw(
                         raw,
                         job.get("ipAddress") or "",
-                        int(job.get("port") or 0),
+                        safe_port(job.get("port")),
                         job.get("printerName") or "",
+                        int(job.get("copies") or 1),
                     )
-                    print(f"[CLOUD JOB] #{job.get('orderNumber')} -> {desc}", flush=True)
+                    print(f"[CLOUD JOB] #{job.get('orderNumber')} ({job.get('departmentName') or 'POS'}) -> {desc}", flush=True)
                     ack_req = urllib.request.Request(
                         f"{SERVER_URL}/api/printers/bridge/ack",
                         data=json.dumps({"token": PAIRING_TOKEN, "jobId": job["id"]}).encode("utf-8"),
@@ -1704,6 +2341,7 @@ export async function printOrderToRegisteredPrinter(
     if (cfg.ipAddress && authToken) {
       try {
         await printNetworkEscPos(authToken, {
+          restaurantId: restaurant.id,
           ipAddress: cfg.ipAddress,
           port: cfg.port || 9100,
           escposBase64,
@@ -1715,6 +2353,7 @@ export async function printOrderToRegisteredPrinter(
             restaurantId: restaurant.id,
             printerId: cfg.id || 'prt_1',
             printerName: cfg.printerName || 'LAN POS Printer',
+            escposIsRaster: true,
             ipAddress: cfg.ipAddress,
             port: cfg.port || 9100,
             paperWidth: cfg.paperWidth,
@@ -1723,6 +2362,8 @@ export async function printOrderToRegisteredPrinter(
             orderNumber: order.orderNumber,
             receiptText: buildPlainReceiptText(order, restaurant, lang, cfg, categories),
             escposBase64,
+            departmentItems: order.items,
+            orderMeta: buildOrderMetaFromOrder(order),
           });
           return {
             method: 'bridge',
@@ -1750,11 +2391,163 @@ export async function printOrderToRegisteredPrinter(
   return { method: 'system', target: cfg.printerName || 'System Print' };
 }
 
+export async function sendDepartmentTicketsToLocalBridge(
+  order: CustomerOrder,
+  restaurant: Pick<
+    Restaurant,
+    'id' | 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig'
+  > &
+    Partial<Pick<Restaurant, 'taxNumber'>>,
+  tickets: DepartmentTicket[],
+  lang: Language,
+  options?: {
+    bridgeUrl?: string;
+    authToken?: string;
+    categories?: MenuCategory[];
+    printSystemFallback?: boolean;
+    queueCloudWhenOffline?: boolean;
+  }
+): Promise<{
+  sentBridge: number;
+  queuedCloud: number;
+  printedSystem: number;
+  logs: Array<{ printerName: string; method: string; target?: string }>;
+}> {
+  const bridgeUrl = (options?.bridgeUrl || restaurant.printerConfig?.bridgeUrl || 'http://127.0.0.1:9191').replace(/\/+$/, '');
+  const logs: Array<{ printerName: string; method: string; target?: string }> = [];
+  let sentBridge = 0;
+  let queuedCloud = 0;
+  let printedSystem = 0;
+
+  // Check local bridge once up-front to avoid multi-second timeouts per department
+  const bridgeCheck = await checkLocalBridgeStatus(bridgeUrl);
+  const systemFallbackTickets: DepartmentTicket[] = [];
+
+  for (const tk of tickets) {
+    const dept = tk.department;
+    const ticketCfg: PrinterConfig = {
+      ...(restaurant.printerConfig || {
+        registered: true,
+        printerName: '',
+        connectionType: 'bridge' as const,
+        paperWidth: '80mm' as const,
+        autoPrintNewOrders: true,
+        autoCut: true,
+        copies: 1,
+      }),
+      id: dept.id,
+      printerName: dept.printerName || dept.name,
+      ipAddress: dept.ipAddress || '',
+      port: dept.port || 9100,
+      paperWidth: dept.paperWidth || '80mm',
+      copies: Math.max(1, Math.min(5, dept.copies || 1)),
+      ticketMode: dept.isCashier ? 'customer' : dept.ticketMode || 'kitchen',
+      showItemPrices: dept.isCashier || dept.ticketMode === 'customer',
+      bridgeUrl,
+      useLocalBridge: true,
+      registered: true,
+    };
+
+    const rasterBytes = buildEscPosReceiptBytes(
+      tk.scopedOrder,
+      restaurant,
+      lang,
+      ticketCfg,
+      options?.categories
+    );
+    const escposBase64 = uint8ArrayToBase64(rasterBytes);
+    const deptLabel = lang === 'ar' ? dept.name || dept.nameEn : dept.nameEn || dept.name;
+
+    if (bridgeCheck.online) {
+      try {
+        const res = await fetch(`${bridgeUrl}/print`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ipAddress: dept.ipAddress || '',
+            port: dept.port || 9100,
+            printerName: dept.printerName || '',
+            copies: ticketCfg.copies,
+            escposBase64,
+          }),
+        });
+        if (!res.ok) throw new Error('Bridge rejected job');
+        sentBridge += 1;
+        logs.push({
+          printerName: `${deptLabel}${dept.printerName ? ` — ${dept.printerName}` : ''}`,
+          method: dept.ipAddress ? 'lan_bridge' : 'usb_bridge',
+          target: dept.ipAddress ? `${dept.ipAddress}:${dept.port || 9100}` : dept.printerName || 'USB',
+        });
+        continue;
+      } catch {
+        // Fall through to cloud queue / system fallback below
+      }
+    }
+
+    if (options?.queueCloudWhenOffline && options?.authToken && restaurant.id) {
+      try {
+        await queueCloudPrintJob(options.authToken, {
+          restaurantId: restaurant.id,
+          printerId: dept.id,
+          printerName: dept.printerName || deptLabel,
+          departmentId: dept.id,
+          departmentName: deptLabel,
+          ticketMode: ticketCfg.ticketMode,
+          isCashier: Boolean(dept.isCashier),
+          escposIsRaster: true,
+          ipAddress: dept.ipAddress || undefined,
+          port: dept.port || 9100,
+          paperWidth: ticketCfg.paperWidth,
+          copies: ticketCfg.copies,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          receiptText: buildPlainReceiptText(
+            tk.scopedOrder,
+            restaurant,
+            lang,
+            ticketCfg,
+            options?.categories
+          ),
+          escposBase64,
+          departmentItems: tk.items,
+          orderMeta: buildOrderMetaFromOrder(order),
+        });
+        queuedCloud += 1;
+        logs.push({
+          printerName: `${deptLabel}${dept.printerName ? ` — ${dept.printerName}` : ''}`,
+          method: 'cloud_queue',
+          target: dept.ipAddress ? `${dept.ipAddress}:${dept.port || 9100}` : 'Bridge Queue',
+        });
+      } catch {
+        // Ignore cloud queue failure so system thermal fallback still executes
+      }
+    }
+
+    systemFallbackTickets.push(tk);
+  }
+
+  if (options?.printSystemFallback !== false && systemFallbackTickets.length > 0) {
+    await printDepartmentTicketsViaSystemFrame(order, restaurant, systemFallbackTickets, lang);
+    printedSystem = systemFallbackTickets.length;
+    for (const tk of systemFallbackTickets) {
+      const deptLabel =
+        lang === 'ar' ? tk.department.name || tk.department.nameEn : tk.department.nameEn || tk.department.name;
+      logs.push({
+        printerName: `${deptLabel} (${tk.items.length})`,
+        method: 'thermal_system',
+        target: tk.department.paperWidth || '80mm',
+      });
+    }
+  }
+
+  return { sentBridge, queuedCloud, printedSystem, logs };
+}
+
 export async function printOrderAcrossPrinters(
   order: CustomerOrder,
   restaurant: Pick<
     Restaurant,
-    'id' | 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig' | 'printers'
+    'id' | 'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'address' | 'logoUrl' | 'printerConfig' | 'printers' | 'kitchenDepartments'
   > &
     Partial<Pick<Restaurant, 'taxNumber'>>,
   lang: Language,
@@ -1791,9 +2584,15 @@ export async function printOrderAcrossPrinters(
 
   let printedCount = 0;
   const logs: Array<{ printerName: string; method: string; target?: string }> = [];
+  const systemTargets: Array<{ cfg: PrinterConfig; scopedOrder: CustomerOrder }> = [];
+
   for (const cfg of targets) {
-    const scopedOrder = filterOrderForPrinter(order, cfg, menuItems);
+    const scopedOrder = filterOrderForPrinter(order, cfg, menuItems, categories);
     if (!scopedOrder) continue;
+    if (!cfg.registered || cfg.connectionType === 'system') {
+      systemTargets.push({ cfg, scopedOrder });
+      continue;
+    }
     const res = await printOrderToRegisteredPrinter(scopedOrder, restaurant, lang, cfg, authToken, categories);
     printedCount += 1;
     logs.push({
@@ -1802,5 +2601,46 @@ export async function printOrderAcrossPrinters(
       target: res.target,
     });
   }
+
+  // If multiple browser-system printers matched, combine them in one cut-separated thermal print job
+  if (systemTargets.length === 1) {
+    const { cfg, scopedOrder } = systemTargets[0];
+    await printViaSystemThermalFrame(scopedOrder, restaurant, lang, cfg, categories);
+    printedCount += 1;
+    logs.push({
+      printerName: cfg.printerName || (cfg.isPrimary ? 'طابعة الكاشير' : 'طابعة القسم'),
+      method: 'system',
+      target: cfg.paperWidth || '80mm',
+    });
+  } else if (systemTargets.length > 1) {
+    const syntheticTickets: DepartmentTicket[] = systemTargets.map(({ cfg, scopedOrder }, idx) => ({
+      key: cfg.id || `sys_${idx}`,
+      department: {
+        id: cfg.id || `sys_${idx}`,
+        name: cfg.printerName || (cfg.isPrimary ? 'الكاشير' : `قسم ${idx + 1}`),
+        nameEn: cfg.printerName || (cfg.isPrimary ? 'Cashier' : `Dept ${idx + 1}`),
+        printerName: cfg.printerName || '',
+        paperWidth: cfg.paperWidth || '80mm',
+        copies: cfg.copies || 1,
+        ticketMode: cfg.ticketMode === 'kitchen' || cfg.showItemPrices === false ? 'kitchen' : 'customer',
+        isCashier: Boolean(cfg.isPrimary),
+        autoPrint: Boolean(cfg.autoPrintNewOrders),
+        categoryIds: cfg.categoryIds || [],
+        enabled: true,
+      },
+      items: scopedOrder.items,
+      scopedOrder,
+    }));
+    await printDepartmentTicketsViaSystemFrame(order, restaurant, syntheticTickets, lang);
+    printedCount += syntheticTickets.length;
+    for (const tk of syntheticTickets) {
+      logs.push({
+        printerName: tk.department.name,
+        method: 'system',
+        target: tk.department.paperWidth,
+      });
+    }
+  }
+
   return { printedCount, logs };
 }

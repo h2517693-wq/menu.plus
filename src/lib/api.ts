@@ -505,6 +505,7 @@ export function updateRestaurant(
     printerConfig: PrinterConfig;
     printers: PrinterConfig[];
     kitchenDepartments: KitchenDepartment[];
+    syncCategoryLinks: boolean;
     orderCancellationCode: string;
     socialLinks: {
       telegram?: string;
@@ -839,7 +840,7 @@ export function testNetworkPrinter(
 
 export function printNetworkEscPos(
   token: string,
-  payload: { ipAddress: string; port: number; escposBase64: string }
+  payload: { restaurantId?: string; ipAddress: string; port: number; escposBase64: string }
 ): Promise<{ ok: boolean; ip: string; port: number; bytes?: number }> {
   return apiRequest(
     '/api/printers/tcp-print',
@@ -872,6 +873,11 @@ export function queueCloudPrintJob(
     restaurantId: string;
     printerId?: string;
     printerName?: string;
+    departmentId?: string;
+    departmentName?: string;
+    ticketMode?: 'customer' | 'kitchen';
+    isCashier?: boolean;
+    escposIsRaster?: boolean;
     ipAddress?: string;
     port?: number;
     paperWidth?: PrinterPaperWidth;
@@ -880,6 +886,8 @@ export function queueCloudPrintJob(
     orderNumber?: string;
     receiptText?: string;
     escposBase64?: string;
+    departmentItems?: CloudPrintJob['departmentItems'];
+    orderMeta?: CloudPrintJob['orderMeta'];
   }
 ): Promise<{ job: CloudPrintJob }> {
   return apiRequest(
@@ -895,6 +903,7 @@ export function queueCloudPrintJob(
 export function pollPrinterBridge(pairingToken: string): Promise<{
   restaurant: Pick<Restaurant, 'id' | 'name' | 'nameEn' | 'currency'>;
   printers: PrinterConfig[];
+  kitchenDepartments?: KitchenDepartment[];
   jobs: CloudPrintJob[];
   recentJobs: CloudPrintJob[];
   serverTime: string;
@@ -916,7 +925,7 @@ export function queueOrderDepartmentPrint(
   token: string,
   orderId: string,
   payload: { mode: 'all' | 'department' | 'reprint'; departmentId?: string; lang?: Language }
-): Promise<{ ok: boolean; queuedCount: number; jobs: CloudPrintJob[] }> {
+): Promise<{ ok: boolean; queuedCount: number; jobs: CloudPrintJob[]; message?: string }> {
   return apiRequest(
     `/api/orders/${encodeURIComponent(orderId)}/print-departments`,
     {

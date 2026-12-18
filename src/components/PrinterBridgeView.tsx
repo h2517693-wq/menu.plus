@@ -16,14 +16,20 @@ import {
 import { ackPrinterBridgeJob, pollPrinterBridge } from '../lib/api';
 import { playOrderAlertSound } from '../lib/soundAlerts';
 import {
+  buildEscPosReceiptBytes,
+  buildOrderFromCloudPrintJob,
   getBrowserHardwarePrintSupport,
   pairSerialThermalPrinter,
   pairUsbThermalPrinter,
+  printDepartmentTicketsViaSystemFrame,
   printReceiptTextViaSystemFrame,
+  printViaSystemThermalFrame,
+  sendBytesOverSerial,
+  sendBytesOverWebUsb,
   sendEscPosBase64ToSerial,
   sendEscPosBase64ToWebUsb,
 } from '../lib/thermalPrinter';
-import type { CloudPrintJob, Language, PrinterConfig, Restaurant } from '../types';
+import type { CloudPrintJob, KitchenDepartment, Language, PrinterConfig, Restaurant } from '../types';
 
 interface PrinterBridgeViewProps {
   pairingToken: string;
@@ -49,6 +55,7 @@ export function PrinterBridgeView({
     'id' | 'name' | 'nameEn' | 'currency'
   > | null>(null);
   const [printers, setPrinters] = useState<PrinterConfig[]>([]);
+  const [departments, setDepartments] = useState<KitchenDepartment[]>([]);
   const [pendingJobs, setPendingJobs] = useState<CloudPrintJob[]>([]);
   const [recentJobs, setRecentJobs] = useState<CloudPrintJob[]>([]);
   const [hardwareMode, setHardwareMode] = useState<HardwareMode>(hw.webUsb ? 'usb' : 'system');
@@ -63,23 +70,69 @@ export function PrinterBridgeView({
 
   const inFlightJobIdsRef = useRef<Set<string>>(new Set());
 
+  const buildJobPrinterCfg = useCallback(
+    (job: CloudPrintJob): PrinterConfig => ({
+      id: job.printerId,
+      registered: true,
+      printerName: job.departmentName || job.printerName || 'POS Printer',
+      connectionType: hardwareMode,
+      paperWidth: job.paperWidth || '80mm',
+      autoPrintNewOrders: true,
+      autoCut: true,
+      copies: Math.max(1, Math.min(5, job.copies || 1)),
+      ticketMode: job.isCashier || job.ticketMode === 'customer' ? 'customer' : 'kitchen',
+      showItemPrices: Boolean(job.isCashier || job.ticketMode === 'customer'),
+      usbVendorId: usbIds.vendorId,
+      usbProductId: usbIds.productId,
+      serialBaudRate: 9600,
+    }),
+    [hardwareMode, usbIds.productId, usbIds.vendorId]
+  );
+
+  const buildJobRestaurantInfo = useCallback(
+    () => ({
+      id: restaurantInfo?.id || 'pos',
+      name: restaurantInfo?.name || 'Menu Plus',
+      nameEn: restaurantInfo?.nameEn || restaurantInfo?.name || 'Menu Plus',
+      phone: '',
+      whatsappNumber: '',
+      address: '',
+      logoUrl: '',
+      currency: restaurantInfo?.currency || '$',
+    }),
+    [restaurantInfo]
+  );
+
   const dispatchSingleJob = useCallback(
     async (job: CloudPrintJob, modeOverride?: HardwareMode) => {
       const mode = modeOverride || hardwareMode;
       setBusyJobId(job.id);
       setStatusError('');
       try {
+        const jobOrder = buildOrderFromCloudPrintJob(job, restaurantInfo);
+        const restInfo = buildJobRestaurantInfo();
+        const cfg = buildJobPrinterCfg(job);
+
         if (mode === 'usb') {
-          await sendEscPosBase64ToWebUsb(job.escposBase64, {
-            usbVendorId: usbIds.vendorId,
-            usbProductId: usbIds.productId,
-          });
+          if (!job.escposIsRaster && jobOrder) {
+            const bytes = buildEscPosReceiptBytes(jobOrder, restInfo, lang, cfg);
+            await sendBytesOverWebUsb(bytes, cfg);
+          } else {
+            await sendEscPosBase64ToWebUsb(job.escposBase64, cfg);
+          }
         } else if (mode === 'serial') {
-          await sendEscPosBase64ToSerial(job.escposBase64, { serialBaudRate: 9600 });
+          if (!job.escposIsRaster && jobOrder) {
+            const bytes = buildEscPosReceiptBytes(jobOrder, restInfo, lang, cfg);
+            await sendBytesOverSerial(bytes, cfg);
+          } else {
+            await sendEscPosBase64ToSerial(job.escposBase64, cfg);
+          }
+        } else if (jobOrder) {
+          await printViaSystemThermalFrame(jobOrder, restInfo, lang, cfg);
         } else {
           await printReceiptTextViaSystemFrame(
             job.receiptText || `Order #${job.orderNumber}`,
-            `${restaurantInfo?.name || 'Menu Plus'} — #${job.orderNumber}`,
+            `${restaurantInfo?.name || 'Menu Plus'} — ${job.departmentName ? `${job.departmentName} · ` : ''}#${job.orderNumber}`,
             job.paperWidth || '80mm',
             job.copies || 1
           );
@@ -94,7 +147,7 @@ export function PrinterBridgeView({
         );
         setStatusNotice(
           isAr
-            ? `تمت طباعة وتأكيد الطلب #${job.orderNumber} بنجاح.`
+            ? `تمت طباعة وتأكيد الطلب #${job.orderNumber}${job.departmentName ? ` (${job.departmentName})` : ''} بنجاح.`
             : `Printed & acknowledged order #${job.orderNumber}.`
         );
       } catch (err) {
@@ -109,8 +162,66 @@ export function PrinterBridgeView({
         setBusyJobId(null);
       }
     },
-    [activeToken, hardwareMode, isAr, restaurantInfo?.name, usbIds.productId, usbIds.vendorId]
+    [activeToken, buildJobPrinterCfg, buildJobRestaurantInfo, hardwareMode, isAr, lang, restaurantInfo]
   );
+
+  const handleBatchPrintPendingSystem = useCallback(async () => {
+    const structured = pendingJobs
+      .map((job) => ({ job, order: buildOrderFromCloudPrintJob(job, restaurantInfo) }))
+      .filter((x): x is { job: CloudPrintJob; order: NonNullable<typeof x.order> } => Boolean(x.order));
+    if (structured.length === 0) {
+      for (const job of pendingJobs) {
+        await dispatchSingleJob(job, 'system');
+      }
+      return;
+    }
+    setBusyJobId('batch');
+    setStatusError('');
+    try {
+      const restInfo = buildJobRestaurantInfo();
+      const firstOrder = structured[0].order;
+      await printDepartmentTicketsViaSystemFrame(
+        firstOrder,
+        restInfo,
+        structured.map(({ job, order }) => ({
+          key: job.id,
+          department: {
+            id: job.departmentId || job.printerId,
+            name: job.departmentName || job.printerName,
+            nameEn: job.departmentName || job.printerName,
+            printerName: job.printerName,
+            paperWidth: job.paperWidth || '80mm',
+            copies: Math.max(1, Math.min(5, job.copies || 1)),
+            ticketMode: job.isCashier || job.ticketMode === 'customer' ? 'customer' : 'kitchen',
+            isCashier: Boolean(job.isCashier),
+            autoPrint: true,
+            categoryIds: [],
+            enabled: true,
+          },
+          items: order.items,
+          scopedOrder: order,
+        })),
+        lang
+      );
+      for (const { job } of structured) {
+        await ackPrinterBridgeJob(activeToken, job.id);
+      }
+      const doneIds = new Set(structured.map((x) => x.job.id));
+      setPendingJobs((prev) => prev.filter((j) => !doneIds.has(j.id)));
+      setRecentJobs((prev) =>
+        prev.map((j) => (doneIds.has(j.id) ? { ...j, status: 'printed', printedAt: new Date().toISOString() } : j))
+      );
+      setStatusNotice(
+        isAr
+          ? `تمت طباعة ${structured.length} تذكرة أقسام دفعة واحدة بنجاح.`
+          : `Batch printed ${structured.length} department ticket(s).`
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : isAr ? 'تعذر الطباعة المجمّعة.' : 'Batch print failed.');
+    } finally {
+      setBusyJobId(null);
+    }
+  }, [activeToken, buildJobRestaurantInfo, dispatchSingleJob, isAr, lang, pendingJobs, restaurantInfo]);
 
   const syncBridge = useCallback(async () => {
     if (!activeToken.trim()) return;
@@ -118,6 +229,7 @@ export function PrinterBridgeView({
       const res = await pollPrinterBridge(activeToken.trim());
       setRestaurantInfo(res.restaurant);
       setPrinters(res.printers || []);
+      setDepartments(res.kitchenDepartments || []);
       setPendingJobs(res.jobs || []);
       setRecentJobs(res.recentJobs || []);
       setLastSyncAt(new Date().toLocaleTimeString());
@@ -470,15 +582,51 @@ export function PrinterBridgeView({
           </div>
         )}
 
+        {/* Kitchen Departments Summary */}
+        {departments.length > 0 && (
+          <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-2">
+            <div className="text-xs font-bold text-[#A89D8D]">
+              {isAr ? 'أقسام المطبخ المفعّلة للفرز:' : 'Active Kitchen Departments:'}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {departments
+                .filter((d) => d.enabled !== false)
+                .map((d) => (
+                  <div
+                    key={d.id}
+                    className="px-3 py-1.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/35 text-xs flex items-center gap-2"
+                  >
+                    <span className="font-bold text-[#D4AF6A]">{isAr ? d.name : d.nameEn}</span>
+                    {d.printerName && (
+                      <span className="font-mono-tabular text-[10px] text-[#A89D8D]">{d.printerName}</span>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
         {/* Pending & Recent Jobs */}
         <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-extrabold text-[#F5EFE6]">
               {isAr ? 'طابور الفواتير المرسلة للطباعة' : 'Cloud Print Queue & History'}
             </h2>
-            <span className="text-xs font-mono-tabular text-[#D4AF6A]">
-              {isAr ? `قيد الانتظار: ${pendingJobs.length}` : `Pending: ${pendingJobs.length}`}
-            </span>
+            <div className="flex items-center gap-2">
+              {pendingJobs.length > 1 && hardwareMode === 'system' && (
+                <button
+                  type="button"
+                  disabled={busyJobId === 'batch'}
+                  onClick={() => void handleBatchPrintPendingSystem()}
+                  className="px-3 py-1 rounded-lg bg-[#D4AF6A] text-[#090807] text-[11px] font-extrabold hover:bg-[#E2C285] disabled:opacity-50"
+                >
+                  {isAr ? `طباعة الكل (${pendingJobs.length})` : `Print All (${pendingJobs.length})`}
+                </button>
+              )}
+              <span className="text-xs font-mono-tabular text-[#D4AF6A]">
+                {isAr ? `قيد الانتظار: ${pendingJobs.length}` : `Pending: ${pendingJobs.length}`}
+              </span>
+            </div>
           </div>
 
           {recentJobs.length === 0 ? (
@@ -495,8 +643,13 @@ export function PrinterBridgeView({
                   className="p-3 rounded-xl bg-[#191612] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3 text-xs"
                 >
                   <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 font-bold">
+                    <div className="flex flex-wrap items-center gap-2 font-bold">
                       <span className="font-mono-tabular text-[#D4AF6A]">#{job.orderNumber}</span>
+                      {job.departmentName && (
+                        <span className="px-2 py-0.5 rounded bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 text-[#D4AF6A] text-[10px] font-extrabold">
+                          {job.departmentName}
+                        </span>
+                      )}
                       <span>{job.printerName}</span>
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-bold ${

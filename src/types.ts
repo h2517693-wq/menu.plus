@@ -284,6 +284,28 @@ export interface KitchenDepartment {
   sortOrder?: number;
 }
 
+export interface CloudPrintJobOrderMeta {
+  fulfillmentType: FulfillmentType;
+  tableNumber?: string;
+  customerName: string;
+  customerPhone?: string;
+  paymentMethod?: PaymentMethod;
+  deliveryLocation?: string;
+  buildingName?: string;
+  floorNumber?: string;
+  apartmentNumber?: string;
+  deliveryNotes?: string;
+  subtotal?: number;
+  totalDiscount?: number;
+  deliveryFee?: number;
+  grandTotal?: number;
+  currency?: string;
+  status?: OrderStatus;
+  cancelledByName?: string;
+  cancelledByRole?: CustomerOrder['cancelledByRole'];
+  createdAt?: string;
+}
+
 export interface CloudPrintJob {
   id: string;
   restaurantId: string;
@@ -292,6 +314,8 @@ export interface CloudPrintJob {
   departmentId?: string;
   departmentName?: string;
   ticketMode?: PrinterTicketMode;
+  isCashier?: boolean;
+  escposIsRaster?: boolean;
   ipAddress?: string;
   port?: number;
   paperWidth: PrinterPaperWidth;
@@ -300,6 +324,8 @@ export interface CloudPrintJob {
   orderNumber: string;
   receiptText: string;
   escposBase64: string;
+  departmentItems?: OrderItemSnapshot[];
+  orderMeta?: CloudPrintJobOrderMeta;
   status: 'pending' | 'printed';
   createdAt: string;
   printedAt?: string;

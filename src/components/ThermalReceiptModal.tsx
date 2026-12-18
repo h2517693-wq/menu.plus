@@ -16,9 +16,21 @@ import {
 } from 'lucide-react';
 import { fetchPublicOrderStatus, remindPublicOrder } from '../lib/api';
 import { downloadOrderReceiptPdf, downloadOrderReceiptPng } from '../lib/pdfExport';
-import { printOrderToRegisteredPrinter } from '../lib/thermalPrinter';
+import {
+  buildDepartmentTicketsForOrder,
+  printDepartmentTicketsViaSystemFrame,
+  printOrderToRegisteredPrinter,
+} from '../lib/thermalPrinter';
 import { formatElapsedArabic } from './DeliveryTrackingView';
-import type { CustomerOrder, Language, MenuCategory, OrderStatus, Restaurant } from '../types';
+import type {
+  CustomerOrder,
+  KitchenDepartment,
+  Language,
+  MenuCategory,
+  MenuItem,
+  OrderStatus,
+  Restaurant,
+} from '../types';
 
 interface ThermalReceiptModalProps {
   order: CustomerOrder | null;
@@ -26,8 +38,10 @@ interface ThermalReceiptModalProps {
     Restaurant,
     'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'logoUrl' | 'address' | 'printerConfig'
   > &
-    Partial<Pick<Restaurant, 'taxNumber'>>;
+    Partial<Pick<Restaurant, 'taxNumber' | 'id' | 'kitchenDepartments'>>;
   categories?: MenuCategory[];
+  menuItems?: MenuItem[];
+  kitchenDepartments?: KitchenDepartment[];
   restaurantSlug?: string;
   lang: Language;
   isCustomerConfirmation?: boolean;
@@ -58,6 +72,8 @@ export function ThermalReceiptModal({
   order,
   restaurant,
   categories,
+  menuItems,
+  kitchenDepartments,
   restaurantSlug,
   lang,
   isCustomerConfirmation = false,
@@ -148,25 +164,47 @@ export function ThermalReceiptModal({
     ? 'شكراً لزيارتكم — Menu Plus'
     : 'Thank you for dining — Menu Plus';
 
+  const activeKitchenDepts = (kitchenDepartments || restaurant.kitchenDepartments || []).filter(
+    (d) => d && d.enabled !== false
+  );
+  const departmentTickets = buildDepartmentTicketsForOrder(
+    currentOrder,
+    activeKitchenDepts,
+    categories,
+    menuItems,
+    lang,
+    { mode: 'all', includeUnassigned: true }
+  );
+
   const catMap = new Map<string, MenuCategory>();
   for (const c of categories || []) catMap.set(c.id, c);
-  const deptGroups = (() => {
-    const map = new Map<string, { label: string; items: typeof currentOrder.items }>();
-    for (const line of currentOrder.items) {
-      const cat = line.categoryId ? catMap.get(line.categoryId) : undefined;
-      const key = cat?.id || '_other';
-      const label = cat
-        ? isAr
-          ? cat.name
-          : cat.nameEn || cat.name
-        : isAr
-        ? 'أصناف عامة'
-        : 'General Kitchen';
-      if (!map.has(key)) map.set(key, { label, items: [] });
-      map.get(key)!.items.push(line);
-    }
-    return Array.from(map.values());
-  })();
+  const deptGroups =
+    departmentTickets.length > 0
+      ? departmentTickets.map((tk) => ({
+          key: tk.key,
+          label: isAr ? tk.department.name || tk.department.nameEn : tk.department.nameEn || tk.department.name,
+          isCashier: Boolean(tk.department.isCashier),
+          isUnassigned: Boolean(tk.isUnassigned),
+          items: tk.items,
+          ticket: tk,
+        }))
+      : (() => {
+          const map = new Map<string, { key: string; label: string; isCashier: boolean; isUnassigned: boolean; items: typeof currentOrder.items }>();
+          for (const line of currentOrder.items) {
+            const cat = line.categoryId ? catMap.get(line.categoryId) : undefined;
+            const key = cat?.id || '_other';
+            const label = cat
+              ? isAr
+                ? cat.name
+                : cat.nameEn || cat.name
+              : isAr
+              ? 'أصناف عامة'
+              : 'General Kitchen';
+            if (!map.has(key)) map.set(key, { key, label, isCashier: false, isUnassigned: false, items: [] });
+            map.get(key)!.items.push(line);
+          }
+          return Array.from(map.values()).map((g) => ({ ...g, ticket: undefined }));
+        })();
   const fulfillmentLabel =
     currentOrder.fulfillmentType === 'delivery'
       ? isAr
@@ -222,6 +260,23 @@ export function ThermalReceiptModal({
     setPrinting(true);
     setPrintMessage(null);
     try {
+      if (isKitchenTicket && departmentTickets.length > 0) {
+        await printDepartmentTicketsViaSystemFrame(
+          currentOrder,
+          restaurant,
+          departmentTickets,
+          lang,
+          paperWidth
+        );
+        setPrintMessage({
+          type: 'ok',
+          text: isAr
+            ? `تمت طباعة ${departmentTickets.length} تذكرة أقسام مفرزة (ورقة مستقلة لكل قسم).`
+            : `Printed ${departmentTickets.length} separated department ticket(s).`,
+        });
+        return;
+      }
+
       const effectiveCfg = {
         registered: Boolean(printerCfg?.registered),
         printerName: printerCfg?.printerName || '',
@@ -690,16 +745,57 @@ export function ThermalReceiptModal({
 
             {isKitchenTicket ? (
               <div className="space-y-3">
-                {deptGroups.map((grp, gIdx) => (
-                  <div key={gIdx} className="space-y-1.5">
-                    <div className="px-2 py-1 rounded bg-neutral-900 text-white text-[11px] font-sans font-bold text-center">
-                      {isAr ? `القسم: ${grp.label}` : `DEPT: ${grp.label}`}
+                {deptGroups.map((grp) => (
+                  <div
+                    key={grp.key}
+                    className="space-y-1.5 pb-2.5 border-b border-dashed border-neutral-400 last:border-b-0 last:pb-0"
+                  >
+                    <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-neutral-900 text-white text-[11px] font-sans font-bold">
+                      <span>
+                        {grp.isCashier
+                          ? isAr
+                            ? 'الكاشير (الطلب الكامل)'
+                            : 'CASHIER (FULL ORDER)'
+                          : isAr
+                          ? `القسم: ${grp.label}`
+                          : `DEPT: ${grp.label}`}
+                      </span>
+                      {grp.ticket && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void printDepartmentTicketsViaSystemFrame(
+                              currentOrder,
+                              restaurant,
+                              [grp.ticket!],
+                              lang,
+                              paperWidth
+                            )
+                          }
+                          className="no-print px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold"
+                        >
+                          {isAr ? 'طباعة' : 'Print'}
+                        </button>
+                      )}
                     </div>
-                    {grp.items.map((line) => (
-                      <div key={line.itemId} className="flex justify-between gap-2 font-bold text-sm px-1">
-                        <span className="font-sans">
-                          {line.quantity} × {isAr ? line.name : line.nameEn}
-                        </span>
+                    {grp.items.map((line, lIdx) => (
+                      <div key={`${line.itemId}-${lIdx}`} className="px-1 space-y-0.5">
+                        <div className="flex justify-between gap-2 font-bold text-sm">
+                          <span className="font-sans">
+                            {line.quantity} × {isAr ? line.name : line.nameEn}
+                          </span>
+                          {grp.isCashier && (
+                            <span className="text-xs shrink-0">
+                              {currentOrder.currency}
+                              {line.lineTotal.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+                        {line.notes && (
+                          <div className="text-[11px] font-sans font-semibold text-neutral-700 ps-2">
+                            • {line.notes}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

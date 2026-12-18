@@ -95,7 +95,6 @@ import {
   inviteSupervisor,
   markNotificationsRead,
   queueCloudPrintJob,
-  queueOrderDepartmentPrint,
   releaseTableEarly,
   removeSupervisor,
   reorderCategories,
@@ -127,6 +126,9 @@ import {
   playOrderCancelledSound,
 } from '../lib/soundAlerts';
 import {
+  KITCHEN_DEPARTMENT_PRESETS,
+  UNASSIGNED_DEPT_ID,
+  buildDepartmentTicketsForOrder,
   buildEscPosReceiptBytes,
   buildPlainReceiptText,
   checkLocalBridgeStatus,
@@ -136,8 +138,10 @@ import {
   getBrowserHardwarePrintSupport,
   pairSerialThermalPrinter,
   pairUsbThermalPrinter,
+  printDepartmentTicketsViaSystemFrame,
   printOrderAcrossPrinters,
   printOrderToRegisteredPrinter,
+  sendDepartmentTicketsToLocalBridge,
   uint8ArrayToBase64,
 } from '../lib/thermalPrinter';
 import { CountryCodePicker } from './CountryCodePicker';
@@ -826,6 +830,7 @@ export function RestaurantDashboard({
     Array.isArray(restaurant.kitchenDepartments) ? restaurant.kitchenDepartments : []
   );
   const [kitchenDeptBusy, setKitchenDeptBusy] = useState(false);
+  const [unlinkedDeptCatKeys, setUnlinkedDeptCatKeys] = useState<Record<string, boolean>>({});
   const [deptPrintingKey, setDeptPrintingKey] = useState<string | null>(null);
   const [orderDeptPrintTarget, setOrderDeptPrintTarget] = useState<Record<string, string>>({});
   const [releasingTableId, setReleasingTableId] = useState<string | null>(null);
@@ -1064,6 +1069,7 @@ export function RestaurantDashboard({
     setKitchenDepartments(
       Array.isArray(restaurant.kitchenDepartments) ? restaurant.kitchenDepartments : []
     );
+    setUnlinkedDeptCatKeys({});
   }, [restaurant, pairingToken]);
 
   // Ctrl+K shortcut for search bar (like screenshot)
@@ -1107,29 +1113,58 @@ export function RestaurantDashboard({
           !seenOrderIdsRef.current!.ids.has(o.id)
       );
       orders.forEach((o) => seenOrderIdsRef.current!.ids.add(o.id));
+      const hasAutoDepts = kitchenDepartments.some((d) => d.enabled !== false && d.autoPrint !== false);
       if (
         !isTrial &&
         !isExpired &&
         freshNewOrders.length > 0 &&
-        (restaurant.printerConfig?.registered || printersList.some((p) => p.registered))
+        (restaurant.printerConfig?.registered || printersList.some((p) => p.registered) || hasAutoDepts)
       ) {
-        printOrderAcrossPrinters(
-          freshNewOrders[0],
-          { ...restaurant, printers: printersList },
-          lang,
-          items,
-          true,
-          token,
-          categories
-        ).catch((err) => {
-          setStatusError(
-            err instanceof Error
-              ? err.message
-              : isAr
-              ? 'تعذر إرسال الطلب تلقائياً إلى الطابعة المسجلة.'
-              : 'Auto-print dispatch to POS printer failed.'
+        const autoOrd = freshNewOrders[0];
+        if (hasAutoDepts) {
+          const autoTickets = buildDepartmentTicketsForOrder(
+            autoOrd,
+            kitchenDepartments,
+            categories,
+            items,
+            lang,
+            { mode: 'auto', includeUnassigned: true }
           );
-        });
+          if (autoTickets.length > 0) {
+            sendDepartmentTicketsToLocalBridge(
+              autoOrd,
+              { ...restaurant, printerConfig: restaurant.printerConfig },
+              autoTickets,
+              lang,
+              {
+                bridgeUrl: printerBridgeUrl,
+                authToken: token,
+                categories,
+                queueCloudWhenOffline: false,
+                printSystemFallback: false,
+              }
+            ).catch(() => undefined);
+          }
+        }
+        if (restaurant.printerConfig?.registered || printersList.some((p) => p.registered)) {
+          printOrderAcrossPrinters(
+            autoOrd,
+            { ...restaurant, printers: printersList, kitchenDepartments },
+            lang,
+            items,
+            true,
+            token,
+            categories
+          ).catch((err) => {
+            setStatusError(
+              err instanceof Error
+                ? err.message
+                : isAr
+                ? 'تعذر إرسال الطلب تلقائياً إلى الطابعة المسجلة.'
+                : 'Auto-print dispatch to POS printer failed.'
+            );
+          });
+        }
       }
     }
 
@@ -2117,30 +2152,58 @@ export function RestaurantDashboard({
           : undefined
       );
       await onRefresh(restaurant.id);
+      const hasAutoDepts = kitchenDepartments.some((d) => d.enabled !== false && d.autoPrint !== false);
       if (
         canUseThermalPrinter &&
         status === 'accepted' &&
         targetOrder &&
         targetOrder.status === 'pending' &&
-        (restaurant.printerConfig?.registered || printersList.some((p) => p.registered))
+        (restaurant.printerConfig?.registered || printersList.some((p) => p.registered) || hasAutoDepts)
       ) {
-        printOrderAcrossPrinters(
-          targetOrder,
-          { ...restaurant, printers: printersList },
-          lang,
-          items,
-          true,
-          token,
-          categories
-        ).catch((err) => {
-          setStatusError(
-            err instanceof Error
-              ? err.message
-              : isAr
-              ? 'تعذر إرسال الطلب للطابعة تلقائياً.'
-              : 'Auto-print dispatch failed.'
+        if (hasAutoDepts) {
+          const autoTickets = buildDepartmentTicketsForOrder(
+            targetOrder,
+            kitchenDepartments,
+            categories,
+            items,
+            lang,
+            { mode: 'auto', includeUnassigned: true }
           );
-        });
+          if (autoTickets.length > 0) {
+            sendDepartmentTicketsToLocalBridge(
+              targetOrder,
+              restaurant,
+              autoTickets,
+              lang,
+              {
+                bridgeUrl: printerBridgeUrl,
+                authToken: token,
+                categories,
+                queueCloudWhenOffline: false,
+                printSystemFallback: false,
+              }
+            ).catch(() => undefined);
+          }
+        }
+        if (restaurant.printerConfig?.registered || printersList.some((p) => p.registered)) {
+          printOrderAcrossPrinters(
+            targetOrder,
+            { ...restaurant, printers: printersList, kitchenDepartments },
+            lang,
+            items,
+            true,
+            token,
+            categories
+          ).catch((err) => {
+            setStatusError(
+              err instanceof Error
+                ? err.message
+                : isAr
+                ? 'تعذر إرسال الطلب للطابعة تلقائياً.'
+                : 'Auto-print dispatch failed.'
+            );
+          });
+        }
       }
       showNotice(
         status === 'accepted'
@@ -3239,6 +3302,13 @@ export function RestaurantDashboard({
       );
       return;
     }
+
+    const activeDepts = kitchenDepartments.filter((d) => d && d.enabled !== false);
+    if (activeDepts.length > 0) {
+      await handleDepartmentPrintOrder(order, 'all');
+      return;
+    }
+
     setPrintingOrderId(order.id);
     setStatusError('');
     try {
@@ -3247,6 +3317,7 @@ export function RestaurantDashboard({
         {
           ...restaurant,
           printers: printersList,
+          kitchenDepartments,
         },
         lang,
         items,
@@ -3326,15 +3397,31 @@ export function RestaurantDashboard({
   };
 
   const handleToggleKitchenDeptCategory = (deptId: string, catId: string) => {
+    const key = `${deptId}:${catId}`;
+    const cat = categories.find((c) => c.id === catId);
     setKitchenDepartments((prev) =>
       prev.map((d) => {
         if (d.id !== deptId) return d;
-        const exists = (d.categoryIds || []).includes(catId);
+        const linkedViaCat = cat?.kitchenDepartmentId === deptId && !unlinkedDeptCatKeys[key];
+        const exists = (d.categoryIds || []).includes(catId) || linkedViaCat;
+        if (exists) {
+          if (cat?.kitchenDepartmentId === deptId) {
+            setUnlinkedDeptCatKeys((m) => ({ ...m, [key]: true }));
+          }
+          return {
+            ...d,
+            categoryIds: (d.categoryIds || []).filter((id) => id !== catId),
+          };
+        }
+        setUnlinkedDeptCatKeys((m) => {
+          if (!m[key]) return m;
+          const next = { ...m };
+          delete next[key];
+          return next;
+        });
         return {
           ...d,
-          categoryIds: exists
-            ? d.categoryIds.filter((id) => id !== catId)
-            : [...(d.categoryIds || []), catId],
+          categoryIds: [...(d.categoryIds || []), catId],
         };
       })
     );
@@ -3363,12 +3450,14 @@ export function RestaurantDashboard({
         }));
       const res = await updateRestaurant(token, restaurant.id, {
         kitchenDepartments: cleaned,
+        syncCategoryLinks: true,
       });
       setKitchenDepartments(res.restaurant.kitchenDepartments || cleaned);
+      setUnlinkedDeptCatKeys({});
       await onRefresh(restaurant.id);
       showNotice(
         isAr
-          ? 'تم حفظ أقسام المطبخ وطابعاتها بنجاح. سيطبع الجسر المحلي تذاكر كل قسم تلقائياً.'
+          ? 'تم حفظ أقسام الطابعات بنجاح! كل طلب سيُفرز تلقائياً ويُطبع لكل قسم بورقة مستقلة (حرارياً أو عبر الجسر).'
           : 'Kitchen departments & printer routing saved.'
       );
     } catch (err) {
@@ -3378,6 +3467,59 @@ export function RestaurantDashboard({
           : isAr
           ? 'تعذر حفظ أقسام المطبخ.'
           : 'Failed to save kitchen departments.'
+      );
+    } finally {
+      setKitchenDeptBusy(false);
+    }
+  };
+
+  const handleTestKitchenDepartment = async (dept: KitchenDepartment) => {
+    if (!canUseThermalPrinter) {
+      requestUpgrade(
+        'starter',
+        isTrial ? 'طباعة الأقسام للمشتركين فقط' : 'انتهت التجربة — اشترك للطباعة',
+        isTrial ? 'Printers Unlocked on Paid Plans' : 'Trial Ended — Subscribe to Print',
+        'الطباعة الحرارية لأقسام المطبخ متاحة عند الاشتراك في أي باقة مدفوعة.',
+        'Kitchen department printing unlocks on any paid plan.'
+      );
+      return;
+    }
+    setKitchenDeptBusy(true);
+    setStatusError('');
+    try {
+      const sampleOrder = createSampleTestOrder(restaurant, lang);
+      const deptTitle = isAr ? dept.name || dept.nameEn : dept.nameEn || dept.name;
+      const ticket = {
+        key: dept.id,
+        department: dept,
+        items: sampleOrder.items,
+        scopedOrder: sampleOrder,
+      };
+      const result = await sendDepartmentTicketsToLocalBridge(
+        sampleOrder,
+        restaurant,
+        [ticket],
+        lang,
+        {
+          bridgeUrl: printerBridgeUrl,
+          authToken: token,
+          categories,
+          queueCloudWhenOffline: Boolean(pairingToken && (dept.ipAddress || dept.printerName)),
+          printSystemFallback: true,
+        }
+      );
+      showNotice(
+        result.sentBridge > 0
+          ? isAr
+            ? `تمت طباعة تذكرة تجربة قسم «${deptTitle}» عبر الجسر المحلي بنجاح!`
+            : `Test ticket for "${deptTitle}" sent to Local Bridge!`
+          : isAr
+          ? `تم فتح الطباعة الحرارية لتجربة قسم «${deptTitle}» (${dept.paperWidth}).`
+          : `Thermal test ticket opened for "${deptTitle}".`
+      );
+    } catch (err) {
+      setStatusError(
+        err instanceof Error ? err.message : isAr ? 'تعذرت الطباعة التجريبية للقسم.' : 'Department test print failed.'
       );
     } finally {
       setKitchenDeptBusy(false);
@@ -3404,34 +3546,65 @@ export function RestaurantDashboard({
     setDeptPrintingKey(key);
     setStatusError('');
     try {
-      const res = await queueOrderDepartmentPrint(token, order.id, {
-        mode,
-        departmentId,
+      const tickets = buildDepartmentTicketsForOrder(
+        order,
+        kitchenDepartments,
+        categories,
+        items,
         lang,
-      });
-      if (res.queuedCount > 0) {
-        const nowStr = new Date().toLocaleTimeString();
-        setPrintLogs((prev) => [
-          ...res.jobs.map((job) => ({
-            id: job.id,
-            orderNumber: order.orderNumber,
-            printerName: `${job.departmentName ? `${job.departmentName} — ` : ''}${job.printerName}`,
-            method: job.ipAddress ? 'lan_dept' : 'bridge_dept',
-            target: job.ipAddress ? `${job.ipAddress}:${job.port || 9100}` : undefined,
-            at: nowStr,
-          })),
-          ...prev,
-        ].slice(0, 12));
-        showNotice(
-          isAr
-            ? `تم إرسال ${res.queuedCount} أمر طباعة لأقسام الطلب #${order.orderNumber} إلى الجسر المحلي.`
-            : `Queued ${res.queuedCount} department print ticket(s) for order #${order.orderNumber}.`
-        );
-      } else {
+        { mode, departmentId, includeUnassigned: true }
+      );
+      if (tickets.length === 0) {
         showNotice(
           isAr
             ? 'لا توجد أصناف مطابقة لهذا القسم داخل الطلب، أو لا توجد أقسام مطبخ مفعّلة.'
             : 'No matching items for the selected department in this order.'
+        );
+        return;
+      }
+
+      const dispatchRes = await sendDepartmentTicketsToLocalBridge(
+        order,
+        restaurant,
+        tickets,
+        lang,
+        {
+          bridgeUrl: printerBridgeUrl,
+          authToken: token,
+          categories,
+          queueCloudWhenOffline: Boolean(pairingToken),
+          printSystemFallback: true,
+        }
+      );
+
+      const nowStr = new Date().toLocaleTimeString();
+      setPrintLogs((prev) => [
+        ...dispatchRes.logs.map((lg, idx) => ({
+          id: `${Date.now()}_${idx}`,
+          orderNumber: order.orderNumber,
+          printerName: lg.printerName,
+          method: lg.method,
+          target: lg.target,
+          at: nowStr,
+        })),
+        ...prev,
+      ].slice(0, 12));
+
+      const namesList = tickets
+        .map((tk) => (isAr ? tk.department.name || tk.department.nameEn : tk.department.nameEn || tk.department.name))
+        .join('، ');
+
+      if (dispatchRes.sentBridge > 0 && dispatchRes.printedSystem === 0) {
+        showNotice(
+          isAr
+            ? `تمت طباعة ${dispatchRes.sentBridge} تذكرة أقسام مفرزة للطلب #${order.orderNumber} عبر الجسر المحلي (${namesList}).`
+            : `Printed ${dispatchRes.sentBridge} sorted department ticket(s) via Local Bridge.`
+        );
+      } else {
+        showNotice(
+          isAr
+            ? `تمت طباعة ${tickets.length} تذكرة حرارية مفرزة للطلب #${order.orderNumber} (${namesList})${dispatchRes.queuedCloud > 0 ? ' + تم إرسالها لطابور السحابة للجسر.' : '.'}`
+            : `Printed ${tickets.length} sorted thermal ticket(s) for #${order.orderNumber}.`
         );
       }
     } catch (err) {
@@ -3439,8 +3612,8 @@ export function RestaurantDashboard({
         err instanceof Error
           ? err.message
           : isAr
-          ? 'تعذر إرسال أوامر طباعة الأقسام.'
-          : 'Failed to queue department print jobs.'
+          ? 'تعذر طباعة تذاكر الأقسام.'
+          : 'Failed to print department tickets.'
       );
     } finally {
       setDeptPrintingKey(null);
@@ -6455,6 +6628,9 @@ export function RestaurantDashboard({
                                           {isAr ? d.name : d.nameEn}
                                         </option>
                                       ))}
+                                      <option value={UNASSIGNED_DEPT_ID} className="bg-[#12100E]">
+                                        {isAr ? 'مطبخ عام (غير موزع)' : 'Unassigned Items'}
+                                      </option>
                                     </select>
                                     <button
                                       type="button"
@@ -9501,8 +9677,8 @@ export function RestaurantDashboard({
                           </div>
                           <p className="text-xs text-[#A89D8D]">
                             {isAr
-                              ? 'عرّف أقسام المطبخ (المشاوي، المقبلات، العصائر، الكاشير) واربط كل قسم بطابعة ويندوز أو شبكة IP، ليقوم الجسر المحلي بتوجيه كل صنف لطابعته تلقائياً.'
-                              : 'Define kitchen stations (Grill, Appetizers, Drinks, Cashier) mapped to local Windows printers or LAN IPs so the Bridge auto-prints routed tickets.'}
+                              ? 'عرّف أقسام الطابعات (الساخن، المشاوي، الفرن، المقبلات، العصائر، الكاشير...) واربط كل فئة أو صنف بقسمه. عند الطباعة يُفرز الطلب تلقائياً ويُطبع لكل قسم ورقة مستقلة — مباشرةً على الطابعة الحرارية أو عبر الجسر المحلي/الأندرويد.'
+                              : 'Define kitchen stations (Hot, Grill, Oven, Appetizers, Drinks, Cashier) mapped to categories or items. Orders automatically split into separate department tickets for direct thermal printing or Bridge dispatch.'}
                           </p>
                         </div>
 
@@ -9532,12 +9708,7 @@ export function RestaurantDashboard({
                         <span className="text-[#A89D8D] font-semibold">
                           {isAr ? 'إضافة سريعة:' : 'Quick Add:'}
                         </span>
-                        {[
-                          { name: 'المشاوي', nameEn: 'Grill' },
-                          { name: 'المقبلات', nameEn: 'Appetizers' },
-                          { name: 'العصائر والمشروبات', nameEn: 'Drinks & Juices' },
-                          { name: 'الكاشير', nameEn: 'Cashier', isCashier: true },
-                        ].map((preset) => (
+                        {KITCHEN_DEPARTMENT_PRESETS.map((preset) => (
                           <button
                             key={preset.nameEn}
                             type="button"
@@ -9549,10 +9720,50 @@ export function RestaurantDashboard({
                         ))}
                       </div>
 
+                      {/* Routing Coverage Summary */}
+                      {kitchenDepartments.some((d) => d.enabled !== false && !d.isCashier) && categories.length > 0 && (() => {
+                        const unassignedCats = categories.filter((cat) => {
+                          const linkedByDept = kitchenDepartments.some(
+                            (d) => d.enabled !== false && !d.isCashier && (d.categoryIds || []).includes(cat.id)
+                          );
+                          const linkedByCat =
+                            cat.kitchenDepartmentId &&
+                            kitchenDepartments.some(
+                              (d) =>
+                                d.enabled !== false &&
+                                !d.isCashier &&
+                                d.id === cat.kitchenDepartmentId &&
+                                !unlinkedDeptCatKeys[`${d.id}:${cat.id}`]
+                            );
+                          return !linkedByDept && !linkedByCat;
+                        });
+                        if (unassignedCats.length === 0) {
+                          return (
+                            <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-[11px] font-bold text-emerald-300">
+                              {isAr
+                                ? '✓ جميع فئات المنيو مرتبطة بأقسام الطابعات — سيتم فرز كل طلب تلقائياً حسب القسم.'
+                                : '✓ All menu categories are linked to kitchen departments.'}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/40 text-[11px] text-amber-200">
+                            <span className="font-bold">
+                              {isAr
+                                ? `تنبيه: توجد ${unassignedCats.length} فئة غير مرتبطة بقسم طابعة بعد (ستُطبع في تذكرة «مطبخ عام» حتى لا يضيع أي صنف): `
+                                : `${unassignedCats.length} category(ies) unassigned (printed on General Kitchen fallback slip): `}
+                            </span>
+                            <span>
+                              {unassignedCats.map((c) => (isAr ? c.name : c.nameEn)).join('، ')}
+                            </span>
+                          </div>
+                        );
+                      })()}
+
                       {kitchenDepartments.length === 0 ? (
                         <div className="p-4 rounded-xl bg-[#090807] border border-dashed border-[#2D261E] text-xs text-[#A89D8D] text-center">
                           {isAr
-                            ? 'لم يتم تعريف أقسام مطبخ مخصصة بعد. استخدم أزرار «الإضافة السريعة» أعلاه ثم اربط فئات المنيو أو الأصناف واضغط «حفظ أقسام المطبخ».'
+                            ? 'لم يتم تعريف أقسام مطبخ مخصصة بعد. استخدم أزرار «الإضافة السريعة» أعلاه (ساخن، مشاوي، فرن، عصائر، كاشير...) ثم اربط فئات المنيو أو الأصناف واضغط «حفظ أقسام المطبخ».'
                             : 'No kitchen departments defined yet. Use Quick Add above, link categories or dishes, and click Save Departments.'}
                         </div>
                       ) : (
@@ -9564,7 +9775,7 @@ export function RestaurantDashboard({
                                 dept.enabled === false ? 'border-[#2D261E] opacity-70' : 'border-[#2D261E]'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#2D261E]">
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2D261E]">
                                 <div className="flex items-center gap-2">
                                   <span className="font-extrabold text-sm text-[#D4AF6A]">
                                     {isAr ? dept.name || dept.nameEn : dept.nameEn || dept.name}
@@ -9576,6 +9787,16 @@ export function RestaurantDashboard({
                                   )}
                                 </div>
                                 <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={kitchenDeptBusy}
+                                    onClick={() => void handleTestKitchenDepartment(dept)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#D4AF6A]/15 border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-[10px] font-bold transition-colors disabled:opacity-50"
+                                    title={isAr ? 'طباعة تذكرة تجريبية لهذا القسم' : 'Print test ticket'}
+                                  >
+                                    <Printer className="w-3 h-3" />
+                                    <span>{isAr ? 'تجربة' : 'Test'}</span>
+                                  </button>
                                   <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] text-[#E6DCCB]">
                                     <input
                                       type="checkbox"
@@ -9777,7 +9998,8 @@ export function RestaurantDashboard({
                                     {categories.map((cat) => {
                                       const checked =
                                         (dept.categoryIds || []).includes(cat.id) ||
-                                        cat.kitchenDepartmentId === dept.id;
+                                        (cat.kitchenDepartmentId === dept.id &&
+                                          !unlinkedDeptCatKeys[`${dept.id}:${cat.id}`]);
                                       return (
                                         <button
                                           key={cat.id}
@@ -14151,6 +14373,8 @@ export function RestaurantDashboard({
         order={receiptOrder}
         restaurant={restaurant}
         categories={categories}
+        menuItems={items}
+        kitchenDepartments={kitchenDepartments}
         lang={lang}
         onClose={() => setReceiptOrder(null)}
       />

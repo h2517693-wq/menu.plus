@@ -304,23 +304,55 @@ function queueAutoPrintJobsForOrder(
 function resolveItemKitchenDepartmentIds(
   item: OrderItemSnapshot,
   departments: KitchenDepartment[],
-  catMap: Map<string, MenuCategory>
+  catMap: Map<string, MenuCategory>,
+  itemMap?: Map<string, MenuItem>
 ): string[] {
-  const deptIds = new Set(departments.map((d) => d.id));
+  const nonCashierDepts = departments.filter((d) => d && d.enabled !== false && !d.isCashier);
+  const deptIds = new Set(nonCashierDepts.map((d) => d.id));
+  if (deptIds.size === 0) return [];
   if (item.kitchenDepartmentId && deptIds.has(item.kitchenDepartmentId)) {
     return [item.kitchenDepartmentId];
   }
-  const cat = item.categoryId ? catMap.get(item.categoryId) : undefined;
+  const menuItem = itemMap?.get(item.itemId);
+  if (menuItem?.kitchenDepartmentId && deptIds.has(menuItem.kitchenDepartmentId)) {
+    return [menuItem.kitchenDepartmentId];
+  }
+  const effectiveCatId = item.categoryId || menuItem?.categoryId;
+  const cat = effectiveCatId ? catMap.get(effectiveCatId) : undefined;
   if (cat?.kitchenDepartmentId && deptIds.has(cat.kitchenDepartmentId)) {
     return [cat.kitchenDepartmentId];
   }
-  if (item.categoryId) {
-    const matched = departments
-      .filter((d) => !d.isCashier && Array.isArray(d.categoryIds) && d.categoryIds.includes(item.categoryId!))
+  if (effectiveCatId) {
+    const matched = nonCashierDepts
+      .filter((d) => Array.isArray(d.categoryIds) && d.categoryIds.includes(effectiveCatId))
       .map((d) => d.id);
     if (matched.length > 0) return matched;
   }
   return [];
+}
+
+function buildOrderMetaSnapshot(order: CustomerOrder): CloudPrintJob['orderMeta'] {
+  return {
+    fulfillmentType: order.fulfillmentType,
+    tableNumber: order.tableNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    paymentMethod: order.paymentMethod,
+    deliveryLocation: order.deliveryLocation,
+    buildingName: order.buildingName,
+    floorNumber: order.floorNumber,
+    apartmentNumber: order.apartmentNumber,
+    deliveryNotes: order.deliveryNotes,
+    subtotal: order.subtotal,
+    totalDiscount: order.totalDiscount,
+    deliveryFee: order.deliveryFee,
+    grandTotal: order.grandTotal,
+    currency: order.currency,
+    status: order.status,
+    cancelledByName: order.cancelledByName,
+    cancelledByRole: order.cancelledByRole,
+    createdAt: order.createdAt,
+  };
 }
 
 function buildDepartmentReceiptData(
@@ -343,6 +375,9 @@ function buildDepartmentReceiptData(
       itemLines.push(`${it.quantity}x ${itemLabel}  —  ${restaurant.currency}${it.lineTotal.toFixed(2)}`);
     } else {
       itemLines.push(`${it.quantity}x ${itemLabel}`);
+    }
+    if (it.notes) {
+      itemLines.push(`   • ${it.notes}`);
     }
   }
 
@@ -391,7 +426,11 @@ function buildDepartmentReceiptData(
             : []),
           `TOTAL: ${restaurant.currency}${order.grandTotal.toFixed(2)}`,
         ]
-      : []),
+      : [
+          lang === 'en'
+            ? `ITEMS COUNT: ${deptItems.reduce((s, i) => s + i.quantity, 0)}`
+            : `عدد الأصناف: ${deptItems.reduce((s, i) => s + i.quantity, 0)}`,
+        ]),
     ...(order.deliveryNotes ? [`NOTE: ${order.deliveryNotes}`] : []),
     '',
   ];
@@ -407,6 +446,8 @@ function buildDepartmentReceiptData(
     escposBase64: Buffer.from(bytes).toString('base64'),
   };
 }
+
+const UNASSIGNED_DEPT_ID = 'kdept_unassigned';
 
 function queueKitchenDepartmentPrintJobs(
   draft: DatabaseSchema,
@@ -429,16 +470,30 @@ function queueKitchenDepartmentPrintJobs(
   const restCats = draft.categories.filter((c) => c.restaurantId === restaurant.id);
   const catMap = new Map<string, MenuCategory>();
   for (const c of restCats) catMap.set(c.id, c);
+  const restItems = draft.menuItems.filter((it) => it.restaurantId === restaurant.id);
+  const itemMap = new Map<string, MenuItem>();
+  for (const it of restItems) itemMap.set(it.id, it);
+
+  const nonCashierDepts = allDepts.filter((d) => !d.isCashier);
+  const assignedIndexes = new Set<number>();
+  if (nonCashierDepts.length > 0) {
+    order.items.forEach((it, idx) => {
+      if (resolveItemKitchenDepartmentIds(it, allDepts, catMap, itemMap).length > 0) {
+        assignedIndexes.add(idx);
+      }
+    });
+  }
 
   const targetDepts =
-    options.mode === 'department' && options.departmentId
-      ? allDepts.filter((d) => d.id === options.departmentId)
-      : options.mode === 'reprint' && options.departmentId
-      ? allDepts.filter((d) => d.id === options.departmentId)
+    (options.mode === 'department' || options.mode === 'reprint') && options.departmentId
+      ? options.departmentId === UNASSIGNED_DEPT_ID
+        ? []
+        : allDepts.filter((d) => d.id === options.departmentId)
       : options.mode === 'auto'
       ? allDepts.filter((d) => d.autoPrint !== false)
       : allDepts;
 
+  const orderMeta = buildOrderMetaSnapshot(order);
   const createdJobs: CloudPrintJob[] = [];
   for (const dept of targetDepts) {
     if (options.mode === 'auto') {
@@ -450,7 +505,7 @@ function queueKitchenDepartmentPrintJobs(
 
     const matchedItems = dept.isCashier
       ? order.items
-      : order.items.filter((it) => resolveItemKitchenDepartmentIds(it, allDepts, catMap).includes(dept.id));
+      : order.items.filter((it) => resolveItemKitchenDepartmentIds(it, allDepts, catMap, itemMap).includes(dept.id));
 
     if (matchedItems.length === 0) continue;
 
@@ -467,8 +522,10 @@ function queueKitchenDepartmentPrintJobs(
       printerId: dept.id,
       printerName: dept.printerName || dept.name || 'Department Printer',
       departmentId: dept.id,
-      departmentName: dept.name,
-      ticketMode: dept.ticketMode,
+      departmentName: options.lang === 'en' ? dept.nameEn || dept.name : dept.name,
+      ticketMode: dept.isCashier ? 'customer' : dept.ticketMode,
+      isCashier: Boolean(dept.isCashier),
+      escposIsRaster: false,
       ipAddress: dept.ipAddress || undefined,
       port: dept.port || 9100,
       paperWidth: dept.paperWidth || '80mm',
@@ -477,11 +534,81 @@ function queueKitchenDepartmentPrintJobs(
       orderNumber: order.orderNumber,
       receiptText,
       escposBase64,
+      departmentItems: matchedItems,
+      orderMeta,
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
     draft.printJobs.push(job);
     createdJobs.push(job);
+  }
+
+  // Fallback ticket for any unassigned items so no dish is ever lost silently
+  const wantsUnassigned =
+    options.mode === 'all' ||
+    options.mode === 'reprint' ||
+    options.mode === 'auto' ||
+    ((options.mode === 'department' || options.mode === 'reprint') &&
+      options.departmentId === UNASSIGNED_DEPT_ID);
+
+  if (wantsUnassigned && nonCashierDepts.length > 0) {
+    const unassignedItems = order.items.filter((_, idx) => !assignedIndexes.has(idx));
+    if (unassignedItems.length > 0) {
+      const alreadyUnassigned =
+        options.mode === 'auto' &&
+        draft.printJobs.some(
+          (j) =>
+            j.restaurantId === restaurant.id &&
+            j.orderId === order.id &&
+            j.departmentId === UNASSIGNED_DEPT_ID
+        );
+      if (!alreadyUnassigned) {
+        const fallbackDept: KitchenDepartment = {
+          id: UNASSIGNED_DEPT_ID,
+          name: options.lang === 'en' ? 'General Kitchen (Unassigned)' : 'مطبخ عام (أصناف غير موزعة)',
+          nameEn: 'General Kitchen (Unassigned)',
+          printerName: nonCashierDepts[0]?.printerName || allDepts[0]?.printerName || 'General Kitchen',
+          paperWidth: allDepts[0]?.paperWidth === '58mm' ? '58mm' : '80mm',
+          copies: 1,
+          ticketMode: 'kitchen',
+          isCashier: false,
+          autoPrint: true,
+          categoryIds: [],
+          enabled: true,
+          sortOrder: 999,
+        };
+        const { receiptText, escposBase64 } = buildDepartmentReceiptData(
+          restaurant,
+          order,
+          fallbackDept,
+          unassignedItems,
+          options.lang || 'ar'
+        );
+        const job: CloudPrintJob = {
+          id: `job_${crypto.randomUUID().slice(0, 10)}`,
+          restaurantId: restaurant.id,
+          printerId: UNASSIGNED_DEPT_ID,
+          printerName: fallbackDept.printerName,
+          departmentId: UNASSIGNED_DEPT_ID,
+          departmentName: fallbackDept.name,
+          ticketMode: 'kitchen',
+          isCashier: false,
+          escposIsRaster: false,
+          paperWidth: fallbackDept.paperWidth,
+          copies: 1,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          receiptText,
+          escposBase64,
+          departmentItems: unassignedItems,
+          orderMeta,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        };
+        draft.printJobs.push(job);
+        createdJobs.push(job);
+      }
+    }
   }
 
   if (draft.printJobs.length > 300) {
@@ -4526,6 +4653,27 @@ async function startServer(): Promise<void> {
       r.printerConfig = nextPrinterConfig;
       r.printers = nextPrinters;
       r.kitchenDepartments = nextKitchenDepartments;
+      if (Array.isArray(req.body?.kitchenDepartments)) {
+        const validDeptIds = new Set(nextKitchenDepartments.map((d) => d.id));
+        const syncCategoryLinks = req.body?.syncCategoryLinks === true;
+        for (const cat of draft.categories) {
+          if (cat.restaurantId !== id) continue;
+          if (cat.kitchenDepartmentId && !validDeptIds.has(cat.kitchenDepartmentId)) {
+            cat.kitchenDepartmentId = undefined;
+          } else if (syncCategoryLinks && cat.kitchenDepartmentId) {
+            const linkedDept = nextKitchenDepartments.find((d) => d.id === cat.kitchenDepartmentId);
+            if (!linkedDept || !linkedDept.categoryIds.includes(cat.id)) {
+              cat.kitchenDepartmentId = undefined;
+            }
+          }
+        }
+        for (const item of draft.menuItems) {
+          if (item.restaurantId !== id) continue;
+          if (item.kitchenDepartmentId && !validDeptIds.has(item.kitchenDepartmentId)) {
+            item.kitchenDepartmentId = undefined;
+          }
+        }
+      }
       r.orderCancellationCode = nextOrderCancellationCode;
       r.socialLinks = nextSocial;
       r.logoUrl = logoUrl || '/assets/aistudio/1795612252867_04bc7e00.jpg';
@@ -5962,11 +6110,29 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const departmentId = sanitizeString(req.body?.departmentId, 60) || undefined;
+    const departmentName = sanitizeString(req.body?.departmentName, 80) || undefined;
+    const ticketMode = req.body?.ticketMode === 'kitchen' ? 'kitchen' : req.body?.ticketMode === 'customer' ? 'customer' : undefined;
+    const isCashier = Boolean(req.body?.isCashier);
+    const escposIsRaster = Boolean(req.body?.escposIsRaster);
+    const rawDeptItems = Array.isArray(req.body?.departmentItems)
+      ? (req.body.departmentItems as OrderItemSnapshot[]).slice(0, 120)
+      : undefined;
+    const rawOrderMeta =
+      req.body?.orderMeta && typeof req.body.orderMeta === 'object'
+        ? (req.body.orderMeta as CloudPrintJob['orderMeta'])
+        : undefined;
+
     const job: CloudPrintJob = {
       id: `job_${crypto.randomUUID().slice(0, 10)}`,
       restaurantId: rest.id,
       printerId,
       printerName,
+      departmentId,
+      departmentName,
+      ticketMode,
+      isCashier,
+      escposIsRaster,
       ipAddress,
       port,
       paperWidth,
@@ -5976,6 +6142,8 @@ async function startServer(): Promise<void> {
       receiptText,
       escposBase64:
         escposBase64 || Buffer.from(`\x1b@\n${receiptText}\n\n\n\x1d\x56\x42\x00`, 'utf8').toString('base64'),
+      departmentItems: rawDeptItems,
+      orderMeta: rawOrderMeta,
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
@@ -5983,8 +6151,8 @@ async function startServer(): Promise<void> {
     await mutateDb((draft) => {
       if (!Array.isArray(draft.printJobs)) draft.printJobs = [];
       draft.printJobs.push(job);
-      if (draft.printJobs.length > 250) {
-        draft.printJobs = draft.printJobs.slice(-250);
+      if (draft.printJobs.length > 300) {
+        draft.printJobs = draft.printJobs.slice(-300);
       }
     });
 
@@ -6034,7 +6202,11 @@ async function startServer(): Promise<void> {
       });
       return;
     }
-    if (mode === 'department' && (!departmentId || !enabledDepts.some((d) => d.id === departmentId))) {
+    if (
+      mode === 'department' &&
+      departmentId !== UNASSIGNED_DEPT_ID &&
+      (!departmentId || !enabledDepts.some((d) => d.id === departmentId))
+    ) {
       res.status(400).json({ error: 'قسم المطبخ المحدد غير موجود أو معطّل.' });
       return;
     }
@@ -6101,6 +6273,7 @@ async function startServer(): Promise<void> {
         currency: rest.currency,
       },
       printers: rest.printers || (rest.printerConfig ? [rest.printerConfig] : []),
+      kitchenDepartments: rest.kitchenDepartments || [],
       jobs: pendingJobs,
       recentJobs,
       serverTime: new Date().toISOString(),
