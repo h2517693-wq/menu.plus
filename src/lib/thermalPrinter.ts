@@ -214,9 +214,10 @@ export function buildDepartmentTicketsForOrder(
   menuItems: MenuItem[] | undefined,
   lang: Language,
   options?: {
-    mode?: 'all' | 'department' | 'reprint' | 'auto';
+    mode?: 'all' | 'cashier' | 'kitchen_only' | 'department' | 'reprint' | 'auto';
     departmentId?: string;
     includeUnassigned?: boolean;
+    restaurantPrinterCfg?: PrinterConfig;
   }
 ): DepartmentTicket[] {
   const isAr = lang === 'ar';
@@ -226,7 +227,38 @@ export function buildDepartmentTicketsForOrder(
     .filter((d) => d && d.enabled !== false)
     .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
 
-  if (allActive.length === 0 || order.items.length === 0) return [];
+  if (order.items.length === 0) return [];
+
+  if (mode === 'cashier') {
+    const existingCashier = allActive.find((d) => d.isCashier);
+    const pCfg = options?.restaurantPrinterCfg;
+    const cashierDept: KitchenDepartment = existingCashier || {
+      id: 'kdept_cashier_virtual',
+      name: isAr ? 'الكاشير (الطلب الكامل)' : 'Cashier (Full Order)',
+      nameEn: 'Cashier (Full Order)',
+      printerName: pCfg?.printerName || (isAr ? 'طابعة الكاشير' : 'Cashier Printer'),
+      ipAddress: pCfg?.ipAddress || undefined,
+      port: pCfg?.port || 9100,
+      paperWidth: pCfg?.paperWidth === '58mm' ? '58mm' : '80mm',
+      copies: Math.max(1, Math.min(5, pCfg?.copies || 1)),
+      ticketMode: 'customer',
+      isCashier: true,
+      autoPrint: true,
+      categoryIds: [],
+      enabled: true,
+      sortOrder: 0,
+    };
+    return [
+      {
+        key: cashierDept.id,
+        department: { ...cashierDept, isCashier: true, ticketMode: 'customer' },
+        items: order.items,
+        scopedOrder: order,
+      },
+    ];
+  }
+
+  if (allActive.length === 0) return [];
 
   const catMap = new Map<string, MenuCategory>();
   for (const c of categories || []) catMap.set(c.id, c);
@@ -236,7 +268,9 @@ export function buildDepartmentTicketsForOrder(
   const nonCashierDepts = allActive.filter((d) => !d.isCashier);
 
   const targetDepts =
-    (mode === 'department' || mode === 'reprint') && options?.departmentId
+    mode === 'kitchen_only'
+      ? nonCashierDepts
+      : (mode === 'department' || mode === 'reprint') && options?.departmentId
       ? options.departmentId === UNASSIGNED_DEPT_ID
         ? []
         : allActive.filter((d) => d.id === options.departmentId)
@@ -259,7 +293,7 @@ export function buildDepartmentTicketsForOrder(
     if (dept.isCashier) {
       tickets.push({
         key: `${dept.id}`,
-        department: dept,
+        department: { ...dept, isCashier: true, ticketMode: 'customer' },
         items: order.items,
         scopedOrder: order,
       });
@@ -271,27 +305,31 @@ export function buildDepartmentTicketsForOrder(
     );
     if (matchedItems.length === 0) continue;
 
+    // Strictly enforce price-free kitchen tickets on ALL non-cashier departments
     tickets.push({
       key: `${dept.id}`,
-      department: dept,
+      department: { ...dept, isCashier: false, ticketMode: 'kitchen' },
       items: matchedItems,
-      scopedOrder: dept.ticketMode === 'customer' ? buildScopedOrderForItems(order, matchedItems) : { ...order, items: matchedItems },
+      scopedOrder: { ...order, items: matchedItems },
     });
   }
 
   // Never drop unassigned items silently when printing kitchen tickets!
   const wantsUnassigned =
     includeUnassigned &&
-    ((mode === 'all' || mode === 'reprint' || mode === 'auto') ||
+    ((mode === 'all' || mode === 'kitchen_only' || mode === 'reprint' || mode === 'auto') ||
       ((mode === 'department' || mode === 'reprint') && options?.departmentId === UNASSIGNED_DEPT_ID));
 
   if (wantsUnassigned) {
     const unassignedItems =
       nonCashierDepts.length > 0
         ? order.items.filter((_, idx) => !assignedLineIndexes.has(idx))
+        : mode === 'kitchen_only'
+        ? order.items
         : [];
     if (unassignedItems.length > 0) {
       const fallbackPaper: PrinterPaperWidth = allActive[0]?.paperWidth === '58mm' ? '58mm' : '80mm';
+      const fallbackDept = allActive.find((d) => !d.isCashier) || allActive[0];
       tickets.push({
         key: UNASSIGNED_DEPT_ID,
         isUnassigned: true,
@@ -299,9 +337,9 @@ export function buildDepartmentTicketsForOrder(
           id: UNASSIGNED_DEPT_ID,
           name: isAr ? 'مطبخ عام (أصناف غير موزعة)' : 'General Kitchen (Unassigned)',
           nameEn: 'General Kitchen (Unassigned)',
-          printerName: allActive.find((d) => !d.isCashier)?.printerName || allActive[0]?.printerName || 'General Kitchen',
-          ipAddress: undefined,
-          port: 9100,
+          printerName: fallbackDept?.printerName || 'General Kitchen',
+          ipAddress: fallbackDept?.ipAddress || undefined,
+          port: fallbackDept?.port || 9100,
           paperWidth: fallbackPaper,
           copies: 1,
           ticketMode: 'kitchen',
@@ -1363,33 +1401,35 @@ export function printViaSystemThermalFrame(
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { size: ${paper} auto; margin: 2mm; }
-  * { box-sizing: border-box; }
-  body { margin: 0; padding: 0; background: #fff; color: #000; font-family: Cairo, Tahoma, Arial, sans-serif; font-size: ${paper === '58mm' ? '10px' : '12px'}; line-height: 1.45; }
-  .sheet { width: ${paper === '58mm' ? '52mm' : '74mm'}; margin: 0 auto; padding: 4px 2px; }
+  @page { size: ${paper} auto; margin: 0; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; padding: 0; background: #fff; color: #000; font-family: Cairo, Tahoma, Arial, sans-serif; font-size: ${paper === '58mm' ? '10px' : '11.5px'}; line-height: 1.45; }
+  .sheet { width: 100%; max-width: ${paper === '58mm' ? '48mm' : '68mm'}; margin: 0 auto; padding: 3mm 4mm; overflow: hidden; }
   .center { text-align: center; }
-  .pb { padding-bottom: 8px; border-bottom: 1px dashed #222; }
-  .cancel-banner { background: #000; color: #fff; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '13px'}; text-align: center; padding: 5px 4px; margin: 4px 0 6px; border: 2px solid #000; letter-spacing: 0.5px; }
-  .dept-title { font-size: 11px; font-weight: 800; background: #eee; padding: 2px 6px; margin: 4px auto; display: inline-block; }
-  .dept-band { background: #000; color: #fff; font-weight: 800; font-size: 11px; text-align: center; padding: 3px 4px; margin: 6px 0 5px; }
-  .logo { width: ${paper === '58mm' ? '38px' : '48px'}; height: ${paper === '58mm' ? '38px' : '48px'}; border-radius: 50%; object-fit: cover; margin: 0 auto 5px; display: block; border: 1px solid #bbb; filter: grayscale(100%) contrast(120%); }
-  .title { font-size: ${paper === '58mm' ? '13px' : '16px'}; font-weight: 800; }
-  .sub { font-size: 10px; color: #222; }
-  .mono { font-family: monospace; font-size: 11px; }
-  .order-no { font-weight: 800; font-size: 13px; margin-top: 4px; font-family: monospace; }
-  .date { font-size: 10px; color: #444; font-family: monospace; }
-  .section { padding: 7px 0; border-bottom: 1px dashed #222; }
-  .row { display: flex; justify-content: space-between; gap: 6px; }
-  .row.bold { font-weight: 700; }
-  .row.head { font-size: 10px; font-weight: 800; border-bottom: 1px solid #ccc; padding-bottom: 3px; margin-bottom: 4px; }
-  .item { margin-bottom: 5px; }
-  .unit { font-size: 10px; color: #444; }
-  .note { margin-top: 4px; font-size: 10px; }
-  .row.grand { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 800; border-top: 1px solid #222; margin-top: 4px; padding-top: 4px; }
-  .foot { padding-top: 8px; font-size: 10px; }
-  .bars { letter-spacing: 2px; font-weight: 800; font-family: monospace; }
-  .thanks { margin-top: 4px; font-weight: 700; }
-  .cut { page-break-after: always; }
+  .pb { padding-bottom: 8px; border-bottom: 1.5px dashed #000; }
+  .cancel-banner { background: #fff; color: #000; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '13px'}; text-align: center; padding: 5px 4px; margin: 4px 0 6px; border: 2px solid #000; letter-spacing: 0.5px; }
+  .dept-title { font-size: 11px; font-weight: 900; color: #000; background: #fff; border: 1.5px solid #000; padding: 2px 8px; margin: 4px auto; display: inline-block; }
+  .dept-band { background: #fff; color: #000; border: 2px solid #000; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '12.5px'}; text-align: center; padding: 4px 6px; margin: 6px 0 5px; }
+  .logo { width: ${paper === '58mm' ? '38px' : '46px'}; height: ${paper === '58mm' ? '38px' : '46px'}; border-radius: 50%; object-fit: cover; margin: 0 auto 5px; display: block; background: #fff; padding: 2px; border: 1.5px solid #000; filter: grayscale(100%) brightness(1.35) contrast(1.25); }
+  .title { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 900; color: #000; }
+  .sub { font-size: 10px; color: #000; }
+  .mono { font-family: monospace; font-size: 10.5px; color: #000; font-weight: 700; }
+  .order-no { font-weight: 900; font-size: 13.5px; margin-top: 4px; font-family: monospace; color: #000; }
+  .date { font-size: 10px; color: #000; font-family: monospace; }
+  .section { padding: 7px 0; border-bottom: 1.5px dashed #000; }
+  .row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; word-break: break-word; color: #000; }
+  .row > span:first-child { min-width: 0; }
+  .row > span:last-child { flex-shrink: 0; }
+  .row.bold { font-weight: 800; }
+  .row.head { font-size: 10.5px; font-weight: 900; border-bottom: 1.5px solid #000; padding-bottom: 3px; margin-bottom: 4px; }
+  .item { margin-bottom: 6px; }
+  .unit { font-size: 10px; color: #000; }
+  .note { margin-top: 4px; font-size: 10.5px; color: #000; word-break: break-word; }
+  .row.grand { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 900; border-top: 1.5px solid #000; margin-top: 4px; padding-top: 4px; }
+  .foot { padding-top: 8px; font-size: 10.5px; color: #000; }
+  .bars { letter-spacing: 2px; font-weight: 900; font-family: monospace; color: #000; }
+  .thanks { margin-top: 4px; font-weight: 800; color: #000; }
+  .cut { page-break-after: always; break-after: page; }
 </style>
 </head>
 <body>${sheets}</body>
@@ -1487,7 +1527,7 @@ export function printDepartmentTicketsViaSystemFrame(
   for (const tk of tickets) {
     const dept = tk.department;
     const copies = Math.max(1, Math.min(5, dept.copies || 1));
-    const isCashier = Boolean(dept.isCashier) || dept.ticketMode === 'customer';
+    const isCashier = Boolean(dept.isCashier);
     const showPrices = isCashier;
     const showLogo = isCashier && Boolean(safeLogoUrl) && restaurant.printerConfig?.showRestaurantLogo !== false;
     const deptTitle = isAr
@@ -1505,7 +1545,7 @@ export function printDepartmentTicketsViaSystemFrame(
           ${showLogo ? `<img class="logo" src="${escapeHtml(safeLogoUrl)}" alt="" />` : ''}
           <div class="title">${escapeHtml(isAr ? restaurant.name : restaurant.nameEn)}</div>
           <div class="dept-band">${escapeHtml(
-            dept.isCashier
+            isCashier
               ? isAr ? 'فاتورة الكاشير (الطلب الكامل)' : 'CASHIER RECEIPT (FULL ORDER)'
               : isAr ? `قسم: ${deptTitle}` : `DEPT: ${deptTitle}`
           )}</div>
@@ -1529,9 +1569,9 @@ export function printDepartmentTicketsViaSystemFrame(
             .map(
               (it) => `
             <div class="item">
-              <div class="row bold" style="font-size:${showPrices ? '12px' : '14px'};">
-                <span>${it.quantity} × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
-                ${showPrices ? `<span>${escapeHtml(order.currency)}${it.lineTotal.toFixed(2)}</span>` : ''}
+              <div class="row bold" style="font-size:${showPrices ? '11.5px' : '13.5px'};">
+                <span class="qty-item"><span class="qty-badge">${it.quantity}</span> × ${escapeHtml(isAr ? it.name : it.nameEn)}</span>
+                ${showPrices ? `<span class="price-val">${escapeHtml(order.currency)}${it.lineTotal.toFixed(2)}</span>` : ''}
               </div>
               ${it.notes ? `<div class="item-note">• ${escapeHtml(it.notes)}</div>` : ''}
             </div>`
@@ -1544,10 +1584,10 @@ export function printDepartmentTicketsViaSystemFrame(
             ? `<div class="section">
           <div class="row"><span>${isAr ? 'المجموع الفرعي:' : 'Subtotal:'}</span><span>${escapeHtml(order.currency)}${(tk.scopedOrder.subtotal ?? order.subtotal).toFixed(2)}</span></div>
           ${(tk.scopedOrder.totalDiscount ?? 0) > 0 ? `<div class="row"><span>${isAr ? 'الخصم:' : 'Discount:'}</span><span>-${escapeHtml(order.currency)}${tk.scopedOrder.totalDiscount.toFixed(2)}</span></div>` : ''}
-          ${dept.isCashier && order.fulfillmentType === 'delivery' ? `<div class="row"><span>${isAr ? 'التوصيل:' : 'Delivery:'}</span><span>${order.deliveryFee > 0 ? `${escapeHtml(order.currency)}${order.deliveryFee.toFixed(2)}` : isAr ? 'مجاني' : 'Free'}</span></div>` : ''}
+          ${isCashier && order.fulfillmentType === 'delivery' ? `<div class="row"><span>${isAr ? 'التوصيل:' : 'Delivery:'}</span><span>${order.deliveryFee > 0 ? `${escapeHtml(order.currency)}${order.deliveryFee.toFixed(2)}` : isAr ? 'مجاني' : 'Free'}</span></div>` : ''}
           <div class="row grand"><span>${isAr ? 'الإجمالي:' : 'TOTAL:'}</span><span>${escapeHtml(order.currency)}${(tk.scopedOrder.grandTotal ?? order.grandTotal).toFixed(2)}</span></div>
         </div>`
-            : `<div class="center foot" style="font-weight:800;">${escapeHtml(isAr ? `عدد الأصناف: ${tk.items.reduce((s, i) => s + i.quantity, 0)}` : `Items: ${tk.items.reduce((s, i) => s + i.quantity, 0)}`)}</div>`
+            : `<div class="center foot" style="font-weight:900;">${escapeHtml(isAr ? `عدد الأصناف: ${tk.items.reduce((s, i) => s + i.quantity, 0)}` : `Items: ${tk.items.reduce((s, i) => s + i.quantity, 0)}`)}</div>`
         }
         ${
           showPrices && restaurant.printerConfig?.showFooterNote !== false
@@ -1567,29 +1607,34 @@ export function printDepartmentTicketsViaSystemFrame(
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { size: ${paper} auto; margin: 2mm; }
-  * { box-sizing: border-box; }
-  body { margin: 0; padding: 0; background: #fff; color: #000; font-family: Cairo, Tahoma, Arial, sans-serif; font-size: ${paper === '58mm' ? '10px' : '12px'}; line-height: 1.45; }
-  .sheet { width: ${paper === '58mm' ? '52mm' : '74mm'}; margin: 0 auto; padding: 4px 2px; }
+  @page { size: ${paper} auto; margin: 0; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; padding: 0; background: #fff; color: #000; font-family: Cairo, Tahoma, Arial, sans-serif; font-size: ${paper === '58mm' ? '10px' : '11.5px'}; line-height: 1.45; }
+  .sheet { width: 100%; max-width: ${paper === '58mm' ? '48mm' : '68mm'}; margin: 0 auto; padding: 3mm 4mm; overflow: hidden; }
   .center { text-align: center; }
-  .pb { padding-bottom: 8px; border-bottom: 1px dashed #222; }
-  .cancel-banner { background: #000; color: #fff; font-weight: 900; font-size: 12px; text-align: center; padding: 4px; margin-bottom: 5px; }
-  .dept-band { background: #000; color: #fff; font-weight: 900; font-size: ${paper === '58mm' ? '11px' : '13px'}; text-align: center; padding: 4px 6px; margin: 5px 0; }
-  .logo { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; margin: 0 auto 4px; display: block; filter: grayscale(100%); }
-  .title { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 800; }
-  .mono { font-family: monospace; font-size: 11px; }
-  .order-no { font-weight: 900; font-size: 14px; margin-top: 3px; font-family: monospace; }
-  .date { font-size: 10px; color: #333; font-family: monospace; }
-  .section { padding: 7px 0; border-bottom: 1px dashed #222; }
-  .row { display: flex; justify-content: space-between; gap: 6px; }
-  .row.bold { font-weight: 700; }
-  .row.head { font-size: 10px; font-weight: 800; border-bottom: 1px solid #ccc; padding-bottom: 3px; margin-bottom: 5px; }
+  .pb { padding-bottom: 8px; border-bottom: 1.5px dashed #000; }
+  .cancel-banner { background: #fff; color: #000; border: 2px solid #000; font-weight: 900; font-size: 12px; text-align: center; padding: 4px; margin-bottom: 5px; }
+  .dept-band { background: #fff; color: #000; border: 2px solid #000; font-weight: 900; font-size: ${paper === '58mm' ? '11.5px' : '13px'}; text-align: center; padding: 4px 6px; margin: 5px 0; }
+  .logo { width: ${paper === '58mm' ? '38px' : '46px'}; height: ${paper === '58mm' ? '38px' : '46px'}; border-radius: 50%; object-fit: cover; margin: 0 auto 4px; display: block; background: #fff; padding: 2px; border: 1.5px solid #000; filter: grayscale(100%) brightness(1.35) contrast(1.25); }
+  .title { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 900; color: #000; }
+  .mono { font-family: monospace; font-size: 10.5px; color: #000; font-weight: 700; }
+  .order-no { font-weight: 900; font-size: 14px; margin-top: 3px; font-family: monospace; color: #000; }
+  .date { font-size: 10px; color: #000; font-family: monospace; }
+  .section { padding: 7px 0; border-bottom: 1.5px dashed #000; }
+  .row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; word-break: break-word; color: #000; }
+  .row > span:first-child { min-width: 0; }
+  .row > span:last-child { flex-shrink: 0; }
+  .qty-item { flex: 1; min-width: 0; word-break: break-word; }
+  .qty-badge { display: inline-block; min-width: 18px; text-align: center; border: 1.5px solid #000; padding: 0 3px; font-weight: 900; font-family: monospace; }
+  .price-val { flex-shrink: 0; font-family: monospace; font-weight: 800; }
+  .row.bold { font-weight: 800; }
+  .row.head { font-size: 10.5px; font-weight: 900; border-bottom: 1.5px solid #000; padding-bottom: 3px; margin-bottom: 5px; }
   .item { margin-bottom: 6px; }
-  .item-note { font-size: 11px; font-weight: 700; padding-inline-start: 10px; }
-  .note { margin-top: 4px; font-size: 11px; }
-  .row.grand { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 900; border-top: 1px solid #222; margin-top: 4px; padding-top: 4px; }
-  .foot { padding-top: 8px; font-size: 10px; }
-  .bars { letter-spacing: 2px; font-weight: 800; font-family: monospace; }
+  .item-note { font-size: 11px; font-weight: 800; color: #000; padding-inline-start: 10px; margin-top: 2px; }
+  .note { margin-top: 4px; font-size: 10.5px; color: #000; word-break: break-word; }
+  .row.grand { font-size: ${paper === '58mm' ? '13px' : '15px'}; font-weight: 900; border-top: 1.5px solid #000; margin-top: 4px; padding-top: 4px; }
+  .foot { padding-top: 8px; font-size: 10.5px; color: #000; }
+  .bars { letter-spacing: 2px; font-weight: 900; font-family: monospace; color: #000; }
   .cut { page-break-after: always; break-after: page; }
 </style>
 </head>
@@ -2441,8 +2486,8 @@ export async function sendDepartmentTicketsToLocalBridge(
       port: dept.port || 9100,
       paperWidth: dept.paperWidth || '80mm',
       copies: Math.max(1, Math.min(5, dept.copies || 1)),
-      ticketMode: dept.isCashier ? 'customer' : dept.ticketMode || 'kitchen',
-      showItemPrices: dept.isCashier || dept.ticketMode === 'customer',
+      ticketMode: dept.isCashier ? 'customer' : 'kitchen',
+      showItemPrices: Boolean(dept.isCashier),
       bridgeUrl,
       useLocalBridge: true,
       registered: true,

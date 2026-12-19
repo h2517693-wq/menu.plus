@@ -173,7 +173,7 @@ export function ThermalReceiptModal({
     categories,
     menuItems,
     lang,
-    { mode: 'all', includeUnassigned: true }
+    { mode: 'kitchen_only', includeUnassigned: true }
   );
 
   const catMap = new Map<string, MenuCategory>();
@@ -750,7 +750,7 @@ export function ThermalReceiptModal({
                     key={grp.key}
                     className="space-y-1.5 pb-2.5 border-b border-dashed border-neutral-400 last:border-b-0 last:pb-0"
                   >
-                    <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-neutral-900 text-white text-[11px] font-sans font-bold">
+                    <div className="flex items-center justify-between gap-2 px-2 py-1 rounded border-2 border-neutral-900 bg-white text-neutral-950 text-[11px] font-sans font-extrabold">
                       <span>
                         {grp.isCashier
                           ? isAr
@@ -772,7 +772,7 @@ export function ThermalReceiptModal({
                               paperWidth
                             )
                           }
-                          className="no-print px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold"
+                          className="no-print px-1.5 py-0.5 rounded bg-neutral-900 text-white hover:bg-neutral-700 text-[10px] font-bold"
                         >
                           {isAr ? 'طباعة' : 'Print'}
                         </button>

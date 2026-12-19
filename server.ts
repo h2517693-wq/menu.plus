@@ -365,7 +365,7 @@ function buildDepartmentReceiptData(
   const cols = dept.paperWidth === '58mm' ? 32 : 46;
   const line = '-'.repeat(cols);
   const isCancelled = order.status === 'cancelled';
-  const showPrices = dept.ticketMode === 'customer' || Boolean(dept.isCashier);
+  const showPrices = Boolean(dept.isCashier);
   const deptTitle = lang === 'en' ? dept.nameEn || dept.name : `${dept.name}${dept.nameEn && dept.nameEn !== dept.name ? ` (${dept.nameEn})` : ''}`;
 
   const itemLines: string[] = [];
@@ -454,7 +454,7 @@ function queueKitchenDepartmentPrintJobs(
   restaurant: Restaurant,
   order: CustomerOrder,
   options: {
-    mode: 'auto' | 'all' | 'department' | 'reprint';
+    mode: 'auto' | 'all' | 'cashier' | 'kitchen_only' | 'department' | 'reprint';
     departmentId?: string;
     event?: 'on_create' | 'on_accept';
     lang?: 'ar' | 'en';
@@ -485,7 +485,11 @@ function queueKitchenDepartmentPrintJobs(
   }
 
   const targetDepts =
-    (options.mode === 'department' || options.mode === 'reprint') && options.departmentId
+    options.mode === 'cashier'
+      ? allDepts.filter((d) => d.isCashier)
+      : options.mode === 'kitchen_only'
+      ? nonCashierDepts
+      : (options.mode === 'department' || options.mode === 'reprint') && options.departmentId
       ? options.departmentId === UNASSIGNED_DEPT_ID
         ? []
         : allDepts.filter((d) => d.id === options.departmentId)
@@ -523,7 +527,7 @@ function queueKitchenDepartmentPrintJobs(
       printerName: dept.printerName || dept.name || 'Department Printer',
       departmentId: dept.id,
       departmentName: options.lang === 'en' ? dept.nameEn || dept.name : dept.name,
-      ticketMode: dept.isCashier ? 'customer' : dept.ticketMode,
+      ticketMode: dept.isCashier ? 'customer' : 'kitchen',
       isCashier: Boolean(dept.isCashier),
       escposIsRaster: false,
       ipAddress: dept.ipAddress || undefined,
@@ -546,10 +550,10 @@ function queueKitchenDepartmentPrintJobs(
   // Fallback ticket for any unassigned items so no dish is ever lost silently
   const wantsUnassigned =
     options.mode === 'all' ||
+    options.mode === 'kitchen_only' ||
     options.mode === 'reprint' ||
     options.mode === 'auto' ||
-    ((options.mode === 'department' || options.mode === 'reprint') &&
-      options.departmentId === UNASSIGNED_DEPT_ID);
+    (options.mode === 'department' && options.departmentId === UNASSIGNED_DEPT_ID);
 
   if (wantsUnassigned && nonCashierDepts.length > 0) {
     const unassignedItems = order.items.filter((_, idx) => !assignedIndexes.has(idx));
@@ -6164,8 +6168,13 @@ async function startServer(): Promise<void> {
   app.post('/api/orders/:id/print-departments', requireAuth, async (req: AuthedRequest, res) => {
     const id = sanitizeString(req.params.id, 60);
     const modeRaw = sanitizeString(req.body?.mode, 24);
-    const mode: 'all' | 'department' | 'reprint' =
-      modeRaw === 'department' || modeRaw === 'reprint' ? modeRaw : 'all';
+    const mode: 'all' | 'cashier' | 'kitchen_only' | 'department' | 'reprint' =
+      modeRaw === 'department' ||
+      modeRaw === 'reprint' ||
+      modeRaw === 'cashier' ||
+      modeRaw === 'kitchen_only'
+        ? modeRaw
+        : 'all';
     const departmentId = sanitizeString(req.body?.departmentId, 60) || undefined;
     const lang: 'ar' | 'en' = req.body?.lang === 'en' ? 'en' : 'ar';
 

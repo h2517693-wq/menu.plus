@@ -3305,7 +3305,7 @@ export function RestaurantDashboard({
 
     const activeDepts = kitchenDepartments.filter((d) => d && d.enabled !== false);
     if (activeDepts.length > 0) {
-      await handleDepartmentPrintOrder(order, 'all');
+      await handleDepartmentPrintOrder(order, 'cashier');
       return;
     }
 
@@ -3528,7 +3528,7 @@ export function RestaurantDashboard({
 
   const handleDepartmentPrintOrder = async (
     order: CustomerOrder,
-    mode: 'all' | 'department' | 'reprint',
+    mode: 'all' | 'cashier' | 'kitchen_only' | 'department' | 'reprint',
     departmentId?: string
   ) => {
     if (!canUseThermalPrinter) {
@@ -3552,7 +3552,7 @@ export function RestaurantDashboard({
         categories,
         items,
         lang,
-        { mode, departmentId, includeUnassigned: true }
+        { mode, departmentId, includeUnassigned: true, restaurantPrinterCfg: restaurant.printerConfig }
       );
       if (tickets.length === 0) {
         showNotice(
@@ -3596,15 +3596,23 @@ export function RestaurantDashboard({
 
       if (dispatchRes.sentBridge > 0 && dispatchRes.printedSystem === 0) {
         showNotice(
-          isAr
-            ? `تمت طباعة ${dispatchRes.sentBridge} تذكرة أقسام مفرزة للطلب #${order.orderNumber} عبر الجسر المحلي (${namesList}).`
-            : `Printed ${dispatchRes.sentBridge} sorted department ticket(s) via Local Bridge.`
+          mode === 'cashier'
+            ? isAr
+              ? `تمت طباعة فاتورة الكاشير كاملة للطلب #${order.orderNumber} عبر الجسر المحلي.`
+              : `Printed full Cashier receipt for #${order.orderNumber} via Local Bridge.`
+            : isAr
+            ? `تمت طباعة ${dispatchRes.sentBridge} تذكرة أقسام مطبخ (بدون أسعار) للطلب #${order.orderNumber} عبر الجسر المحلي (${namesList}).`
+            : `Printed ${dispatchRes.sentBridge} kitchen ticket(s) (no prices) via Local Bridge (${namesList}).`
         );
       } else {
         showNotice(
-          isAr
-            ? `تمت طباعة ${tickets.length} تذكرة حرارية مفرزة للطلب #${order.orderNumber} (${namesList})${dispatchRes.queuedCloud > 0 ? ' + تم إرسالها لطابور السحابة للجسر.' : '.'}`
-            : `Printed ${tickets.length} sorted thermal ticket(s) for #${order.orderNumber}.`
+          mode === 'cashier'
+            ? isAr
+              ? `تمت طباعة فاتورة الكاشير كاملة (بالأسعار) للطلب #${order.orderNumber}${dispatchRes.queuedCloud > 0 ? ' + تم إرسالها لطابور السحابة للجسر.' : '.'}`
+              : `Printed full Cashier receipt for #${order.orderNumber}.`
+            : isAr
+            ? `تمت طباعة ${tickets.length} تذكرة أقسام مطبخ (بدون أسعار) للطلب #${order.orderNumber} (${namesList})${dispatchRes.queuedCloud > 0 ? ' + تم إرسالها لطابور السحابة للجسر.' : '.'}`
+            : `Printed ${tickets.length} kitchen ticket(s) (no prices) for #${order.orderNumber} (${namesList}).`
         );
       }
     } catch (err) {
@@ -6543,13 +6551,18 @@ export function RestaurantDashboard({
 
                             <button
                               type="button"
-                              disabled={printingOrderId === order.id}
-                              onClick={() => handleDirectPrintOrder(order)}
+                              disabled={printingOrderId === order.id || deptPrintingKey !== null}
+                              onClick={() => handleDepartmentPrintOrder(order, 'cashier')}
                               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold disabled:opacity-60 ${
                                 !canUseThermalPrinter
                                   ? 'bg-amber-950/60 border border-amber-500/45 text-amber-200 hover:bg-amber-900/60'
                                   : 'bg-[#D4AF6A] text-[#090807] hover:bg-[#E2C285]'
                               }`}
+                              title={
+                                isAr
+                                  ? 'طباعة فاتورة الكاشير كاملة بجميع الأصناف والأسعار'
+                                  : 'Print full cashier receipt with all items and prices'
+                              }
                             >
                               {!canUseThermalPrinter ? (
                                 <Lock className="w-3.5 h-3.5" />
@@ -6557,15 +6570,44 @@ export function RestaurantDashboard({
                                 <Printer className="w-3.5 h-3.5" />
                               )}
                               <span>
-                                {printingOrderId === order.id
+                                {printingOrderId === order.id || deptPrintingKey === `${order.id}:cashier:all`
                                   ? '...'
                                   : !canUseThermalPrinter
                                   ? isAr
                                     ? 'الطابعة مقفلة'
                                     : 'Printer Locked'
                                   : isAr
-                                  ? 'إرسال للطابعة'
-                                  : 'Print Now'}
+                                  ? 'طباعة الكاشير'
+                                  : 'Print Cashier'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={deptPrintingKey !== null}
+                              onClick={() => handleDepartmentPrintOrder(order, 'kitchen_only')}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold disabled:opacity-60 ${
+                                !canUseThermalPrinter
+                                  ? 'bg-amber-950/40 border border-amber-500/35 text-amber-200 hover:bg-amber-900/40'
+                                  : 'bg-emerald-950/75 border border-emerald-500/50 text-emerald-200 hover:bg-emerald-900/75'
+                              }`}
+                              title={
+                                isAr
+                                  ? 'ضغطة واحدة تطبع جميع أقسام المطبخ المطلوبة بدون أسعار على طابعاتها المربوطة'
+                                  : 'One click prints all matched kitchen departments (no prices) to their linked printers'
+                              }
+                            >
+                              {!canUseThermalPrinter ? (
+                                <Lock className="w-3.5 h-3.5" />
+                              ) : (
+                                <Printer className="w-3.5 h-3.5 text-emerald-300" />
+                              )}
+                              <span>
+                                {deptPrintingKey === `${order.id}:kitchen_only:all`
+                                  ? '...'
+                                  : isAr
+                                  ? 'طباعة أقسام المطبخ'
+                                  : 'Print Kitchen Depts'}
                               </span>
                             </button>
 
@@ -6579,37 +6621,22 @@ export function RestaurantDashboard({
                             </button>
 
                             {(() => {
+                              const kitchenOnlyDepts = kitchenDepartments.filter((d) => d.enabled !== false && !d.isCashier);
                               const activeDepts = kitchenDepartments.filter((d) => d.enabled !== false);
                               if (activeDepts.length === 0) return null;
                               const selectedDeptId =
-                                orderDeptPrintTarget[order.id] || activeDepts[0]?.id || '';
+                                orderDeptPrintTarget[order.id] || kitchenOnlyDepts[0]?.id || activeDepts[0]?.id || '';
                               return (
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <button
                                     type="button"
                                     disabled={deptPrintingKey !== null}
-                                    onClick={() => handleDepartmentPrintOrder(order, 'all')}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#231D15] text-xs font-bold disabled:opacity-50"
-                                  >
-                                    <Printer className="w-3.5 h-3.5" />
-                                    <span>
-                                      {deptPrintingKey === `${order.id}:all:all`
-                                        ? '...'
-                                        : isAr
-                                        ? 'طباعة الكل (الأقسام)'
-                                        : 'Print All Depts'}
-                                    </span>
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    disabled={deptPrintingKey !== null}
-                                    onClick={() => handleDepartmentPrintOrder(order, 'reprint')}
+                                    onClick={() => handleDepartmentPrintOrder(order, 'kitchen_only')}
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[#E6DCCB] text-xs font-semibold disabled:opacity-50"
-                                    title={isAr ? 'إعادة طباعة الأقسام عبر الجسر' : 'Reprint all departments'}
+                                    title={isAr ? 'إعادة طباعة أقسام المطبخ بدون أسعار' : 'Reprint kitchen departments'}
                                   >
                                     <RotateCcw className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                                    <span>{isAr ? 'إعادة الطباعة' : 'Reprint'}</span>
+                                    <span>{isAr ? 'إعادة المطبخ' : 'Reprint'}</span>
                                   </button>
 
                                   <div className="inline-flex items-center rounded-xl bg-[#191612] border border-[#2D261E] overflow-hidden">

@@ -924,7 +924,7 @@ export function ackPrinterBridgeJob(
 export function queueOrderDepartmentPrint(
   token: string,
   orderId: string,
-  payload: { mode: 'all' | 'department' | 'reprint'; departmentId?: string; lang?: Language }
+  payload: { mode: 'all' | 'cashier' | 'kitchen_only' | 'department' | 'reprint'; departmentId?: string; lang?: Language }
 ): Promise<{ ok: boolean; queuedCount: number; jobs: CloudPrintJob[]; message?: string }> {
   return apiRequest(
     `/api/orders/${encodeURIComponent(orderId)}/print-departments`,
