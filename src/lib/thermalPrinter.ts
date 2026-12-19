@@ -60,6 +60,7 @@ interface NavigatorSerialLike {
 export interface PrintBridgeDownloadOptions {
   serverUrl?: string;
   pairingToken?: string;
+  restaurantId?: string;
   printerName?: string;
   ipAddress?: string;
   port?: number;
@@ -1768,6 +1769,46 @@ export async function checkLocalBridgeStatus(bridgeUrl = 'http://127.0.0.1:9191'
   }
 }
 
+export async function testLocalBridgeTcp(
+  bridgeUrl: string,
+  ipAddress: string,
+  port = 9100
+): Promise<{ ok: boolean; latencyMs?: number; reason?: string; error?: string }> {
+  const baseUrl = (bridgeUrl || 'http://127.0.0.1:9191').replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${baseUrl}/test-tcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ipAddress, port: Number(port) || 9100 }),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      latencyMs?: number;
+      reason?: string;
+      error?: string;
+    };
+    if (res.ok && data.ok) {
+      return { ok: true, latencyMs: data.latencyMs };
+    }
+    return {
+      ok: false,
+      reason: data.reason || (data.error?.includes('Refused') ? 'Connection Refused' : 'Timeout'),
+      error: data.error || 'TCP connection failed',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'Bridge Offline',
+      error: err instanceof Error ? err.message : 'Local bridge unreachable',
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function sendBytesToLocalBridge(bytes: Uint8Array, cfg: PrinterConfig): Promise<void> {
   const baseUrl = (cfg.bridgeUrl || 'http://127.0.0.1:9191').replace(/\/+$/, '');
   const escposBase64 = uint8ArrayToBase64(bytes);
@@ -1817,33 +1858,45 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     opts.serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')
   );
   const pairingToken = sanitizeShellLiteral(opts.pairingToken);
+  const restaurantId = sanitizeShellLiteral(opts.restaurantId);
   const printerName = sanitizeShellLiteral(opts.printerName);
   const ipAddress = sanitizeShellLiteral(opts.ipAddress);
   const port = Math.max(1, Math.min(65535, Number(opts.port) || 9100));
 
   const lines = [
     '@echo off',
-    'title Menu Plus Print Bridge v2.0 (Cloud + LAN + USB Spooler)',
+    'chcp 65001 >nul',
+    'title Menu Plus Print Bridge v2.2 (Cloud + LAN + USB Spooler)',
     'color 0E',
+    'setlocal enabledelayedexpansion',
+    'set "MP_SELF=%~f0"',
+    'set "MP_INBOX=%USERPROFILE%\\Downloads\\MenuPlus-POS-Inbox"',
+    'if not exist "%MP_INBOX%" mkdir "%MP_INBOX%"',
     'echo ========================================================================',
-    'echo   Menu Plus - Full Thermal POS Print Bridge v2.0 (Windows)',
-    'echo   1. Cloud Auto-Poll Engine (Prints even when browser is closed!)',
-    'echo   2. Local Silent HTTP Server (http://127.0.0.1:9191)',
-    'echo   3. Supports LAN IP:Port (9100 / 9200 / custom) AND USB Windows Spooler',
+    'echo   Menu Plus - Full Thermal POS Print Bridge v2.2 (Windows Multi-Tenant)',
+    'echo   1. Cloud Auto-Poll Engine (Prints even when browser is closed)',
+    'echo   2. Local Silent HTTP Server (http://127.0.0.1:9191 + /test-tcp)',
+    'echo   3. Supports LAN IP:Port (9100 / custom) AND USB Windows Spooler',
+    'echo   4. Inbox Dir: %MP_INBOX%',
     'echo ========================================================================',
     'echo.',
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$code = ((Get-Content -LiteralPath \'%~f0\' -Raw) -split \'#__PS_BRIDGE_START__\', 2)[1]; Invoke-Expression $code"',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = Get-Content -LiteralPath $env:MP_SELF -Encoding UTF8 -Raw; $m = \'#__PS_\' + \'BRIDGE_START__\'; $i = $raw.IndexOf($m); if ($i -lt 0) { Write-Host \'Bridge marker missing\' -ForegroundColor Red; exit 1 }; $code = $raw.Substring($i + $m.Length); & ([scriptblock]::Create($code))"',
     'echo.',
     'echo Bridge stopped. Press any key to close.',
     'pause',
     'exit /b',
     '#__PS_BRIDGE_START__',
     '$ErrorActionPreference = "Continue"',
-    `[string]$ServerUrl = "${serverUrl}"`,
+    'try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}',
+    `[string]$ServerUrl = "${serverUrl}".TrimEnd("/")`,
     `[string]$PairingToken = "${pairingToken}"`,
+    `[string]$RestaurantId = "${restaurantId}"`,
     `[string]$DefaultIp = "${ipAddress}"`,
     `[int]$DefaultPort = ${port}`,
     `[string]$DefaultPrinterName = "${printerName}"`,
+    '[string]$InboxDir = $env:MP_INBOX',
+    'if (-not $InboxDir) { $InboxDir = Join-Path $env:USERPROFILE "Downloads\\MenuPlus-POS-Inbox" }',
+    'if (-not (Test-Path $InboxDir)) { New-Item -ItemType Directory -Path $InboxDir -Force | Out-Null }',
     '',
     'if (-not $PairingToken) {',
     '  $PairingToken = (Read-Host "Paste your Menu Plus Pairing Token (or press Enter for Local-only mode)").Trim()',
@@ -2031,6 +2084,29 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '  return 0',
     '}',
     '',
+    'function Test-TcpPort([string]$ip, [int]$port) {',
+    '  $safePort = Convert-SafePort $port',
+    '  if ($safePort -lt 1) { $safePort = 9100 }',
+    '  $sw = [System.Diagnostics.Stopwatch]::StartNew()',
+    '  $client = New-Object System.Net.Sockets.TcpClient',
+    '  try {',
+    '    $iar = $client.BeginConnect($ip, $safePort, $null, $null)',
+    '    if (-not $iar.AsyncWaitHandle.WaitOne(2500, $false)) {',
+    '      return @{ ok = $false; reason = "Timeout"; error = ("Timeout connecting to " + $ip + ":" + $safePort) }',
+    '    }',
+    '    $client.EndConnect($iar)',
+    '    $sw.Stop()',
+    '    return @{ ok = $true; latencyMs = [int]$sw.ElapsedMilliseconds }',
+    '  } catch {',
+    '    $se = $_.Exception',
+    '    if ($se.InnerException -is [System.Net.Sockets.SocketException]) { $se = $se.InnerException }',
+    '    if ($se -is [System.Net.Sockets.SocketException] -and $se.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused) {',
+    '      return @{ ok = $false; reason = "Connection Refused"; error = ("Connection Refused at " + $ip + ":" + $safePort) }',
+    '    }',
+    '    return @{ ok = $false; reason = "Network Error"; error = ($se.Message) }',
+    '  } finally { $client.Close() }',
+    '}',
+    '',
     'function Send-EscPosPayload([byte[]]$rawBytes, [string]$ip, [int]$port, [string]$printerLabel, [int]$copies = 1) {',
     '  if (-not $ip) { $ip = $DefaultIp }',
     '  if (-not $port -or $port -lt 1) { $port = $DefaultPort }',
@@ -2039,22 +2115,33 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '  if ($ip) {',
     '    for ($c = 0; $c -lt $safeCopies; $c++) {',
     '      $client = New-Object System.Net.Sockets.TcpClient',
-    '      $iar = $client.BeginConnect($ip, $port, $null, $null)',
-    '      if (-not $iar.AsyncWaitHandle.WaitOne(4000, $false)) { $client.Close(); throw "TCP timeout connecting to ${ip}:${port}" }',
-    '      $client.EndConnect($iar)',
-    '      $stream = $client.GetStream()',
-    '      $stream.Write($rawBytes, 0, $rawBytes.Length)',
-    '      $stream.Flush(); $stream.Close(); $client.Close()',
+    '      try {',
+    '        $iar = $client.BeginConnect($ip, $port, $null, $null)',
+    '        if (-not $iar.AsyncWaitHandle.WaitOne(4000, $false)) { throw ("Timeout connecting to " + $ip + ":" + $port) }',
+    '        try {',
+    '          $client.EndConnect($iar)',
+    '        } catch {',
+    '          $se = $_.Exception',
+    '          if ($se.InnerException -is [System.Net.Sockets.SocketException]) { $se = $se.InnerException }',
+    '          if ($se -is [System.Net.Sockets.SocketException] -and $se.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused) {',
+    '            throw ("Connection Refused at " + $ip + ":" + $port)',
+    '          }',
+    '          throw ("Network error at " + $ip + ":" + $port + " - " + $se.Message)',
+    '        }',
+    '        $stream = $client.GetStream()',
+    '        $stream.Write($rawBytes, 0, $rawBytes.Length)',
+    '        $stream.Flush(); $stream.Close()',
+    '      } finally { $client.Close() }',
     '    }',
-    '    return "TCP ${ip}:${port} (${safeCopies}x)"',
+    '    return ("TCP " + $ip + ":" + $port + " (" + $safeCopies + "x)")',
     '  }',
     '  $winPrinter = Get-TargetWindowsPrinter $printerLabel',
     '  if (-not $winPrinter) { throw "No Windows USB printer installed and no LAN IP specified." }',
     '  for ($c = 0; $c -lt $safeCopies; $c++) {',
     '    $sent = [RawPrinterHelper]::SendBytes($winPrinter, $rawBytes)',
-    '    if (-not $sent) { throw "Windows Spooler rejected raw job for $winPrinter" }',
+    '    if (-not $sent) { throw ("Windows Spooler rejected raw job for " + $winPrinter) }',
     '  }',
-    '  return "USB Spooler ($winPrinter, ${safeCopies}x)"',
+    '  return ("USB Spooler (" + $winPrinter + ", " + $safeCopies + "x)")',
     '}',
     '',
     '$listener = New-Object System.Net.HttpListener',
@@ -2062,8 +2149,18 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '$listener.Prefixes.Add("http://localhost:9191/")',
     '$listener.Start()',
     'Write-Host "[OK] Local Bridge listening on http://127.0.0.1:9191" -ForegroundColor Green',
+    'Write-Host ("[OK] Local Inbox: " + $InboxDir) -ForegroundColor Gray',
     'if ($PairingToken -and $ServerUrl) {',
-    '  Write-Host "[OK] Cloud Poller connected -> $ServerUrl (Token: $PairingToken)" -ForegroundColor Cyan',
+    '  Write-Host ("[Check] Verifying connection to " + $ServerUrl + " ...") -ForegroundColor Yellow',
+    '  try {',
+    '    $initPoll = Invoke-RestMethod -Uri ($ServerUrl + "/api/printers/bridge/poll?token=" + [Uri]::EscapeDataString($PairingToken)) -Method Get -TimeoutSec 6',
+    '    if ($initPoll -and $initPoll.restaurant) {',
+    '      $RestaurantId = [string]$initPoll.restaurant.id',
+    '      Write-Host ("[OK] Connected -> " + $initPoll.restaurant.name + " (" + $RestaurantId + ")") -ForegroundColor Cyan',
+    '    }',
+    '  } catch {',
+    '    Write-Host ("[WARN] Initial cloud check failed (will keep retrying): " + $_.Exception.Message) -ForegroundColor Yellow',
+    '  }',
     '} else {',
     '  Write-Host "[INFO] Cloud Poller inactive (no token). Local HTTP bridge active." -ForegroundColor Yellow',
     '}',
@@ -2083,8 +2180,18 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '      $res.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS")',
     '      if ($req.HttpMethod -eq "OPTIONS") { $res.StatusCode = 204; $res.Close(); continue }',
     '      if ($req.Url.AbsolutePath -eq "/status") {',
-    '        $b = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true,""platform"":""Windows Cloud+LAN Bridge"",""version"":""2.1""}")',
+    '        $stJson = @{ ok = $true; platform = "Windows Cloud+LAN Bridge"; version = "2.2"; restaurantId = $RestaurantId } | ConvertTo-Json -Compress',
+    '        $b = [System.Text.Encoding]::UTF8.GetBytes($stJson)',
     '        $res.ContentType = "application/json"; $res.OutputStream.Write($b, 0, $b.Length); $res.Close(); continue',
+    '      }',
+    '      if ($req.Url.AbsolutePath -eq "/test-tcp" -and $req.HttpMethod -eq "POST") {',
+    '        $srT = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)',
+    '        $bodyT = $srT.ReadToEnd() | ConvertFrom-Json',
+    '        $tPort = Convert-SafePort $bodyT.port',
+    '        $tRes = Test-TcpPort ([string]$bodyT.ipAddress) $tPort',
+    '        if (-not $tRes.ok) { $res.StatusCode = 502 }',
+    '        $tb = [System.Text.Encoding]::UTF8.GetBytes(($tRes | ConvertTo-Json -Compress))',
+    '        $res.ContentType = "application/json"; $res.OutputStream.Write($tb, 0, $tb.Length); $res.Close(); continue',
     '      }',
     '      if ($req.Url.AbsolutePath -eq "/print" -and $req.HttpMethod -eq "POST") {',
     '        try {',
@@ -2103,11 +2210,11 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '          $pCopies = if ($body.copies) { [Math]::Max(1, [Math]::Min(5, [int]$body.copies)) } else { 1 }',
     '          $targetDesc = Send-EscPosPayload $raw ([string]$body.ipAddress) $pPort ([string]$body.printerName) $pCopies',
     '          Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] LOCAL PRINT (" + $raw.Length + " bytes) -> " + $targetDesc) -ForegroundColor Green',
-    '          $okB = [System.Text.Encoding]::UTF8.GetBytes("{""ok"":true}")',
+    '          $okB = [System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; target = $targetDesc } | ConvertTo-Json -Compress))',
     '          $res.ContentType = "application/json"; $res.OutputStream.Write($okB, 0, $okB.Length)',
     '        } catch {',
     '          $res.StatusCode = 500',
-    '          $msg = ($_ | Out-String).Trim()',
+    '          $msg = $_.Exception.Message',
     '          $errJson = @{ ok = $false; error = $msg } | ConvertTo-Json -Compress',
     '          $errB = [System.Text.Encoding]::UTF8.GetBytes($errJson)',
     '          Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] LOCAL PRINT ERROR: " + $msg) -ForegroundColor Red',
@@ -2121,9 +2228,14 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '  if ($PairingToken -and $ServerUrl -and (((Get-Date) - $lastPoll).TotalSeconds -ge 2.5)) {',
     '    $lastPoll = Get-Date',
     '    try {',
-    '      $pollRes = Invoke-RestMethod -Uri ("$ServerUrl/api/printers/bridge/poll?token=" + [Uri]::EscapeDataString($PairingToken)) -Method Get -TimeoutSec 5',
+    '      $pollRes = Invoke-RestMethod -Uri ($ServerUrl + "/api/printers/bridge/poll?token=" + [Uri]::EscapeDataString($PairingToken)) -Method Get -TimeoutSec 6',
+    '      if ($pollRes -and $pollRes.restaurant -and $pollRes.restaurant.id) { $RestaurantId = [string]$pollRes.restaurant.id }',
     '      if ($pollRes -and $pollRes.jobs) {',
     '        foreach ($job in $pollRes.jobs) {',
+    '          $jPort = Convert-SafePort $job.port',
+    '          if ($jPort -lt 1) { $jPort = 9100 }',
+    '          $jIp = if ($job.ipAddress) { ([string]$job.ipAddress).Trim() } else { "" }',
+    '          $jTarget = if ($jIp) { $jIp + ":" + $jPort } else { [string]$job.printerName }',
     '          try {',
     '            [byte[]]$bytes = $null',
     '            if ($job.escposIsRaster -eq $true -and $job.escposBase64) {',
@@ -2140,14 +2252,22 @@ export function downloadWindowsPrintBridgeBat(opts: PrintBridgeDownloadOptions =
     '            } else {',
     '              $bytes = [System.Text.Encoding]::UTF8.GetBytes([string]$job.receiptText + "`n`n`n")',
     '            }',
-    '            $jPort = Convert-SafePort $job.port',
     '            $jCopies = if ($job.copies) { [Math]::Max(1, [Math]::Min(5, [int]$job.copies)) } else { 1 }',
-    '            $desc = Send-EscPosPayload $bytes ([string]$job.ipAddress) $jPort ([string]$job.printerName) $jCopies',
+    '            $desc = Send-EscPosPayload $bytes $jIp $jPort ([string]$job.printerName) $jCopies',
     '            Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] CLOUD JOB #" + $job.orderNumber + " (" + $job.departmentName + ") -> " + $desc) -ForegroundColor Cyan',
-    '            $ackBody = @{ token = $PairingToken; jobId = $job.id } | ConvertTo-Json -Compress',
-    '            Invoke-RestMethod -Uri "$ServerUrl/api/printers/bridge/ack" -Method Post -ContentType "application/json" -Body $ackBody -TimeoutSec 5 | Out-Null',
+    '            try {',
+    '              $snapFile = Join-Path $InboxDir ("print_" + $job.orderNumber + "_" + $job.id + ".json")',
+    '              $job | Select-Object id, restaurantId, orderNumber, departmentName, ipAddress, port, receiptText, createdAt | ConvertTo-Json -Depth 6 | Set-Content -Path $snapFile -Encoding UTF8',
+    '            } catch {}',
+    '            $ackBody = @{ token = $PairingToken; jobId = $job.id; status = "printed"; target = $jTarget } | ConvertTo-Json -Compress',
+    '            Invoke-RestMethod -Uri ($ServerUrl + "/api/printers/bridge/ack") -Method Post -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($ackBody)) -TimeoutSec 6 | Out-Null',
     '          } catch {',
-    '            Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] CLOUD JOB FAILED #" + $job.orderNumber + ": " + $_) -ForegroundColor Red',
+    '            $errMsg = $_.Exception.Message',
+    '            Write-Host ("[" + (Get-Date -Format "HH:mm:ss") + "] CLOUD JOB FAILED #" + $job.orderNumber + " (" + $jTarget + "): " + $errMsg) -ForegroundColor Red',
+    '            try {',
+    '              $failBody = @{ token = $PairingToken; jobId = $job.id; status = "failed"; errorReason = $errMsg; target = $jTarget } | ConvertTo-Json -Compress',
+    '              Invoke-RestMethod -Uri ($ServerUrl + "/api/printers/bridge/ack") -Method Post -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($failBody)) -TimeoutSec 6 | Out-Null',
+    '            } catch {}',
     '          }',
     '        }',
     '      }',

@@ -95,6 +95,8 @@ export function PosIntegrationTab({
   const [logFilter, setLogFilter] = useState<'all' | 'failed' | 'pending' | 'success'>('all');
 
   const [showVideoModal, setShowVideoModal] = useState<boolean>(false);
+  const [videoTime, setVideoTime] = useState<number>(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
 
   const [importType, setImportType] = useState<'menu' | 'orders'>('menu');
@@ -102,6 +104,42 @@ export function PosIntegrationTab({
   const [importing, setImporting] = useState<boolean>(false);
   const [downloadingKey, setDownloadingKey] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const posTutorialChapters = [
+    {
+      start: 0,
+      end: 35,
+      title: '01 · Intro & Architecture',
+      enSub: 'Connect any restaurant POS (Cloud, Windows LAN, or Legacy CSV/JSON) to Menu Plus with full multi-tenant isolation.',
+    },
+    {
+      start: 35,
+      end: 75,
+      title: '02 · API Key, Secret & Webhook',
+      enSub: 'Enable POS Sync in your dashboard, copy your restaurant API Key & Secret, and paste your POS Webhook URL for instant HMAC-signed updates.',
+    },
+    {
+      start: 75,
+      end: 118,
+      title: '03 · Windows Local Bridge (.bat)',
+      enSub: 'Download MenuPlus-POS-Bridge.bat for your cashier PC. Incoming orders save to %USERPROFILE%\\Downloads\\MenuPlus-POS-Inbox and print directly to LAN IP:9100 printers.',
+    },
+    {
+      start: 118,
+      end: 152,
+      title: '04 · Two-Way Sync & Logs',
+      enSub: 'Drop local POS orders/edits/cancellations into MenuPlus-POS-Outbox. Both directions appear live in the dashboard and sync logs with automatic retry.',
+    },
+    {
+      start: 152,
+      end: 999,
+      title: '05 · CSV/JSON & Static IP Tip',
+      enSub: 'For legacy POS systems, use CSV/JSON import & export. Tip: Reserve Static IPs (DHCP Reservation) on your router for every thermal printer.',
+    },
+  ];
+  const activeTutorialChapter =
+    posTutorialChapters.find((c) => videoTime >= c.start && videoTime < c.end) ||
+    posTutorialChapters[0];
 
   const loadPos = useCallback(async () => {
     setLoading(true);
@@ -1451,12 +1489,51 @@ REST Endpoints:
 
             <div className="rounded-xl overflow-hidden border border-[#29231B] bg-black">
               <video
+                ref={videoRef}
                 src="/api/pos-tutorial-video"
                 controls
                 autoPlay
                 playsInline
-                className="w-full aspect-video max-h-[60vh] bg-black"
+                onTimeUpdate={(e) => setVideoTime(e.currentTarget.currentTime)}
+                className="w-full aspect-video max-h-[55vh] bg-black"
               />
+              <div className="bg-[#090807] border-t border-[#29231B] px-3.5 py-2.5 text-center" dir="ltr">
+                <span className="inline-block text-[10px] font-bold text-[#D4AF6A] uppercase tracking-wider mb-0.5">
+                  EN Subtitles · {activeTutorialChapter.title}
+                </span>
+                <p className="text-xs sm:text-sm font-medium text-[#F5EFE6] leading-snug">
+                  {activeTutorialChapter.enSub}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5" dir="ltr">
+              {posTutorialChapters.map((ch) => (
+                <button
+                  key={ch.title}
+                  type="button"
+                  onClick={() => {
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = ch.start;
+                      void videoRef.current.play().catch(() => undefined);
+                    }
+                    setVideoTime(ch.start);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                    activeTutorialChapter.title === ch.title
+                      ? 'bg-[#D4AF6A] text-[#090807] border-[#D4AF6A]'
+                      : 'bg-[#191612] text-[#C7B8A3] border-[#2D261E] hover:border-[#D4AF6A]/60'
+                  }`}
+                >
+                  {ch.title}
+                </button>
+              ))}
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-sky-950/35 border border-sky-500/30 text-[11px] text-sky-100 leading-relaxed">
+              {isAr
+                ? 'ملاحظة: الفيديو المرفق حالياً داخل المنصة (public/menu-plus-pos-tutorial.mp4) مدته 3 دقائق مع ترجمة إنجليزية متزامنة بالأسفل. وإذا رغبت برفع شرح مخصص جديد مدته 5 دقائق بصوت رجل عربي وحركة مؤشر الماوس، يكفي استبدال نفس ملف MP4 في السيرفر وسيظهر تلقائياً هنا.'
+                : 'Note: The bundled tutorial video (public/menu-plus-pos-tutorial.mp4) is 3 minutes with synchronized English captions above. To upgrade to a custom 5-minute Arabic voiceover recording with cursor movement, replace that MP4 file and it updates automatically.'}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">

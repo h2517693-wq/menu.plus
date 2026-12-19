@@ -910,35 +910,53 @@ export function AuthModal({
     }
   };
 
-  const renderActivitySelector = () => (
-    <div>
-      <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5 flex items-center gap-1.5">
-        <Briefcase className="w-3.5 h-3.5 text-[#D4AF6A]" />
-        <span>{isAr ? 'نوع النشاط التجاري' : 'Business Activity'}</span>
-      </label>
-      <div className="relative">
-        <select
-          aria-label={isAr ? 'نوع النشاط التجاري' : 'Business Activity'}
-          value={businessType}
-          onChange={(e) => setBusinessType(e.target.value as BusinessActivityType)}
-          className={`w-full appearance-none bg-[#090807] border border-[#2D261E] rounded-lg py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] cursor-pointer ${
-            isAr ? 'pr-3.5 pl-10' : 'pl-3.5 pr-10'
-          }`}
-        >
-          {BUSINESS_ACTIVITIES.map((act) => (
-            <option key={act.id} value={act.id}>
-              {isAr ? act.labelAr : act.labelEn}
-            </option>
-          ))}
-        </select>
-        <ChevronDown
-          className={`w-4 h-4 text-[#D4AF6A] pointer-events-none absolute top-3 ${
-            isAr ? 'left-3' : 'right-3'
-          }`}
-        />
+  const renderActivitySelector = () => {
+    const groups = Array.from(
+      BUSINESS_ACTIVITIES.reduce((acc, act) => {
+        const key = isAr ? act.groupAr : act.groupEn;
+        if (!acc.has(key)) acc.set(key, []);
+        acc.get(key)!.push(act);
+        return acc;
+      }, new Map<string, Array<(typeof BUSINESS_ACTIVITIES)[number]>>())
+    );
+    return (
+      <div>
+        <label className="block text-xs font-medium text-[#E6DCCB] mb-1.5 flex items-center gap-1.5">
+          <Briefcase className="w-3.5 h-3.5 text-[#D4AF6A]" />
+          <span>
+            {isAr ? 'نوع النشاط التجاري' : 'Business Activity'}{' '}
+            <span className="text-[#D4AF6A]">*</span>
+          </span>
+        </label>
+        <div className="relative">
+          <select
+            required
+            aria-label={isAr ? 'نوع النشاط التجاري' : 'Business Activity'}
+            value={businessType}
+            onChange={(e) => setBusinessType(e.target.value as BusinessActivityType)}
+            className={`w-full appearance-none bg-[#090807] border border-[#2D261E] rounded-lg py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] cursor-pointer ${
+              isAr ? 'pr-3.5 pl-10' : 'pl-3.5 pr-10'
+            }`}
+          >
+            {groups.map(([groupLabel, acts]) => (
+              <optgroup key={groupLabel} label={groupLabel} className="bg-[#12100E] text-[#D4AF6A]">
+                {acts.map((act) => (
+                  <option key={act.id} value={act.id} className="bg-[#090807] text-[#F5EFE6]">
+                    {isAr ? act.labelAr : act.labelEn}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          <ChevronDown
+            className={`w-4 h-4 text-[#D4AF6A] pointer-events-none absolute top-3 ${
+              isAr ? 'left-3' : 'right-3'
+            }`}
+          />
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderPhoneWithCountryCode = () => (
     <div>

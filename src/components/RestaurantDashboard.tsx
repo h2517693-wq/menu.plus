@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -93,10 +93,12 @@ import {
   deleteWaiter,
   generatePrinterPairingToken,
   inviteSupervisor,
+  listPrintJobs,
   markNotificationsRead,
   queueCloudPrintJob,
   releaseTableEarly,
   removeSupervisor,
+  reprintPrintJob,
   reorderCategories,
   reorderItems,
   testNetworkPrinter,
@@ -142,10 +144,13 @@ import {
   printOrderAcrossPrinters,
   printOrderToRegisteredPrinter,
   sendDepartmentTicketsToLocalBridge,
+  testLocalBridgeTcp,
   uint8ArrayToBase64,
 } from '../lib/thermalPrinter';
+import { getBusinessLocale } from '../lib/businessLabels';
 import { CountryCodePicker } from './CountryCodePicker';
 import {
+  BUSINESS_ACTIVITIES,
   DEFAULT_SUPERVISOR_PERMISSIONS,
   FREE_TRIAL_LIMITS,
   FULL_SUPERVISOR_PERMISSIONS,
@@ -154,6 +159,8 @@ import {
   SUPERVISOR_PERMISSION_ITEMS,
   type AccentTheme,
   type BillingCycle,
+  type BusinessActivityType,
+  type CloudPrintJob,
   type CustomerOrder,
   type CustomerReview,
   type FoodFaqItem,
@@ -421,12 +428,14 @@ export function RestaurantDashboard({
   );
   const isTrial = restaurant.subscriptionStatus === 'trial' && !isExpired;
   const isAr = lang === 'ar';
+  const biz = getBusinessLocale(restaurant.businessType);
   const memberPerms: SupervisorPermissions = isOwner
     ? FULL_SUPERVISOR_PERMISSIONS
     : supervisorPermissions || FULL_SUPERVISOR_PERMISSIONS;
   const canCancelOrders = isOwner || memberPerms.cancelOrders;
 
   const canAccessTab = (nextTab: DashTab): boolean => {
+    if (nextTab === 'tables' && !biz.showBookingsTab) return false;
     if (isOwner) return true;
     switch (nextTab) {
       case 'overview':
@@ -482,6 +491,11 @@ export function RestaurantDashboard({
     }
     return 'overview';
   });
+  useEffect(() => {
+    if (tab === 'tables' && !biz.showBookingsTab) {
+      setTab('overview');
+    }
+  }, [tab, biz.showBookingsTab]);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const prevCountsRef = useRef<{ restId: string; orders: number; reservations: number } | null>(null);
   const prevOrderStatusMapRef = useRef<{ restId: string; map: Map<string, OrderStatus> } | null>(null);
@@ -511,6 +525,9 @@ export function RestaurantDashboard({
   const [addRestOpen, setAddRestOpen] = useState(false);
   const [newRestName, setNewRestName] = useState('');
   const [newRestNameEn, setNewRestNameEn] = useState('');
+  const [newRestBusinessType, setNewRestBusinessType] = useState<BusinessActivityType>(
+    restaurant.businessType || 'general_business'
+  );
   const [newRestCurrency, setNewRestCurrency] = useState('$');
   const [newRestWhatsapp, setNewRestWhatsapp] = useState('');
   const [newRestBg, setNewRestBg] = useState('#090807');
@@ -592,6 +609,9 @@ export function RestaurantDashboard({
   // Settings & Branding state
   const [brandName, setBrandName] = useState(restaurant.name);
   const [brandNameEn, setBrandNameEn] = useState(restaurant.nameEn);
+  const [brandBusinessType, setBrandBusinessType] = useState<BusinessActivityType>(
+    restaurant.businessType || 'general_business'
+  );
   const [brandTagline, setBrandTagline] = useState(restaurant.tagline);
   const [brandPhone, setBrandPhone] = useState(restaurant.phone);
   const [brandWhatsapp, setBrandWhatsapp] = useState(restaurant.whatsappNumber || restaurant.phone || '');
@@ -833,6 +853,12 @@ export function RestaurantDashboard({
   const [unlinkedDeptCatKeys, setUnlinkedDeptCatKeys] = useState<Record<string, boolean>>({});
   const [deptPrintingKey, setDeptPrintingKey] = useState<string | null>(null);
   const [orderDeptPrintTarget, setOrderDeptPrintTarget] = useState<Record<string, string>>({});
+  const [serverPrintJobs, setServerPrintJobs] = useState<CloudPrintJob[]>([]);
+  const [printJobsLoading, setPrintJobsLoading] = useState(false);
+  const [reprintingJobId, setReprintingJobId] = useState<string | null>(null);
+  const [deptIpTestState, setDeptIpTestState] = useState<
+    Record<string, { testing?: boolean; ok?: boolean; text: string }>
+  >({});
   const [releasingTableId, setReleasingTableId] = useState<string | null>(null);
   const seenOrderIdsRef = useRef<{ restId: string; ids: Set<string> } | null>(null);
   const syncedRestIdRef = useRef<string | null>(null);
@@ -978,6 +1004,7 @@ export function RestaurantDashboard({
 
     setBrandName(restaurant.name);
     setBrandNameEn(restaurant.nameEn);
+    setBrandBusinessType(restaurant.businessType || 'general_business');
     setBrandTagline(restaurant.tagline);
     setBrandPhone(restaurant.phone);
     setBrandWhatsapp(restaurant.whatsappNumber || restaurant.phone || '');
@@ -1627,6 +1654,7 @@ export function RestaurantDashboard({
       const res = await createRestaurant(token, {
         name: newRestName.trim(),
         nameEn: newRestNameEn.trim() || newRestName.trim(),
+        businessType: newRestBusinessType,
         currency: newRestCurrency,
         whatsappNumber: newRestWhatsapp.trim(),
         menuBgColor: newRestBg,
@@ -1636,13 +1664,14 @@ export function RestaurantDashboard({
       setNewRestNameEn('');
       setNewRestWhatsapp('');
       await onSelectRestaurant(res.restaurant.id);
+      const createdBiz = getBusinessLocale(res.restaurant.businessType);
       showNotice(
         isAr
-          ? `تم إنشاء مطعم «${res.restaurant.name}» مع فترة تجربة 7 أيام مجانية.`
+          ? `تم إنشاء ${createdBiz.entitySingularAr} «${res.restaurant.name}» مع فترة تجربة 7 أيام مجانية.`
           : `Created "${res.restaurant.nameEn}" with 7-day free trial.`
       );
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'تعذر إضافة المطعم.');
+      setStatusError(err instanceof Error ? err.message : isAr ? 'تعذر إضافة النشاط.' : 'Failed to create business.');
     } finally {
       setNewRestBusy(false);
     }
@@ -2596,6 +2625,7 @@ export function RestaurantDashboard({
       await updateRestaurant(token, restaurant.id, {
         name: brandName.trim(),
         nameEn: brandNameEn.trim(),
+        businessType: brandBusinessType,
         tagline: brandTagline.trim(),
         phone: brandPhone.trim() || brandWhatsapp.trim(),
         whatsappNumber: brandWhatsapp.trim(),
@@ -2643,7 +2673,12 @@ export function RestaurantDashboard({
         },
       });
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تم حفظ إعدادات المطعم والمظهر بنجاح.' : 'Restaurant settings saved.');
+      const nextBiz = getBusinessLocale(brandBusinessType);
+      showNotice(
+        isAr
+          ? `تم حفظ إعدادات ${nextBiz.entitySingularAr} والمظهر بنجاح.`
+          : `${nextBiz.entitySingularEn} settings saved.`
+      );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
     } finally {
@@ -3473,6 +3508,112 @@ export function RestaurantDashboard({
     }
   };
 
+  const refreshServerPrintJobs = useCallback(async () => {
+    if (!token || !restaurant.id) return;
+    setPrintJobsLoading(true);
+    try {
+      const res = await listPrintJobs(token, restaurant.id);
+      setServerPrintJobs(res.jobs || []);
+    } catch {
+      // Keep previous list if offline
+    } finally {
+      setPrintJobsLoading(false);
+    }
+  }, [token, restaurant.id]);
+
+  useEffect(() => {
+    if (tab === 'settings' && settingsSection === 'printers' && canUseThermalPrinter) {
+      void refreshServerPrintJobs();
+    }
+  }, [tab, settingsSection, canUseThermalPrinter, refreshServerPrintJobs]);
+
+  const handleTestDepartmentIp = async (dept: KitchenDepartment) => {
+    const ip = (dept.ipAddress || '').trim();
+    const port = Math.max(1, Math.min(65535, Number(dept.port) || 9100));
+    if (!ip) {
+      setDeptIpTestState((prev) => ({
+        ...prev,
+        [dept.id]: {
+          ok: false,
+          text: isAr ? 'أدخل عنوان IP أولاً (مثال: 192.168.1.120).' : 'Enter a LAN IP first.',
+        },
+      }));
+      return;
+    }
+    setDeptIpTestState((prev) => ({
+      ...prev,
+      [dept.id]: { testing: true, text: isAr ? `جاري فحص ${ip}:${port}...` : `Testing ${ip}:${port}...` },
+    }));
+    // 1. Prefer Local Bridge on cashier PC (real LAN test)
+    const bridgeRes = await testLocalBridgeTcp(printerBridgeUrl, ip, port);
+    if (bridgeRes.ok) {
+      setDeptIpTestState((prev) => ({
+        ...prev,
+        [dept.id]: {
+          ok: true,
+          text: isAr
+            ? `متصل عبر الجسر المحلي (${ip}:${port} · ${bridgeRes.latencyMs ?? 0}ms)`
+            : `Connected via Local Bridge (${ip}:${port} · ${bridgeRes.latencyMs ?? 0}ms)`,
+        },
+      }));
+      return;
+    }
+    // 2. If Local Bridge offline, try backend TCP probe (works on LAN-hosted deployments)
+    if (bridgeRes.reason !== 'Bridge Offline') {
+      setDeptIpTestState((prev) => ({
+        ...prev,
+        [dept.id]: {
+          ok: false,
+          text: `${bridgeRes.reason || 'Failed'} — ${ip}:${port}`,
+        },
+      }));
+      return;
+    }
+    try {
+      const serverRes = await testNetworkPrinter(token, {
+        restaurantId: restaurant.id,
+        ipAddress: ip,
+        port,
+      });
+      setDeptIpTestState((prev) => ({
+        ...prev,
+        [dept.id]: {
+          ok: true,
+          text: isAr
+            ? `متصل (${ip}:${port} · ${serverRes.latencyMs}ms)`
+            : `Connected (${ip}:${port} · ${serverRes.latencyMs}ms)`,
+        },
+      }));
+    } catch (err) {
+      setDeptIpTestState((prev) => ({
+        ...prev,
+        [dept.id]: {
+          ok: false,
+          text:
+            err instanceof Error
+              ? err.message
+              : isAr
+              ? `تعذر الوصول إلى ${ip}:${port} (شغّل جسر ويندوز على نفس الشبكة).`
+              : `Unreachable ${ip}:${port} (run Windows Print Bridge on LAN).`,
+        },
+      }));
+    }
+  };
+
+  const handleReprintServerJob = async (jobId: string) => {
+    setReprintingJobId(jobId);
+    setStatusError('');
+    try {
+      await reprintPrintJob(token, jobId);
+      showNotice(isAr ? 'تمت إعادة جدولة مهمة الطباعة للقسم المحدد (queued).' : 'Department print job re-queued.');
+      await refreshServerPrintJobs();
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : isAr ? 'تعذرت إعادة الطباعة.' : 'Reprint failed.');
+    } finally {
+      setReprintingJobId(null);
+    }
+  };
+
   const handleTestKitchenDepartment = async (dept: KitchenDepartment) => {
     if (!canUseThermalPrinter) {
       requestUpgrade(
@@ -3523,6 +3664,7 @@ export function RestaurantDashboard({
       );
     } finally {
       setKitchenDeptBusy(false);
+      void refreshServerPrintJobs();
     }
   };
 
@@ -3625,6 +3767,7 @@ export function RestaurantDashboard({
       );
     } finally {
       setDeptPrintingKey(null);
+      void refreshServerPrintJobs();
     }
   };
 
@@ -3896,30 +4039,39 @@ export function RestaurantDashboard({
         { id: 'overview', labelAr: 'إحصائيات', labelEn: 'Statistics', icon: BarChart3 },
         {
           id: 'orders',
-          labelAr: 'الطلبات والفواتير',
-          labelEn: 'Orders & Receipts',
+          labelAr: biz.ordersTabAr,
+          labelEn: biz.ordersTabEn,
           icon: ShoppingBag,
           count: activeOrdersCount,
         },
       ],
     },
     {
-      groupAr: 'القائمة',
-      groupEn: 'Menu',
+      groupAr: biz.catalogGroupAr,
+      groupEn: biz.catalogGroupEn,
       items: [
-        { id: 'menu', labelAr: 'العناصر والأقسام', labelEn: 'Dishes & Categories', icon: UtensilsCrossed },
-        { id: 'qr', labelAr: 'كود QR ورابط المنيو', labelEn: 'QR & Menu Link', icon: QrCode },
         {
-          id: 'tables',
-          labelAr: 'إدارة الطاولات',
-          labelEn: 'Tables & Bookings',
-          icon: Users,
-          count: pendingResCount,
+          id: 'menu',
+          labelAr: biz.catalogTabAr,
+          labelEn: biz.catalogTabEn,
+          icon: biz.isFoodBusiness ? UtensilsCrossed : ShoppingBag,
         },
+        { id: 'qr', labelAr: biz.qrTabAr, labelEn: biz.qrTabEn, icon: QrCode },
+        ...(biz.showBookingsTab
+          ? [
+              {
+                id: 'tables' as DashTab,
+                labelAr: biz.bookingsTabAr,
+                labelEn: biz.bookingsTabEn,
+                icon: Users,
+                count: pendingResCount,
+              },
+            ]
+          : []),
         {
           id: 'reviews',
-          labelAr: 'تقييمات العملاء وأسئلة الأكل',
-          labelEn: 'Reviews & Food FAQs',
+          labelAr: biz.reviewsTabAr,
+          labelEn: biz.reviewsTabEn,
           icon: Star,
           count: unansweredFoodQuestionsCount,
         },
@@ -3931,7 +4083,12 @@ export function RestaurantDashboard({
       items: [
         { id: 'settings', labelAr: 'الإعدادات', labelEn: 'Settings', icon: Settings },
         { id: 'pos', labelAr: 'ربط أنظمة POS', labelEn: 'POS Integration', icon: Cable, isNew: true },
-        { id: 'team', labelAr: 'المشرفون وسجل النشاط', labelEn: 'Admins & Activity', icon: ShieldCheck },
+        {
+          id: 'team',
+          labelAr: biz.isFoodBusiness ? 'المشرفون والويتر' : 'المشرفون والفريق',
+          labelEn: biz.isFoodBusiness ? 'Admins & Waiters' : 'Team & Activity',
+          icon: ShieldCheck,
+        },
         { id: 'billing', labelAr: 'الباقات والاشتراك', labelEn: 'Subscription', icon: CreditCard },
         { id: 'store', labelAr: 'المتجر والتكاملات', labelEn: 'App Store & APIs', icon: Store, isNew: true },
         { id: 'help', labelAr: 'مركز المساعدة', labelEn: 'Help Center', icon: HelpCircle },
@@ -3939,7 +4096,7 @@ export function RestaurantDashboard({
     },
   ];
 
-  // Settings Cards matching Screenshot 5
+  // Settings Cards dynamically adapted to business sector
   const settingsCards: {
     id: SettingsSection | 'integrations';
     icon: typeof SlidersHorizontal;
@@ -3953,42 +4110,42 @@ export function RestaurantDashboard({
     {
       id: 'basics',
       icon: SlidersHorizontal,
-      titleAr: 'الأساسيات والموقع والتواصل',
-      titleEn: 'Basics, Location & Socials',
-      descAr: 'الاسم، الشعار، موقع المطعم والشارع والخريطة، روابط السوشيال ميديا، الواتساب، والعملة.',
-      descEn: 'Name, logo, street address & GPS pin, social media links, WhatsApp & currency.',
+      titleAr: 'الأساسيات ونوع النشاط والتواصل',
+      titleEn: 'Basics, Business Type & Socials',
+      descAr: biz.basicsDescAr,
+      descEn: biz.basicsDescEn,
     },
     {
       id: 'appearance',
       icon: Palette,
       titleAr: 'الظهور',
       titleEn: 'Appearance',
-      descAr: 'نمط الواجهة، لون خلفية المنيو الخاص بمطعمك، وألوان الأزرار والعلامة التجارية.',
-      descEn: 'Menu background color picker, accent palette, and visual theme.',
+      descAr: biz.appearanceDescAr,
+      descEn: biz.appearanceDescEn,
     },
     {
       id: 'integrations',
       icon: Sparkles,
-      titleAr: 'قنوات التواصل وموقع المطعم',
-      titleEn: 'Social Channels & Location',
-      descAr: 'روابط إنستغرام وتيك توك وفيسبوك وتليجرام مع تحديد عنوان المطعم والشارع على الخريطة.',
-      descEn: 'Social media channels plus restaurant street address and GPS map pin.',
+      titleAr: biz.socialLocationTitleAr,
+      titleEn: biz.socialLocationTitleEn,
+      descAr: biz.socialLocationDescAr,
+      descEn: biz.socialLocationDescEn,
     },
     {
       id: 'hours',
       icon: Clock,
       titleAr: 'أوقات العمل',
       titleEn: 'Working Hours',
-      descAr: 'مواعيد الفتح والإغلاق لكل يوم كما تظهر لزبائن مطعمك.',
-      descEn: 'Opening and closing hours displayed to customers.',
+      descAr: biz.hoursDescAr,
+      descEn: biz.hoursDescEn,
     },
     {
       id: 'about',
       icon: Info,
       titleAr: 'نبذة عنا (من نحن)',
       titleEn: 'About Us',
-      descAr: 'عرّف زوار قائمتك على مطعمك بصورة ونبذة مختصرة.',
-      descEn: 'Introduce your restaurant story to menu visitors.',
+      descAr: biz.aboutDescAr,
+      descEn: biz.aboutDescEn,
     },
     {
       id: 'printers',
@@ -3996,12 +4153,12 @@ export function RestaurantDashboard({
       titleAr: 'الطابعات',
       titleEn: 'Printers & Receipts',
       descAr: canUseThermalPrinter
-        ? 'تسجيل الطابعات وإعداد الطباعة التلقائية لفواتير الطلبات 80mm وأقسام المطبخ.'
+        ? biz.printerSettingsDescAr
         : isTrial
         ? 'مقفل في التجربة المجانية — اشترك في أي باقة لتسجيل الطابعة فوراً.'
         : 'انتهت الفترة التجريبية — اشترك في أي باقة لاستعادة الطابعات.',
       descEn: canUseThermalPrinter
-        ? 'Configure 80mm thermal POS order receipts & kitchen department printers.'
+        ? biz.printerSettingsDescEn
         : isTrial
         ? 'Locked on Free Trial — subscribe to any paid plan to unlock printers.'
         : 'Trial ended — subscribe to any plan to restore printers.',
@@ -4013,8 +4170,8 @@ export function RestaurantDashboard({
       icon: ShoppingBag,
       titleAr: 'إعدادات الطلبات',
       titleEn: 'Order Settings',
-      descAr: 'التوصيل (مع الموقع واسم البناء)، الاستلام من المطعم، والطلب من الطاولة.',
-      descEn: 'Delivery, restaurant pickup, and dine-in table ordering.',
+      descAr: biz.orderSettingsDescAr,
+      descEn: biz.orderSettingsDescEn,
     },
   ];
 
@@ -4101,7 +4258,7 @@ export function RestaurantDashboard({
                 Menu Plus
               </div>
               <div className="text-[10px] text-[#A89D8D] font-semibold mt-0.5">
-                {isAr ? 'كل ما تشتهي... بلمسة' : 'Elevate Your Dining'}
+                {isAr ? biz.dashboardTitleAr : biz.dashboardTitleEn}
               </div>
             </div>
           </button>
@@ -4179,7 +4336,7 @@ export function RestaurantDashboard({
                 className="w-full mt-1 px-3 py-2 rounded-lg bg-[#D4AF6A] text-[#090807] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#E2C285]"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{isAr ? 'إضافة مطعم جديد' : 'Add New Restaurant'}</span>
+                <span>{isAr ? biz.addEntityAr : biz.addEntityEn}</span>
               </button>
             </div>
           )}
@@ -4252,7 +4409,7 @@ export function RestaurantDashboard({
           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#090807] bg-[#D4AF6A] hover:bg-[#E2C285] transition-colors"
         >
           <Building2 className="w-4 h-4" />
-          <span>{isAr ? 'إضافة مطعم جديد' : 'Add Restaurant'}</span>
+          <span>{isAr ? biz.addEntityAr : biz.addEntityEn}</span>
         </button>
         <button
           type="button"
@@ -4307,11 +4464,11 @@ export function RestaurantDashboard({
             <button
               type="button"
               onClick={() => onOpenPublicMenu(restaurant.slug)}
-              title={isAr ? 'معاينة المنيو العام' : 'Preview Public Menu'}
+              title={isAr ? biz.previewMenuAr : biz.previewMenuEn}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#2D261E] bg-[#191612] text-xs font-semibold text-[#E6DCCB] hover:border-[#D4AF6A] hover:text-[#D4AF6A] transition-colors whitespace-nowrap"
             >
               <Eye className="w-4 h-4 text-[#D4AF6A]" />
-              <span className="hidden md:inline">{isAr ? 'معاينة المنيو' : 'Preview'}</span>
+              <span className="hidden md:inline">{isAr ? biz.previewMenuAr : biz.previewMenuEn}</span>
             </button>
 
             <button
@@ -4357,7 +4514,7 @@ export function RestaurantDashboard({
                   setTab('menu');
                 }
               }}
-              placeholder={isAr ? 'ابحث عن طلب، صنف، قسم...' : 'Search order, dish, category...'}
+              placeholder={isAr ? biz.searchPlaceholderAr : biz.searchPlaceholderEn}
               className="w-full bg-[#191612] border border-[#2D261E] rounded-xl pr-9 pl-16 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
             />
             <span
@@ -4760,8 +4917,8 @@ export function RestaurantDashboard({
                           </span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono-tabular">
-                            {categories.length} {isAr ? 'أقسام' : 'categories'} · {items.length}{' '}
-                            {isAr ? 'أصناف' : 'dishes'}
+                            {categories.length} {isAr ? biz.categoryPluralAr : biz.categoryPluralEn} · {items.length}{' '}
+                            {isAr ? biz.itemPluralAr : biz.itemPluralEn}
                           </span>
                         </div>
                       </div>
@@ -4940,10 +5097,10 @@ export function RestaurantDashboard({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-xs text-[#A89D8D]">
-                    {isAr ? 'الرئيسية / إحصائيات' : 'Home / Statistics'}
+                    {isAr ? `${biz.homeBreadcrumbAr} / إحصائيات` : `${biz.homeBreadcrumbEn} / Statistics`}
                   </div>
                   <h2 className="text-xl font-extrabold text-[#F5EFE6] mt-0.5">
-                    {isAr ? 'إحصائيات قائمتك' : 'Menu Statistics'}
+                    {isAr ? `إحصائيات ${biz.entitySingularAr}` : `${biz.entitySingularEn} Statistics`}
                   </h2>
                 </div>
 
@@ -4954,7 +5111,7 @@ export function RestaurantDashboard({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>{isAr ? 'إضافة مطعم' : 'Add Restaurant'}</span>
+                    <span>{isAr ? biz.addEntityAr : biz.addEntityEn}</span>
                   </button>
                 </div>
               </div>
@@ -5479,14 +5636,16 @@ export function RestaurantDashboard({
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-xs text-[#A89D8D]">{isAr ? 'الرئيسية / الطلبات' : 'Home / Orders'}</div>
+                  <div className="text-xs text-[#A89D8D]">
+                    {isAr ? biz.ordersBreadcrumbAr : biz.ordersBreadcrumbEn}
+                  </div>
                   <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
-                    {isAr ? 'الطلبات الواردة وفواتير الطابعة' : 'Incoming Orders & Thermal Receipts'}
+                    {isAr ? `${biz.ordersTabAr} وفواتير الطابعة` : `${biz.ordersTabEn} & Thermal Receipts`}
                   </h2>
                   <p className="text-xs text-[#A89D8D] mt-1">
                     {isAr
-                      ? 'بوابة موحدة لقبول جميع الطلبات (توصيل، استلام، طاولة) مع تتبع المندوب المباشر وإلغاء محمي بكود.'
-                      : 'Unified queue for delivery, pickup, and dine-in orders with live courier GPS portal and PIN-protected cancellation.'}
+                      ? `بوابة موحدة لقبول جميع ${biz.ordersTabAr} (${biz.deliveryLabelAr}، ${biz.pickupLabelAr}، ${biz.inBranchLabelAr}) مع إلغاء محمي بكود.`
+                      : `Unified queue for ${biz.deliveryLabelEn.toLowerCase()}, ${biz.pickupLabelEn.toLowerCase()}, and ${biz.inBranchLabelEn.toLowerCase()} requests with PIN-protected cancellation.`}
                   </p>
                 </div>
 
@@ -6591,25 +6750,25 @@ export function RestaurantDashboard({
                                   ? 'bg-amber-950/40 border border-amber-500/35 text-amber-200 hover:bg-amber-900/40'
                                   : 'bg-emerald-950/75 border border-emerald-500/50 text-emerald-200 hover:bg-emerald-900/75'
                               }`}
-                              title={
-                                isAr
-                                  ? 'ضغطة واحدة تطبع جميع أقسام المطبخ المطلوبة بدون أسعار على طابعاتها المربوطة'
-                                  : 'One click prints all matched kitchen departments (no prices) to their linked printers'
-                              }
-                            >
-                              {!canUseThermalPrinter ? (
-                                <Lock className="w-3.5 h-3.5" />
-                              ) : (
-                                <Printer className="w-3.5 h-3.5 text-emerald-300" />
-                              )}
-                              <span>
-                                {deptPrintingKey === `${order.id}:kitchen_only:all`
-                                  ? '...'
-                                  : isAr
-                                  ? 'طباعة أقسام المطبخ'
-                                  : 'Print Kitchen Depts'}
-                              </span>
-                            </button>
+                                title={
+                                  isAr
+                                    ? biz.printerDeptsHintAr
+                                    : biz.printerDeptsHintEn
+                                }
+                              >
+                                {!canUseThermalPrinter ? (
+                                  <Lock className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Printer className="w-3.5 h-3.5 text-emerald-300" />
+                                )}
+                                <span>
+                                  {deptPrintingKey === `${order.id}:kitchen_only:all`
+                                    ? '...'
+                                    : isAr
+                                    ? biz.printerDispatchBtnAr
+                                    : biz.printerDispatchBtnEn}
+                                </span>
+                              </button>
 
                             <button
                               type="button"
@@ -6754,14 +6913,20 @@ export function RestaurantDashboard({
           {tab === 'tables' && (
             <div className="space-y-6">
               <div>
-                <div className="text-xs text-[#A89D8D]">{isAr ? 'الرئيسية / الطاولات' : 'Home / Tables'}</div>
+                <div className="text-xs text-[#A89D8D]">
+                  {isAr ? biz.bookingsBreadcrumbAr : biz.bookingsBreadcrumbEn}
+                </div>
                 <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
-                  {isAr ? 'إدارة الطاولات والحجوزات' : 'Tables & Customer Reservations'}
+                  {isAr ? biz.bookingsTabAr : biz.bookingsTabEn}
                 </h2>
                 <p className="text-xs text-[#A89D8D] mt-1">
                   {isAr
-                    ? 'سمِّ طاولات مطعمك وحدّد عدد الكراسي ونوع الجلسة ليختار الزبون طاولته ويحجزها مباشرة.'
-                    : 'Name your tables, set chair counts and seating types for live customer reservations.'}
+                    ? biz.isFoodBusiness
+                      ? 'سمِّ طاولات مطعمك وحدّد عدد الكراسي ونوع الجلسة ليختار الزبون طاولته ويحجزها مباشرة.'
+                      : `نظّم حجوزات ومواعيد ${biz.entitySingularAr} ليحجز عملاؤك مباشرةً.`
+                    : biz.isFoodBusiness
+                    ? 'Name your tables, set chair counts and seating types for live customer reservations.'
+                    : `Manage live bookings and appointments for your ${biz.entitySingularEn.toLowerCase()}.`}
                 </p>
               </div>
 
@@ -7120,14 +7285,16 @@ export function RestaurantDashboard({
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="text-xs text-[#A89D8D]">{isAr ? 'الرئيسية / القائمة' : 'Home / Menu'}</div>
+                  <div className="text-xs text-[#A89D8D]">
+                    {isAr ? biz.catalogBreadcrumbAr : biz.catalogBreadcrumbEn}
+                  </div>
                   <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
-                    {isAr ? 'العناصر والأقسام والخصومات' : 'Categories, Dishes & Discounts'}
+                    {isAr ? `${biz.catalogTabAr} والخصومات` : `${biz.catalogTabEn} & Discounts`}
                   </h2>
                   <p className="text-xs text-[#A89D8D] mt-1">
                     {isAr
-                      ? 'سمِّ أقسام مطعمك وأضف بكل قسم أصنافه بالصور والأسعار والخصومات.'
-                      : 'Name your categories and manage dishes, prices, and instant discounts.'}
+                      ? `نظّم أقسام ${biz.entitySingularAr} وأضف ال${biz.itemPluralAr} بالصور والأسعار والخصومات.`
+                      : `Manage your ${biz.categoryPluralEn.toLowerCase()}, ${biz.itemPluralEn.toLowerCase()}, prices, and instant discounts.`}
                   </p>
                 </div>
                 <button
@@ -8004,7 +8171,7 @@ export function RestaurantDashboard({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-xs text-[#A89D8D]">
-                    {isAr ? 'الرئيسية / الإعدادات' : 'Home / Settings'}
+                    {isAr ? `${biz.homeBreadcrumbAr} / الإعدادات` : `${biz.homeBreadcrumbEn} / Settings`}
                     {settingsSection !== 'hub' && ' / ...'}
                   </div>
                   <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
@@ -8093,7 +8260,7 @@ export function RestaurantDashboard({
                       />
                       <div className="space-y-2">
                         <div className="text-sm font-bold text-[#F5EFE6]">
-                          {isAr ? 'شعار المطعم (Logo)' : 'Restaurant Logo'}
+                          {isAr ? biz.entityLogoLabelAr : biz.entityLogoLabelEn}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="cursor-pointer px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]">
@@ -8160,9 +8327,43 @@ export function RestaurantDashboard({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
+                        {isAr ? 'نوع النشاط التجاري' : 'Business Activity Type'}{' '}
+                        <span className="text-[#D4AF6A]">*</span>
+                      </label>
+                      <select
+                        required
+                        value={brandBusinessType}
+                        onChange={(e) => setBrandBusinessType(e.target.value as BusinessActivityType)}
+                        className="w-full bg-[#191612] border border-[#D4AF6A]/45 rounded-xl px-3 py-2.5 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] cursor-pointer"
+                      >
+                        {Array.from(
+                          BUSINESS_ACTIVITIES.reduce((acc, act) => {
+                            const k = isAr ? act.groupAr : act.groupEn;
+                            if (!acc.has(k)) acc.set(k, []);
+                            acc.get(k)!.push(act);
+                            return acc;
+                          }, new Map<string, Array<(typeof BUSINESS_ACTIVITIES)[number]>>())
+                        ).map(([groupLabel, acts]) => (
+                          <optgroup key={groupLabel} label={groupLabel} className="bg-[#12100E] text-[#D4AF6A]">
+                            {acts.map((act) => (
+                              <option key={act.id} value={act.id} className="bg-[#090807] text-[#F5EFE6]">
+                                {isAr ? act.labelAr : act.labelEn}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-[#A89D8D] mt-1">
+                        {isAr
+                          ? 'تغيير نوع النشاط يحدّث تلقائياً جميع تسميات لوحة التحكم والتقييمات وصفحة العملاء باللغتين.'
+                          : 'Changing your business type automatically updates dashboard, review & public page labels in AR & EN.'}
+                      </p>
+                    </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                        {isAr ? 'اسم المطعم (بالعربية)' : 'Restaurant Name (AR)'}
+                        {isAr ? biz.entityNameArLabel : biz.entityNameEnLabel}
                       </label>
                       <input
                         type="text"
@@ -8174,7 +8375,7 @@ export function RestaurantDashboard({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                        {isAr ? 'اسم المطعم (بالإنجليزية)' : 'Restaurant Name (EN)'}
+                        {isAr ? `${biz.entityNameArLabel} (EN)` : biz.entityNameEnLabel}
                       </label>
                       <input
                         type="text"
@@ -8196,7 +8397,7 @@ export function RestaurantDashboard({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                        {isAr ? 'رقم الاتصال الهاتفي للمطعم' : 'Restaurant Contact Phone'}
+                        {isAr ? biz.entityPhoneLabelAr : biz.entityPhoneLabelEn}
                       </label>
                       <input
                         type="tel"
@@ -8209,7 +8410,7 @@ export function RestaurantDashboard({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                        {isAr ? 'رقم واتساب المطعم (لتواصل العملاء)' : 'WhatsApp Number (Optional Customer Chat)'}
+                        {isAr ? biz.entityWhatsappLabelAr : biz.entityWhatsappLabelEn}
                       </label>
                       <input
                         type="text"
@@ -8723,7 +8924,7 @@ export function RestaurantDashboard({
                     </h3>
                     <p className="text-xs text-[#A89D8D] mt-1">
                       {isAr
-                        ? 'اختر بحرية تامة أي لون لخلفية المنيو، الكلمات والعناوين، الأسعار، والوصف مع رفع صورة غلاف خلف شعار المطعم.'
+                        ? `اختر بحرية تامة أي لون لخلفية الصفحة، الكلمات والعناوين، الأسعار، والوصف مع رفع صورة غلاف خلف شعار ${biz.entitySingularAr}.`
                         : 'Choose any custom color for background, headings, prices, and descriptions, plus upload a cover banner behind your logo.'}
                     </p>
                   </div>
@@ -9634,16 +9835,16 @@ export function RestaurantDashboard({
                     <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
                       <div>
                         <div className="text-xs text-[#A89D8D]">
-                          {isAr ? 'الرئيسية / الإعدادات / الطابعات' : 'Home / Settings / Printers'}
+                          {isAr
+                            ? `${biz.homeBreadcrumbAr} / الإعدادات / الطابعات`
+                            : `${biz.homeBreadcrumbEn} / Settings / Printers`}
                         </div>
                         <h3 className="text-xl font-extrabold text-[#F5EFE6] mt-0.5 flex items-center gap-2">
                           <Printer className="w-5 h-5 text-[#D4AF6A]" />
                           <span>{isAr ? 'الطابعات' : 'Printers'}</span>
                         </h3>
                         <p className="text-xs text-[#A89D8D] mt-1">
-                          {isAr
-                            ? 'أضف طابعات الكاشير والمطبخ (برنامج الطباعة التلقائي حتى عند إغلاق المتصفح، أندرويد بالباركود، أو LAN IP بأي منفذ مثل 9100 / 9200).'
-                            : 'Manage cashier & department thermal printers via Cloud Print Bridge, Android QR Station, or LAN IP.'}
+                          {isAr ? biz.printerSettingsDescAr : biz.printerSettingsDescEn}
                         </p>
                       </div>
 
@@ -9695,17 +9896,17 @@ export function RestaurantDashboard({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="space-y-1">
                           <div className="text-base font-extrabold text-[#F5EFE6] flex items-center gap-2">
-                            <UtensilsCrossed className="w-4 h-4 text-[#D4AF6A]" />
+                            {biz.isFoodBusiness ? (
+                              <UtensilsCrossed className="w-4 h-4 text-[#D4AF6A]" />
+                            ) : (
+                              <Printer className="w-4 h-4 text-[#D4AF6A]" />
+                            )}
                             <span>
-                              {isAr
-                                ? 'أقسام المطبخ وطابعاتها التلقائية (توجيه الأوردرات حسب القسم)'
-                                : 'Kitchen Departments & Automated Ticket Routing'}
+                              {isAr ? biz.printerDeptsHeadingAr : biz.printerDeptsHeadingEn}
                             </span>
                           </div>
                           <p className="text-xs text-[#A89D8D]">
-                            {isAr
-                              ? 'عرّف أقسام الطابعات (الساخن، المشاوي، الفرن، المقبلات، العصائر، الكاشير...) واربط كل فئة أو صنف بقسمه. عند الطباعة يُفرز الطلب تلقائياً ويُطبع لكل قسم ورقة مستقلة — مباشرةً على الطابعة الحرارية أو عبر الجسر المحلي/الأندرويد.'
-                              : 'Define kitchen stations (Hot, Grill, Oven, Appetizers, Drinks, Cashier) mapped to categories or items. Orders automatically split into separate department tickets for direct thermal printing or Bridge dispatch.'}
+                            {isAr ? biz.printerDeptsHintAr : biz.printerDeptsHintEn}
                           </p>
                         </div>
 
@@ -9716,7 +9917,15 @@ export function RestaurantDashboard({
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#231D15] text-xs font-bold"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'إضافة قسم مطبخ' : 'Add Kitchen Dept'}</span>
+                            <span>
+                              {isAr
+                                ? biz.showKitchenDepartments
+                                  ? 'إضافة قسم مطبخ'
+                                  : 'إضافة نقطة طباعة'
+                                : biz.showKitchenDepartments
+                                ? 'Add Kitchen Dept'
+                                : 'Add Print Station'}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -9725,7 +9934,7 @@ export function RestaurantDashboard({
                             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] hover:bg-[#E2C285] text-xs font-extrabold disabled:opacity-50"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>{kitchenDeptBusy ? '...' : isAr ? 'حفظ أقسام المطبخ' : 'Save Departments'}</span>
+                            <span>{kitchenDeptBusy ? '...' : isAr ? 'حفظ الأقسام والطابعات' : 'Save Stations'}</span>
                           </button>
                         </div>
                       </div>
@@ -9787,6 +9996,14 @@ export function RestaurantDashboard({
                         );
                       })()}
 
+                        <div className="p-3 rounded-xl bg-sky-950/35 border border-sky-500/35 text-[11px] text-sky-100 leading-relaxed">
+                          <span className="font-bold text-sky-300">
+                            {isAr ? 'ملاحظة تشغيل ميداني (Static IP): ' : 'Field Tip (Static IP): '}
+                          </span>
+                          {isAr
+                            ? 'تأكد من تثبيت عناوين IP للطابعات الحرارية على راوتر المطعم (Static IP أو DHCP Reservation)؛ لأن أي تغيير في العنوان بعد انقطاع الكهرباء سيحوّل المهمة إلى failed في سجل الطباعة حتى يُحدّث العنوان.'
+                            : 'Assign Static IPs (or DHCP Reservations) on your restaurant router so power outages never change a printer IP and cause failed jobs.'}
+                        </div>
                       {kitchenDepartments.length === 0 ? (
                         <div className="p-4 rounded-xl bg-[#090807] border border-dashed border-[#2D261E] text-xs text-[#A89D8D] text-center">
                           {isAr
@@ -9930,6 +10147,37 @@ export function RestaurantDashboard({
                                     className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-2.5 py-2 text-xs font-mono-tabular text-[#F5EFE6]"
                                   />
                                 </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(deptIpTestState[dept.id]?.testing)}
+                                  onClick={() => void handleTestDepartmentIp(dept)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#191612] border border-[#D4AF6A]/45 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-[11px] font-bold transition-colors disabled:opacity-50"
+                                >
+                                  <Wifi className="w-3 h-3" />
+                                  <span>
+                                    {deptIpTestState[dept.id]?.testing
+                                      ? '...'
+                                      : isAr
+                                      ? `فحص IP:${dept.port || 9100}`
+                                      : `Test IP:${dept.port || 9100}`}
+                                  </span>
+                                </button>
+                                {deptIpTestState[dept.id]?.text && (
+                                  <span
+                                    className={`text-[11px] font-semibold px-2 py-1 rounded-lg border ${
+                                      deptIpTestState[dept.id]?.ok
+                                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                                        : deptIpTestState[dept.id]?.testing
+                                        ? 'bg-[#191612] border-[#2D261E] text-[#A89D8D]'
+                                        : 'bg-red-950/60 border-red-500/40 text-red-300'
+                                    }`}
+                                  >
+                                    {deptIpTestState[dept.id]?.text}
+                                  </span>
+                                )}
                               </div>
 
                               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -10309,6 +10557,7 @@ export function RestaurantDashboard({
                                       downloadWindowsPrintBridgeBat({
                                         serverUrl: window.location.origin,
                                         pairingToken,
+                                        restaurantId: restaurant.id,
                                         printerName: printersList[0]?.printerName || '',
                                         ipAddress: printersList[0]?.ipAddress || '',
                                         port: printersList[0]?.port || 9100,
@@ -10716,21 +10965,81 @@ export function RestaurantDashboard({
                         </div>
 
                         <div className="bg-[#12100E] border border-[#2D261E] rounded-2xl p-5 space-y-3">
-                          <div className="text-xs font-bold text-[#D4AF6A]">
-                            {isAr ? 'سجل أوامر الطباعة الأخيرة' : 'Recent Print Dispatch Log'}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-xs font-bold text-[#D4AF6A]">
+                              {isAr ? 'سجل مهام الطباعة (Logs)' : 'Print Job Logs'}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={printJobsLoading}
+                              onClick={() => void refreshServerPrintJobs()}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] text-[10px] font-bold text-[#E6DCCB] disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${printJobsLoading ? 'animate-spin' : ''}`} />
+                              <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+                            </button>
                           </div>
-                          {printLogs.length === 0 ? (
+
+                          {serverPrintJobs.length === 0 && printLogs.length === 0 ? (
                             <p className="text-[11px] text-[#A89D8D]">
                               {isAr
-                                ? 'ستظهر هنا كل عملية طباعة (تجريبية أو لطلب حقيقي) مع وسيلة الإرسال وIP الطابعة.'
-                                : 'Every dispatched print job will be logged here.'}
+                                ? 'ستظهر هنا كل مهمة طباعة (queued / sent / printed / failed) مع عنوان IP:Port وسبب الفشل وزر إعادة الطباعة.'
+                                : 'Every queued, sent, printed, or failed print job appears here with IP:Port and reprint controls.'}
                             </p>
                           ) : (
-                            <div className="space-y-2 max-h-56 overflow-y-auto">
+                            <div className="space-y-2 max-h-72 overflow-y-auto">
+                              {serverPrintJobs.map((job) => {
+                                const st = job.status === 'pending' ? 'queued' : job.status;
+                                const badgeCls =
+                                  st === 'printed'
+                                    ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
+                                    : st === 'failed'
+                                    ? 'bg-red-950/70 border-red-500/40 text-red-300'
+                                    : st === 'sent'
+                                    ? 'bg-sky-950/70 border-sky-500/40 text-sky-300'
+                                    : 'bg-amber-950/70 border-amber-500/40 text-amber-300';
+                                const targetLabel =
+                                  job.target ||
+                                  (job.ipAddress ? `${job.ipAddress}:${job.port || 9100}` : job.printerName);
+                                return (
+                                  <div
+                                    key={job.id}
+                                    className="p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] text-[11px] space-y-1.5"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="font-bold text-[#F5EFE6] truncate">
+                                        #{job.orderNumber} · {job.departmentName || job.printerName}
+                                      </div>
+                                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${badgeCls}`}>
+                                        {st}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 text-[#A89D8D]">
+                                      <span className="font-mono-tabular truncate" dir="ltr">
+                                        {targetLabel}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={reprintingJobId === job.id}
+                                        onClick={() => void handleReprintServerJob(job.id)}
+                                        className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 text-[#D4AF6A] hover:bg-[#D4AF6A] hover:text-[#090807] text-[10px] font-bold disabled:opacity-50"
+                                      >
+                                        <RotateCcw className="w-2.5 h-2.5" />
+                                        <span>{reprintingJobId === job.id ? '...' : isAr ? 'إعادة' : 'Reprint'}</span>
+                                      </button>
+                                    </div>
+                                    {job.errorReason && (
+                                      <div className="text-[10px] text-red-300 bg-red-950/40 rounded px-2 py-1 break-words" dir="ltr">
+                                        {job.errorReason}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                               {printLogs.map((lg) => (
                                 <div
                                   key={lg.id}
-                                  className="p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] text-[11px] flex items-center justify-between gap-2"
+                                  className="p-2.5 rounded-xl bg-[#191612]/65 border border-[#2D261E] text-[11px] flex items-center justify-between gap-2"
                                 >
                                   <div className="min-w-0">
                                     <div className="font-bold text-[#F5EFE6] truncate">
@@ -11024,6 +11333,7 @@ export function RestaurantDashboard({
                                             downloadWindowsPrintBridgeBat({
                                               serverUrl: window.location.origin,
                                               pairingToken,
+                                              restaurantId: restaurant.id,
                                               printerName: modalPrinterName,
                                               ipAddress: modalLanExpanded ? modalIpAddress : '',
                                               port: Number(modalPortInput) || 9100,
@@ -11889,15 +12199,23 @@ export function RestaurantDashboard({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-xs text-[#A89D8D]">
-                    {isAr ? 'الرئيسية / المشرفون والويتر' : 'Home / Admins & Waiters'}
+                    {isAr
+                      ? `${biz.homeBreadcrumbAr} / ${biz.isFoodBusiness ? 'المشرفون والويتر' : 'المشرفون والفريق'}`
+                      : `${biz.homeBreadcrumbEn} / ${biz.isFoodBusiness ? 'Admins & Waiters' : 'Team'}`}
                   </div>
                   <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
-                    {isAr ? 'إدارة المشرفين والويتر' : 'Supervisors & Waiters Management'}
+                    {isAr
+                      ? biz.isFoodBusiness
+                        ? 'إدارة المشرفين والويتر'
+                        : 'إدارة المشرفين وفريق العمل'
+                      : biz.isFoodBusiness
+                      ? 'Supervisors & Waiters Management'
+                      : 'Team & Supervisors Management'}
                   </h2>
                   <p className="text-xs text-[#A89D8D] mt-0.5 font-mono-tabular">
                     {isAr
-                      ? `الفريق الإداري: ${supervisors.length + 1} · الويتر: ${waiters.length}`
-                      : `Admins: ${supervisors.length + 1} · Waiters: ${waiters.length}`}
+                      ? `الفريق الإداري: ${supervisors.length + 1} · ${biz.isFoodBusiness ? 'الويتر' : 'أعضاء الفريق'}: ${waiters.length}`
+                      : `Admins: ${supervisors.length + 1} · Staff: ${waiters.length}`}
                   </p>
                 </div>
               </div>
@@ -12642,7 +12960,9 @@ export function RestaurantDashboard({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-xs text-[#A89D8D]">
-                    {isAr ? 'الرئيسية / المتجر والتطبيقات' : 'Home / Store & Apps'}
+                    {isAr
+                      ? `${biz.homeBreadcrumbAr} / المتجر والتطبيقات`
+                      : `${biz.homeBreadcrumbEn} / Store & Apps`}
                   </div>
                   <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
                     {isAr ? 'المتجر والتطبيقات' : 'Apps & Add-ons'}
@@ -12821,7 +13141,9 @@ export function RestaurantDashboard({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-xs text-[#A89D8D]">
-                    {isAr ? 'الرئيسية / الباقات والاشتراك' : 'Home / Billing'}
+                    {isAr
+                      ? `${biz.homeBreadcrumbAr} / الباقات والاشتراك`
+                      : `${biz.homeBreadcrumbEn} / Billing`}
                   </div>
                   <h2 className="text-2xl font-extrabold text-[#F5EFE6] mt-0.5">
                     {isAr ? 'الباقات والاشتراك الفوري عبر PayPal' : 'Plans & Instant PayPal Subscription'}
@@ -13238,16 +13560,10 @@ export function RestaurantDashboard({
                 <div>
                   <h2 className="text-xl font-extrabold text-[#F5EFE6] flex items-center gap-2">
                     <Star className="w-5 h-5 text-[#D4AF6A] fill-[#D4AF6A]" />
-                    <span>
-                      {isAr
-                        ? 'تقييمات العملاء والأسئلة الشائعة حول الأكل'
-                        : 'Customer Reviews & Food Questions'}
-                    </span>
+                    <span>{isAr ? biz.reviewsDashTitleAr : biz.reviewsDashTitleEn}</span>
                   </h2>
                   <p className="text-xs text-[#A89D8D] mt-1">
-                    {isAr
-                      ? 'كل تقييم أو سؤال يكتبه العميل أسفل المنيو يظهر هنا فوراً لترد عليه أو تنشر إجابته.'
-                      : 'Every review or food question submitted at the bottom of your menu appears here.'}
+                    {isAr ? biz.reviewsDashSubtitleAr : biz.reviewsDashSubtitleEn}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -13313,8 +13629,8 @@ export function RestaurantDashboard({
                       <HelpCircle className="w-4 h-4" />
                       <span>
                         {isAr
-                          ? `أسئلة جديدة من العملاء حول الأكل (${unansweredFoodQuestionsCount})`
-                          : `New Customer Food Questions (${unansweredFoodQuestionsCount})`}
+                          ? `${biz.pendingQuestionsTitleAr} (${unansweredFoodQuestionsCount})`
+                          : `${biz.pendingQuestionsTitleEn} (${unansweredFoodQuestionsCount})`}
                       </span>
                     </h3>
                     <span className="text-[11px] text-[#A89D8D]">
@@ -13582,8 +13898,8 @@ export function RestaurantDashboard({
                                       ? `سؤال من ${fq.customerName || 'عميل'}`
                                       : `From ${fq.customerName || 'Guest'}`
                                     : isAr
-                                    ? 'إدارة المطعم'
-                                    : 'Restaurant'}
+                                    ? `إدارة ${biz.entitySingularAr}`
+                                    : biz.entitySingularEn}
                                 </span>
                               </div>
                               <textarea
@@ -13681,26 +13997,56 @@ export function RestaurantDashboard({
 
             <div>
               <h3 className="text-xl font-extrabold text-[#F5EFE6]">
-                {isAr ? 'إضافة مطعم جديد' : 'Add New Restaurant'}
+                {isAr ? biz.addEntityAr : biz.addEntityEn}
               </h3>
               <p className="text-xs text-[#A89D8D] mt-1">
                 {isAr
-                  ? 'يحصل كل مطعم جديد على باركود مستقل وتجربة مجانية 7 أيام بكامل الصلاحيات.'
-                  : 'Every new restaurant gets its own QR menu and a 7-day full-access trial.'}
+                  ? 'يحصل كل نشاط أو فرع جديد على باركود مستقل وتجربة مجانية 7 أيام بكامل الصلاحيات.'
+                  : 'Every new business or branch gets its own QR page and a 7-day full-access trial.'}
               </p>
             </div>
 
             <form onSubmit={handleCreateRestaurant} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                  {isAr ? 'اسم المطعم (بالعربية)' : 'Restaurant Name (AR)'}
+                  {isAr ? 'نوع النشاط التجاري' : 'Business Activity Type'}{' '}
+                  <span className="text-[#D4AF6A]">*</span>
+                </label>
+                <select
+                  required
+                  value={newRestBusinessType}
+                  onChange={(e) => setNewRestBusinessType(e.target.value as BusinessActivityType)}
+                  className="w-full bg-[#191612] border border-[#D4AF6A]/45 rounded-xl px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                >
+                  {Array.from(
+                    BUSINESS_ACTIVITIES.reduce((acc, act) => {
+                      const k = isAr ? act.groupAr : act.groupEn;
+                      if (!acc.has(k)) acc.set(k, []);
+                      acc.get(k)!.push(act);
+                      return acc;
+                    }, new Map<string, Array<(typeof BUSINESS_ACTIVITIES)[number]>>())
+                  ).map(([groupLabel, acts]) => (
+                    <optgroup key={groupLabel} label={groupLabel} className="bg-[#12100E] text-[#D4AF6A]">
+                      {acts.map((act) => (
+                        <option key={act.id} value={act.id} className="bg-[#090807] text-[#F5EFE6]">
+                          {isAr ? act.labelAr : act.labelEn}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                  {isAr ? 'اسم النشاط / الفرع (بالعربية)' : 'Business Name (AR)'}
                 </label>
                 <input
                   type="text"
                   required
                   value={newRestName}
                   onChange={(e) => setNewRestName(e.target.value)}
-                  placeholder={isAr ? 'مطعم ليالي الشام' : 'Layali Al Sham'}
+                  placeholder={isAr ? 'مثال: دار العود للعطور' : 'e.g. Oud House Boutique'}
                   className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none focus:border-[#D4AF6A]"
                 />
               </div>
@@ -13713,7 +14059,7 @@ export function RestaurantDashboard({
                   type="text"
                   value={newRestNameEn}
                   onChange={(e) => setNewRestNameEn(e.target.value)}
-                  placeholder="Layali Al Sham"
+                  placeholder="Oud House Boutique"
                   className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] placeholder-[#8E8272] focus:outline-none focus:border-[#D4AF6A]"
                 />
               </div>

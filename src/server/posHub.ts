@@ -606,24 +606,24 @@ export function buildWindowsPosBridgeScript(params: {
   // Self-contained .bat wrapping PowerShell 2-way POS bridge & multi-department Kitchen Print Agent (Windows 7/10/11)
   return `@echo off
 chcp 65001 >nul
-title Menu Plus Universal POS & Kitchen Print Bridge (${safeName})
+title Menu Plus Universal POS and Kitchen Print Bridge (${safeName})
 setlocal enabledelayedexpansion
 set "MP_SELF=%~f0"
 set "MP_SERVER_URL=${safeBase}"
 set "MP_REST_ID=${safeRestId}"
 set "MP_API_KEY=${safeApiKey}"
 set "MP_SECRET_KEY=${safeSecretKey}"
-set "MP_INBOX=%~dp0MenuPlus-POS-Inbox"
-set "MP_OUTBOX=%~dp0MenuPlus-POS-Outbox"
-set "MP_OUTBOX_DONE=%~dp0MenuPlus-POS-Outbox\\processed"
-set "MP_OUTBOX_FAIL=%~dp0MenuPlus-POS-Outbox\\failed"
+set "MP_INBOX=%USERPROFILE%\\Downloads\\MenuPlus-POS-Inbox"
+set "MP_OUTBOX=%USERPROFILE%\\Downloads\\MenuPlus-POS-Outbox"
+set "MP_OUTBOX_DONE=%USERPROFILE%\\Downloads\\MenuPlus-POS-Outbox\\processed"
+set "MP_OUTBOX_FAIL=%USERPROFILE%\\Downloads\\MenuPlus-POS-Outbox\\failed"
 if not exist "%MP_INBOX%" mkdir "%MP_INBOX%"
 if not exist "%MP_OUTBOX%" mkdir "%MP_OUTBOX%"
 if not exist "%MP_OUTBOX_DONE%" mkdir "%MP_OUTBOX_DONE%"
 if not exist "%MP_OUTBOX_FAIL%" mkdir "%MP_OUTBOX_FAIL%"
 
 echo ========================================================================
-echo   MENU PLUS - LIVE 2-WAY POS & KITCHEN PRINT BRIDGE AGENT
+echo   MENU PLUS - LIVE 2-WAY POS ^& KITCHEN PRINT BRIDGE AGENT
 echo   Restaurant:  ${safeName} (%MP_REST_ID%)
 echo   Server:      %MP_SERVER_URL%
 echo   Inbox Dir:   %MP_INBOX%   (Cloud -^> Local POS Events)
@@ -631,19 +631,23 @@ echo   Outbox Dir:  %MP_OUTBOX%  (Local POS JSON -^> Cloud Inbound)
 echo ========================================================================
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = Get-Content -LiteralPath $env:MP_SELF -Encoding UTF8 -Raw; $marker = '#__POWERSHELL_START__'; $idx = $raw.IndexOf($marker); if ($idx -ge 0) { $sb = [scriptblock]::Create($raw.Substring($idx + $marker.Length)); & $sb }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = Get-Content -LiteralPath $env:MP_SELF -Encoding UTF8 -Raw; $marker = '#__POWER' + 'SHELL_START__'; $idx = $raw.IndexOf($marker); if ($idx -ge 0) { $sb = [scriptblock]::Create($raw.Substring($idx + $marker.Length)); & $sb } else { Write-Host 'Bridge marker missing.' -ForegroundColor Red; exit 1 }"
 pause
 exit /b
 
 #__POWERSHELL_START__
+$ErrorActionPreference = 'Continue'
 try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
 Add-Type -ReferencedAssemblies @('System.Drawing') -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Drawing.Printing;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
@@ -693,11 +697,118 @@ public class RawPrinterHelper {
   }
 }
 
+public static class ArabicRasterHelper {
+  private static bool HasArabic(string s) {
+    if (string.IsNullOrEmpty(s)) return false;
+    for (int i = 0; i < s.Length; i++) {
+      char c = s[i];
+      if ((c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F) || (c >= 0x08A0 && c <= 0x08FF) || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF)) return true;
+    }
+    return false;
+  }
+  public static byte[] RenderTextToEscPos(string text, bool paper58, bool autoCut) {
+    int width = paper58 ? 384 : 576;
+    int widthBytes = width / 8;
+    int padX = paper58 ? 10 : 18;
+    int contentW = width - (padX * 2);
+    float basePt = paper58 ? 15f : 18f;
+    float headPt = paper58 ? 18f : 22f;
+    string normalized = (text ?? "").Replace("\\r\\n", "\\n").Replace("\\r", "\\n");
+    string[] lines = normalized.Split(new char[] { '\\n' });
+    using (Bitmap measureBmp = new Bitmap(width, 16, PixelFormat.Format32bppArgb))
+    using (Graphics mg = Graphics.FromImage(measureBmp))
+    using (Font bodyFont = new Font("Tahoma", basePt, FontStyle.Regular, GraphicsUnit.Pixel))
+    using (Font boldFont = new Font("Tahoma", headPt, FontStyle.Bold, GraphicsUnit.Pixel))
+    using (Font subBoldFont = new Font("Tahoma", basePt, FontStyle.Bold, GraphicsUnit.Pixel)) {
+      mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+      bool textHasArabic = HasArabic(normalized);
+      int[] heights = new int[lines.Length];
+      int nonEmptySeen = 0;
+      int totalH = 16;
+      for (int i = 0; i < lines.Length; i++) {
+        string trimmed = lines[i].Trim();
+        if (trimmed.Length == 0) { heights[i] = paper58 ? 10 : 12; totalH += heights[i]; continue; }
+        if (trimmed.StartsWith("---") || trimmed.StartsWith("===")) { heights[i] = 12; totalH += heights[i]; continue; }
+        nonEmptySeen++;
+        Font f = (nonEmptySeen <= 2) ? boldFont : (trimmed.StartsWith("[") || trimmed.StartsWith("*") || trimmed.StartsWith("#") ? subBoldFont : bodyFont);
+        StringFormat sf = new StringFormat();
+        if (HasArabic(trimmed) || textHasArabic) sf.FormatFlags = StringFormatFlags.DirectionRightToLeft;
+        sf.Alignment = (nonEmptySeen <= 3) ? StringAlignment.Center : StringAlignment.Near;
+        SizeF sz = mg.MeasureString(trimmed, f, contentW, sf);
+        sf.Dispose();
+        int lh = Math.Max(22, (int)Math.Ceiling(sz.Height) + 6);
+        heights[i] = lh;
+        totalH += lh;
+      }
+      totalH += 20;
+      if (totalH > 4096) totalH = 4096;
+      using (Bitmap bmp = new Bitmap(width, totalH, PixelFormat.Format32bppArgb))
+      using (Graphics g = Graphics.FromImage(bmp))
+      using (SolidBrush brush = new SolidBrush(Color.Black))
+      using (Pen sepPen = new Pen(Color.Black, 2f)) {
+        g.Clear(Color.White);
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        int y = 12;
+        nonEmptySeen = 0;
+        for (int i = 0; i < lines.Length && y < totalH; i++) {
+          string trimmed = lines[i].Trim();
+          int lh = heights[i];
+          if (trimmed.Length == 0) { y += lh; continue; }
+          if (trimmed.StartsWith("---") || trimmed.StartsWith("===")) {
+            int ly = y + (lh / 2);
+            if (trimmed.StartsWith("===")) { g.DrawLine(sepPen, padX, ly - 1, width - padX, ly - 1); g.DrawLine(sepPen, padX, ly + 2, width - padX, ly + 2); }
+            else { g.DrawLine(sepPen, padX, ly, width - padX, ly); }
+            y += lh; continue;
+          }
+          nonEmptySeen++;
+          Font f = (nonEmptySeen <= 2) ? boldFont : (trimmed.StartsWith("[") || trimmed.StartsWith("*") || trimmed.StartsWith("#") ? subBoldFont : bodyFont);
+          StringFormat sf = new StringFormat();
+          if (HasArabic(trimmed) || textHasArabic) sf.FormatFlags = StringFormatFlags.DirectionRightToLeft;
+          sf.Alignment = (nonEmptySeen <= 3) ? StringAlignment.Center : StringAlignment.Near;
+          g.DrawString(trimmed, f, brush, new RectangleF(padX, y, contentW, lh + 4), sf);
+          sf.Dispose();
+          y += lh;
+        }
+        BitmapData bd = bmp.LockBits(new Rectangle(0, 0, width, totalH), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        int stride = bd.Stride;
+        byte[] pixels = new byte[stride * totalH];
+        Marshal.Copy(bd.Scan0, pixels, 0, pixels.Length);
+        bmp.UnlockBits(bd);
+        List<byte> outBytes = new List<byte>();
+        outBytes.Add(0x1B); outBytes.Add(0x40);
+        int maxBand = 256;
+        for (int y0 = 0; y0 < totalH; y0 += maxBand) {
+          int bh = Math.Min(maxBand, totalH - y0);
+          outBytes.Add(0x1D); outBytes.Add(0x76); outBytes.Add(0x30); outBytes.Add(0x00);
+          outBytes.Add((byte)(widthBytes & 0xFF)); outBytes.Add((byte)((widthBytes >> 8) & 0xFF));
+          outBytes.Add((byte)(bh & 0xFF)); outBytes.Add((byte)((bh >> 8) & 0xFF));
+          for (int ry = 0; ry < bh; ry++) {
+            int rowOff = (y0 + ry) * stride;
+            for (int bx = 0; bx < widthBytes; bx++) {
+              byte packed = 0;
+              for (int bit = 0; bit < 8; bit++) {
+                int px = (bx * 8) + bit;
+                int idx = rowOff + (px * 4);
+                int b = pixels[idx]; int gr = pixels[idx + 1]; int r = pixels[idx + 2];
+                if (((0.299 * r) + (0.587 * gr) + (0.114 * b)) < 185.0) packed |= (byte)(0x80 >> bit);
+              }
+              outBytes.Add(packed);
+            }
+          }
+        }
+        outBytes.Add(0x0A); outBytes.Add(0x0A); outBytes.Add(0x0A);
+        if (autoCut) { outBytes.Add(0x1D); outBytes.Add(0x56); outBytes.Add(0x42); outBytes.Add(0x00); }
+        return outBytes.ToArray();
+      }
+    }
+  }
+}
+
 public class MenuPlusPrinter {
   public static void PrintFormattedReceipt(string printerName, string receiptText, int paperMm, int copies) {
     string[] lines = (receiptText ?? "").Replace("\\r\\n", "\\n").Split('\\n');
     int safeCopies = Math.Max(1, Math.Min(5, copies));
-    float widthPx = paperMm <= 60 ? 195f : 280f;
+    float widthPx = paperMm <= 60 ? 195f : 275f;
 
     PrintDocument doc = new PrintDocument();
     doc.DocumentName = "MenuPlus Kitchen / Cashier Ticket";
@@ -731,7 +842,7 @@ public class MenuPlusPrinter {
           e.HasMorePages = true;
           return;
         }
-        RectangleF rect = new RectangleF(4f, y, widthPx, sz.Height + 2f);
+        RectangleF rect = new RectangleF(8f, y, widthPx, sz.Height + 2f);
         e.Graphics.DrawString(ln, f, Brushes.Black, rect, sf);
         y += sz.Height + 2f;
         lineIndex++;
@@ -750,18 +861,33 @@ public class MenuPlusPrinter {
 }
 "@
 
-function Send-LanTcpPrint([string]$ip, [int]$port, [string]$base64Payload, [int]$copies) {
-  $bytes = [Convert]::FromBase64String($base64Payload)
-  $safePort = if ($port -ge 1 -and $port -le 65535) { $port } else { 9100 }
+function Convert-SafePort($raw) {
+  if ($null -eq $raw) { return 9100 }
+  $parsed = 0
+  if ([int]::TryParse([string]$raw, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) { return $parsed }
+  return 9100
+}
+
+function Send-LanTcpPrint([string]$ip, [int]$port, [byte[]]$bytes, [int]$copies) {
+  $safePort = Convert-SafePort $port
   $safeCopies = [Math]::Max(1, [Math]::Min(5, $copies))
   for ($c = 0; $c -lt $safeCopies; $c++) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
       $iar = $client.BeginConnect($ip, $safePort, $null, $null)
       if (-not $iar.AsyncWaitHandle.WaitOne(4000, $false)) {
-        throw "TCP timeout connecting to $ip:$safePort"
+        throw ("Timeout connecting to " + $ip + ":" + $safePort)
       }
-      $client.EndConnect($iar)
+      try {
+        $client.EndConnect($iar)
+      } catch {
+        $se = $_.Exception
+        if ($se.InnerException -is [System.Net.Sockets.SocketException]) { $se = $se.InnerException }
+        if ($se -is [System.Net.Sockets.SocketException] -and $se.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused) {
+          throw ("Connection Refused at " + $ip + ":" + $safePort)
+        }
+        throw ("Network error at " + $ip + ":" + $safePort + " - " + $se.Message)
+      }
       $stream = $client.GetStream()
       $stream.Write($bytes, 0, $bytes.Length)
       $stream.Flush()
@@ -781,28 +907,42 @@ $outboxDir = $env:MP_OUTBOX
 $doneDir = $env:MP_OUTBOX_DONE
 $failDir = $env:MP_OUTBOX_FAIL
 
-$readmePath = Join-Path $outboxDir 'README-POS-FORMAT.txt'
-if (-not (Test-Path $readmePath)) {
-@"
-MENU PLUS 2-WAY WINDOWS POS BRIDGE
-==================================
-1) Outbox (POS -> Menu Plus): Drop .json files here with any of these events:
-   - Create Order:  {"event":"order.create","externalOrderId":"POS-101","customerName":"Table 4","fulfillmentType":"dine_in","tableNumber":"04","notes":"Extra sauce","items":[{"name":"Grill","quantity":2,"unitPrice":35}]}
-   - Update Order:  {"event":"order.update","orderNumber":"1042","notes":"No onions","items":[{"name":"Grill","quantity":3,"unitPrice":35}],"grandTotal":105,"status":"preparing"}
-   - Change Status: {"event":"order.status","orderNumber":"1042","status":"ready"}
-   - Cancel Order:  {"event":"order.cancel","orderNumber":"1042","cashierName":"Cashier"}
-2) Inbox (Menu Plus -> POS): Live orders, edits, status updates & cancellations arrive automatically inside MenuPlus-POS-Inbox.
-"@ | Set-Content -Path $readmePath -Encoding UTF8
+if (-not $server -or -not $restId -or -not $apiKey -or -not $secret) {
+  Write-Host '[ERROR] Missing restaurant credentials in bridge script. Re-download from your Menu Plus dashboard.' -ForegroundColor Red
+  exit 1
 }
 
-Write-Host '[Bridge] 2-Way POS Sync & Multi-Department Kitchen Printing running every 4s...' -ForegroundColor Green
-Write-Host '[Bridge] Endpoints: GET /api/pos/bridge/poll | POST /api/pos/inbound/'$restId -ForegroundColor DarkCyan
-Write-Host '[Bridge] Drop local cashier JSON payloads into MenuPlus-POS-Outbox to push to Menu Plus.' -ForegroundColor Gray
+$readmePath = Join-Path $outboxDir 'README-POS-FORMAT.txt'
+if (-not (Test-Path $readmePath)) {
+  $readmeLines = @(
+    'MENU PLUS 2-WAY WINDOWS POS BRIDGE',
+    '==================================',
+    '1) Outbox (POS -> Menu Plus): Drop .json files here with any of these events:',
+    '   - Create Order:  {"event":"order.create","externalOrderId":"POS-101","customerName":"Table 4","fulfillmentType":"dine_in","tableNumber":"04","notes":"Extra sauce","items":[{"name":"Grill","quantity":2,"unitPrice":35}]}',
+    '   - Update Order:  {"event":"order.update","orderNumber":"1042","notes":"No onions","items":[{"name":"Grill","quantity":3,"unitPrice":35}],"grandTotal":105,"status":"preparing"}',
+    '   - Change Status: {"event":"order.status","orderNumber":"1042","status":"ready"}',
+    '   - Cancel Order:  {"event":"order.cancel","orderNumber":"1042","cashierName":"Cashier"}',
+    '2) Inbox (Menu Plus -> POS): Live orders, edits, status updates and cancellations arrive inside MenuPlus-POS-Inbox.'
+  )
+  $readmeLines -join [Environment]::NewLine | Set-Content -Path $readmePath -Encoding UTF8
+}
+
+$headers = @{ 'X-POS-API-Key' = $apiKey; 'X-POS-Secret' = $secret }
+Write-Host ('[Check] Testing connection to ' + $server + ' for restaurant ' + $restId + '...') -ForegroundColor Yellow
+try {
+  $pingRes = Invoke-RestMethod -Uri ($server + '/api/pos/bridge/poll') -Headers $headers -Method Get -TimeoutSec 12
+  Write-Host ('[OK] Connected to ' + $pingRes.restaurantName + ' (' + $pingRes.restaurantId + ')') -ForegroundColor Green
+} catch {
+  Write-Host ('[WARN] Initial check failed (will keep retrying): ' + $_.Exception.Message) -ForegroundColor Yellow
+}
+
+Write-Host '[Bridge] 2-Way POS Sync and Multi-Department Kitchen Printing running every 4s...' -ForegroundColor Green
+Write-Host ('[Bridge] Endpoints: GET /api/pos/bridge/poll | POST /api/pos/inbound/' + $restId) -ForegroundColor DarkCyan
+Write-Host ('[Bridge] Inbox: ' + $inDir) -ForegroundColor Gray
+Write-Host ('[Bridge] Outbox: ' + $outboxDir) -ForegroundColor Gray
 
 while ($true) {
-  $headers = @{ 'X-POS-API-Key' = $apiKey; 'X-POS-Secret' = $secret }
-
-  # 1. Watch Outbox folder (Local POS JSON -> Menu Plus Inbound with automatic 1x retry)
+  # 1. Watch Outbox folder (Local POS JSON -> Menu Plus Inbound with automatic retry)
   try {
     $outFiles = Get-ChildItem -Path $outboxDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime
     foreach ($f in $outFiles) {
@@ -836,11 +976,12 @@ while ($true) {
     }
   } catch {}
 
-  # 2. Poll Cloud POS Events & Department Print Jobs
+  # 2. Poll Cloud POS Events and Department Print Jobs
   try {
     $resp = Invoke-RestMethod -Uri ($server + '/api/pos/bridge/poll') -Headers $headers -Method Get -TimeoutSec 12
     $ackLogIds = @()
     $ackPrintJobIds = @()
+    $failedPrintJobs = @()
 
     if ($resp.events -and $resp.events.Count -gt 0) {
       foreach ($ev in $resp.events) {
@@ -854,26 +995,44 @@ while ($true) {
 
     if ($resp.printJobs -and $resp.printJobs.Count -gt 0) {
       foreach ($job in $resp.printJobs) {
+        $deptLabel = if ($job.departmentName) { [string]$job.departmentName } else { 'Printer' }
+        $jPort = Convert-SafePort $job.port
+        $jIp = if ($job.ipAddress) { ([string]$job.ipAddress).Trim() } else { '' }
+        $targetStr = if ($jIp) { $jIp + ':' + $jPort } else { [string]$job.printerName }
         try {
           $paperMm = if ($job.paperWidth -eq '58mm') { 58 } else { 80 }
-          $copies = if ($job.copies) { [int]$job.copies } else { 1 }
-          $deptLabel = if ($job.departmentName) { $job.departmentName } else { 'Printer' }
-          if ($job.ipAddress -and $job.ipAddress.Trim().Length -gt 0) {
-            Send-LanTcpPrint -ip $job.ipAddress.Trim() -port ([int]$job.port) -base64Payload $job.escposBase64 -copies $copies
-            Write-Host ('[Print LAN] Order #' + $job.orderNumber + ' | ' + $deptLabel + ' -> ' + $job.ipAddress + ':' + $job.port) -ForegroundColor Green
+          $is58 = ($paperMm -eq 58)
+          $copies = if ($job.copies) { [Math]::Max(1, [Math]::Min(5, [int]$job.copies)) } else { 1 }
+          if ($jIp.Length -gt 0) {
+            [byte[]]$bytes = $null
+            if ($job.escposIsRaster -eq $true -and $job.escposBase64) {
+              $bytes = [Convert]::FromBase64String([string]$job.escposBase64)
+            } elseif ($job.receiptText) {
+              try {
+                $bytes = [ArabicRasterHelper]::RenderTextToEscPos([string]$job.receiptText, $is58, $true)
+              } catch {
+                $bytes = [Convert]::FromBase64String([string]$job.escposBase64)
+              }
+            } else {
+              $bytes = [Convert]::FromBase64String([string]$job.escposBase64)
+            }
+            Send-LanTcpPrint -ip $jIp -port $jPort -bytes $bytes -copies $copies
+            Write-Host ('[Print LAN] Order #' + $job.orderNumber + ' | ' + $deptLabel + ' -> ' + $targetStr) -ForegroundColor Green
           } else {
-            [MenuPlusPrinter]::PrintFormattedReceipt($job.printerName, $job.receiptText, $paperMm, $copies)
-            Write-Host ('[Print Win] Order #' + $job.orderNumber + ' | ' + $deptLabel + ' -> ' + $job.printerName) -ForegroundColor Green
+            [MenuPlusPrinter]::PrintFormattedReceipt([string]$job.printerName, [string]$job.receiptText, $paperMm, $copies)
+            Write-Host ('[Print Win] Order #' + $job.orderNumber + ' | ' + $deptLabel + ' -> ' + $targetStr) -ForegroundColor Green
           }
           $ackPrintJobIds += $job.id
         } catch {
-          Write-Host ('[Print Error] Order #' + $job.orderNumber + ' (' + $job.printerName + '): ' + $_.Exception.Message) -ForegroundColor Red
+          $errMsg = $_.Exception.Message
+          Write-Host ('[Print FAILED] Order #' + $job.orderNumber + ' | ' + $deptLabel + ' (' + $targetStr + '): ' + $errMsg) -ForegroundColor Red
+          $failedPrintJobs += @{ id = [string]$job.id; errorReason = $errMsg; target = $targetStr }
         }
       }
     }
 
-    if ($ackLogIds.Count -gt 0 -or $ackPrintJobIds.Count -gt 0) {
-      $ackObj = @{ logIds = $ackLogIds; printJobIds = $ackPrintJobIds }
+    if ($ackLogIds.Count -gt 0 -or $ackPrintJobIds.Count -gt 0 -or $failedPrintJobs.Count -gt 0) {
+      $ackObj = @{ logIds = $ackLogIds; printJobIds = $ackPrintJobIds; failedPrintJobs = $failedPrintJobs }
       $ackJson = $ackObj | ConvertTo-Json -Depth 5
       $ackBytes = [System.Text.Encoding]::UTF8.GetBytes($ackJson)
       Invoke-RestMethod -Uri ($server + '/api/pos/bridge/ack') -Headers $headers -Method Post -ContentType 'application/json; charset=utf-8' -Body $ackBytes -TimeoutSec 12 | Out-Null
@@ -881,7 +1040,7 @@ while ($true) {
   } catch {
     $msg = $_.Exception.Message
     if ($msg -match '403') {
-      Write-Host '[Bridge] POS is disabled or subscription inactive. Enable POS & save Local Bridge mode in Dashboard.' -ForegroundColor Red
+      Write-Host '[Bridge] POS is disabled or subscription inactive. Enable POS and save Local Bridge mode in Dashboard.' -ForegroundColor Red
     } else {
       Write-Host ('[Bridge] Waiting / retry: ' + $msg) -ForegroundColor Yellow
     }

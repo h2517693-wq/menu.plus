@@ -454,6 +454,7 @@ export function createRestaurant(
     whatsappNumber?: string;
     menuBgColor?: string;
     accentTheme?: AccentTheme;
+    businessType?: BusinessActivityType;
   }
 ): Promise<{ restaurant: Restaurant }> {
   return apiRequest(
@@ -472,6 +473,7 @@ export function updateRestaurant(
   payload: Partial<{
     name: string;
     nameEn: string;
+    businessType: BusinessActivityType;
     tagline: string;
     phone: string;
     whatsappNumber: string;
@@ -826,8 +828,8 @@ export function releaseTableEarly(token: string, id: string): Promise<{ table: R
 
 export function testNetworkPrinter(
   token: string,
-  payload: { ipAddress: string; port: number }
-): Promise<{ ok: boolean; ip: string; port: number; latencyMs: number }> {
+  payload: { restaurantId?: string; ipAddress: string; port: number }
+): Promise<{ ok: boolean; ip: string; port: number; latencyMs: number; reason?: string }> {
   return apiRequest(
     '/api/printers/tcp-test',
     {
@@ -913,12 +915,35 @@ export function pollPrinterBridge(pairingToken: string): Promise<{
 
 export function ackPrinterBridgeJob(
   pairingToken: string,
-  jobId: string
-): Promise<{ ok: boolean; jobId: string }> {
+  jobId: string,
+  extras?: { status?: 'sent' | 'printed' | 'failed'; errorReason?: string; target?: string }
+): Promise<{ ok: boolean; jobId: string; status?: string }> {
   return apiRequest('/api/printers/bridge/ack', {
     method: 'POST',
-    body: JSON.stringify({ token: pairingToken, jobId }),
+    body: JSON.stringify({ token: pairingToken, jobId, ...extras }),
   });
+}
+
+export function listPrintJobs(
+  token: string,
+  restaurantId: string
+): Promise<{ jobs: CloudPrintJob[] }> {
+  return apiRequest(
+    `/api/printers/jobs?restaurantId=${encodeURIComponent(restaurantId)}`,
+    {},
+    token
+  );
+}
+
+export function reprintPrintJob(
+  token: string,
+  jobId: string
+): Promise<{ ok: boolean; job: CloudPrintJob }> {
+  return apiRequest(
+    `/api/printers/jobs/${encodeURIComponent(jobId)}/reprint`,
+    { method: 'POST' },
+    token
+  );
 }
 
 export function queueOrderDepartmentPrint(

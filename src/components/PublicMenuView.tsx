@@ -48,6 +48,7 @@ import {
   submitTableReservation,
 } from '../lib/api';
 import { downloadReservationPdf } from '../lib/pdfExport';
+import { getBusinessLocale } from '../lib/businessLabels';
 import { FREE_TRIAL_LIMITS } from '../types';
 import type {
   AccentTheme,
@@ -663,10 +664,11 @@ export function PublicMenuView({
     try {
       const res = await remindPublicOrder(restaurant.slug, ord.id, { phone: ord.customerPhone });
       upsertSavedOrder(res.order);
+      const b = getBusinessLocale(restaurant.businessType);
       setDrawerRemindMsg(
         isAr
-          ? `تم إرسال تذكير الطلب #${ord.orderNumber} إلى لوحة تحكم المطعم.`
-          : `Reminder sent for #${ord.orderNumber}.`
+          ? `${b.publicReminderSentAr} (#${ord.orderNumber})`
+          : `${b.publicReminderSentEn} (#${ord.orderNumber})`
       );
     } catch (err) {
       setDrawerRemindMsg(err instanceof Error ? err.message : 'تعذر إرسال التذكير.');
@@ -728,11 +730,8 @@ export function PublicMenuView({
       setReviewName('');
       setReviewRating(5);
       setReviewComment('');
-      setReviewSuccess(
-        isAr
-          ? 'شكراً لك! تم نشر تقييمك وإرساله مباشرة إلى إدارة المطعم.'
-          : 'Thank you! Your review has been published and sent to the restaurant.'
-      );
+      const b = getBusinessLocale(restaurant.businessType);
+      setReviewSuccess(isAr ? b.publicReviewSuccessAr : b.publicReviewSuccessEn);
     } catch (err) {
       setReviewError(err instanceof Error ? err.message : 'تعذر إرسال التقييم.');
     } finally {
@@ -753,11 +752,8 @@ export function PublicMenuView({
       });
       setQuestionName('');
       setQuestionText('');
-      setQuestionSuccess(
-        isAr
-          ? 'تم إرسال سؤالك إلى لوحة تحكم المطعم بنجاح، وسيظهر هنا مع الإجابة فور ردّ المطعم.'
-          : 'Your question was sent to the restaurant dashboard and will appear here once answered.'
-      );
+      const b = getBusinessLocale(restaurant.businessType);
+      setQuestionSuccess(isAr ? b.publicAskSuccessAr : b.publicAskSuccessEn);
     } catch (err) {
       setQuestionError(err instanceof Error ? err.message : 'تعذر إرسال السؤال.');
     } finally {
@@ -776,17 +772,18 @@ export function PublicMenuView({
   if (error || !restaurant) {
     return (
       <div className="min-h-screen bg-[#090807] flex flex-col items-center justify-center p-6 text-center space-y-3">
-        <UtensilsCrossed className="w-9 h-9 text-[#D4AF6A]/70" />
-        <p className="text-lg text-[#F5EFE6]">{error || (isAr ? 'القائمة غير متوفرة حالياً' : 'Menu not found')}</p>
+        <ShoppingBag className="w-9 h-9 text-[#D4AF6A]/70" />
+        <p className="text-lg text-[#F5EFE6]">{error || (isAr ? 'الصفحة غير متوفرة حالياً' : 'Catalog not found')}</p>
         <p className="text-xs text-[#A89D8D]">
           {isAr
-            ? 'يرجى التأكد من رابط المنيو أو مسح رمز QR الخاص بالمطعم.'
-            : 'Please check the menu link or scan the restaurant QR code again.'}
+            ? 'يرجى التأكد من الرابط أو مسح رمز QR مرة أخرى.'
+            : 'Please check the link or scan the QR code again.'}
         </p>
       </div>
     );
   }
 
+  const biz = getBusinessLocale(restaurant.businessType);
   const chosenTable = tables.find((t) => t.id === selectedTableId) || null;
   const waDigits = cleanPhoneForWa(restaurant.whatsappNumber || restaurant.phone);
   const social = restaurant.socialLinks || {};
@@ -815,9 +812,10 @@ export function PublicMenuView({
       : 0;
 
   const allowedFulfillmentOptions = [
-    restaurant.allowPickup !== false && { id: 'pickup' as const, ar: 'استلام من المطعم', en: 'Pickup' },
-    restaurant.allowDelivery !== false && { id: 'delivery' as const, ar: 'توصيل للموقع', en: 'Delivery' },
-    restaurant.allowDineIn !== false && { id: 'dine_in' as const, ar: 'على الطاولة', en: 'Dine-In' },
+    restaurant.allowPickup !== false && { id: 'pickup' as const, ar: biz.pickupLabelAr, en: biz.pickupLabelEn },
+    restaurant.allowDelivery !== false && { id: 'delivery' as const, ar: biz.deliveryLabelAr, en: biz.deliveryLabelEn },
+    restaurant.allowDineIn !== false &&
+      biz.isFoodBusiness && { id: 'dine_in' as const, ar: biz.inBranchLabelAr, en: biz.inBranchLabelEn },
   ].filter(Boolean) as { id: FulfillmentType; ar: string; en: string }[];
 
   return (
@@ -825,11 +823,15 @@ export function PublicMenuView({
       className={`min-h-screen pb-28 transition-colors overflow-x-hidden ${isLight ? 'text-neutral-900' : 'text-[#F5EFE6]'}`}
       style={{ backgroundColor: bgHex }}
     >
-      {/* Top restaurant bar & order tracking */}
+      {/* Top bar & order tracking */}
       <div className={`border-b backdrop-blur-sm no-print ${topBarClass}`}>
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
           <div className={`inline-flex items-center gap-2 text-xs font-bold truncate ${subText}`}>
-            <UtensilsCrossed className={`w-4 h-4 shrink-0 ${theme.text}`} />
+            {biz.isFoodBusiness ? (
+              <UtensilsCrossed className={`w-4 h-4 shrink-0 ${theme.text}`} />
+            ) : (
+              <ShoppingBag className={`w-4 h-4 shrink-0 ${theme.text}`} />
+            )}
             <span className="truncate">{isAr ? restaurant.name : restaurant.nameEn || restaurant.name}</span>
           </div>
 
@@ -897,8 +899,8 @@ export function PublicMenuView({
             />
             <div className="space-y-1.5 pt-1">
               <div className={`flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs ${subText}`} style={customDescStyle}>
-                <span>Menu Plus Digital Dining</span>
-                {tableParam && (
+                <span>{biz.publicHeaderBadgeEn}</span>
+                {tableParam && biz.isFoodBusiness && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className={`font-semibold ${theme.text}`} style={customPriceStyle}>
@@ -924,8 +926,8 @@ export function PublicMenuView({
             </div>
           </div>
 
-          {/* Primary Switch: Menu vs Reserve Table */}
-          {!menuLimited && (
+          {/* Primary Switch: Catalog/Menu vs Bookings (hidden when sector has no bookings) */}
+          {!menuLimited && biz.showBookingsTab && (
             <div className={`inline-flex p-1 rounded-xl border shrink-0 ${surfaceCard}`}>
               <button
                 type="button"
@@ -934,7 +936,7 @@ export function PublicMenuView({
                   sectionMode === 'menu' ? theme.primary : `${subText} hover:opacity-80`
                 }`}
               >
-                {isAr ? 'قائمة الطعام والطلب' : 'Menu & Order'}
+                {isAr ? biz.publicPrimarySwitchAr : biz.publicPrimarySwitchEn}
               </button>
               <button
                 type="button"
@@ -943,7 +945,9 @@ export function PublicMenuView({
                   sectionMode === 'tables' ? theme.primary : `${subText} hover:opacity-80`
                 }`}
               >
-                {isAr ? `حجز طاولة (${tables.filter((t) => t.status === 'available').length})` : 'Reserve Table'}
+                {isAr
+                  ? `${biz.publicBookingSwitchAr} (${tables.filter((t) => t.status === 'available').length})`
+                  : biz.publicBookingSwitchEn}
               </button>
             </div>
           )}
@@ -958,7 +962,7 @@ export function PublicMenuView({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={isAr ? 'ابحث عن طبق...' : 'Search dishes...'}
+                placeholder={isAr ? biz.publicSearchPlaceholderAr : biz.publicSearchPlaceholderEn}
                 className={`w-full border rounded-lg pr-10 pl-3 py-2 text-sm focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
               />
             </div>
@@ -1667,8 +1671,8 @@ export function PublicMenuView({
             </h3>
             <p className="text-xs text-[#A89D8D] mb-5">
               {isAr
-                ? 'اختر طريقة الاستلام المناسبة ليتم إشعار المطعم وإصدار فاتورتك فوراً.'
-                : 'Select fulfillment method to notify the kitchen and generate your receipt.'}
+                ? `اختر طريقة الاستلام المناسبة ليتم إشعار ${biz.entitySingularAr} وإصدار فاتورتك فوراً.`
+                : `Select fulfillment method to notify ${biz.entitySingularEn.toLowerCase()} and generate your receipt.`}
             </p>
 
             <form onSubmit={handlePlaceOrder} className="space-y-4">
@@ -2189,12 +2193,10 @@ export function PublicMenuView({
                   <div>
                     <h2 className="text-base font-bold flex items-center gap-2" style={customTextStyle}>
                       <Star className={`w-4 h-4 fill-current ${theme.text}`} />
-                      <span>{isAr ? 'تقييمات وآراء العملاء' : 'Customer Reviews & Ratings'}</span>
+                      <span>{isAr ? biz.publicReviewsTitleAr : biz.publicReviewsTitleEn}</span>
                     </h2>
                     <p className={`text-xs mt-0.5 ${subText}`} style={customDescStyle}>
-                      {isAr
-                        ? 'شارك تجربتك حول جودة الطعام والخدمة ليصل رأيك مباشرة لإدارة المطعم.'
-                        : 'Share your dining experience directly with the restaurant team.'}
+                      {isAr ? biz.publicReviewsSubtitleAr : biz.publicReviewsSubtitleEn}
                     </p>
                   </div>
                   {reviews.length > 0 && (
@@ -2249,7 +2251,7 @@ export function PublicMenuView({
                   </div>
                 ) : (
                   <p className={`text-xs py-2 ${subText}`}>
-                    {isAr ? 'كن أول من يضيف تقييمه لهذا المطعم.' : 'Be the first to review this restaurant.'}
+                    {isAr ? biz.publicReviewsEmptyAr : biz.publicReviewsEmptyEn}
                   </p>
                 )}
 
@@ -2299,7 +2301,7 @@ export function PublicMenuView({
                       minLength={3}
                       value={reviewComment}
                       onChange={(e) => setReviewComment(e.target.value)}
-                      placeholder={isAr ? 'اكتب رأيك في الأكل والخدمة...' : 'Write your comment about food & service...'}
+                      placeholder={isAr ? biz.publicReviewCommentPlaceholderAr : biz.publicReviewCommentPlaceholderEn}
                       className={`w-full border rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
                     />
                     {reviewError && <div className="text-xs text-rose-400 font-semibold">{reviewError}</div>}
@@ -2328,12 +2330,10 @@ export function PublicMenuView({
                 <div>
                   <h2 className="text-base font-bold flex items-center gap-2" style={customTextStyle}>
                     <HelpCircle className={`w-4 h-4 ${theme.text}`} />
-                    <span>{isAr ? 'أسئلة شائعة حول الأكل' : 'Food FAQs & Dish Questions'}</span>
+                    <span>{isAr ? biz.publicFaqTitleAr : biz.publicFaqTitleEn}</span>
                   </h2>
                   <p className={`text-xs mt-0.5 ${subText}`} style={customDescStyle}>
-                    {isAr
-                      ? 'إجابات حول المكونات والحلال والحساسية، أو أرسل سؤالك مباشرة للمطبخ.'
-                      : 'Answers about ingredients, dietary options, or ask the kitchen directly.'}
+                    {isAr ? biz.publicFaqSubtitleAr : biz.publicFaqSubtitleEn}
                   </p>
                 </div>
 
@@ -2367,16 +2367,14 @@ export function PublicMenuView({
                   </div>
                 ) : (
                   <p className={`text-xs py-2 ${subText}`}>
-                    {isAr
-                      ? 'لديك استفسار عن مكوّن أو طبق معين؟ أرسل سؤالك أدناه وسيرد عليك المطعم.'
-                      : 'Have a question about any dish or ingredient? Ask below!'}
+                    {isAr ? biz.publicFaqEmptyAr : biz.publicFaqEmptyEn}
                   </p>
                 )}
 
                 {allowFoodQuestions && (
                   <form onSubmit={handleSubmitFoodQuestion} className={`pt-4 border-t space-y-3 ${borderLine}`}>
                     <div className="text-xs font-bold" style={customTextStyle}>
-                      {isAr ? 'هل لديك سؤال حول الأكل؟ اسأل المطعم' : 'Ask About Our Food'}
+                      {isAr ? biz.publicAskTitleAr : biz.publicAskTitleEn}
                     </div>
                     <input
                       type="text"
@@ -2393,11 +2391,7 @@ export function PublicMenuView({
                       minLength={4}
                       value={questionText}
                       onChange={(e) => setQuestionText(e.target.value)}
-                      placeholder={
-                        isAr
-                          ? 'مثال: هل تتوفر خيارات خالية من الغلوتين أو المكسرات؟'
-                          : 'e.g. Do you offer gluten-free or nut-free options?'
-                      }
+                      placeholder={isAr ? biz.publicAskPlaceholderAr : biz.publicAskPlaceholderEn}
                       className={`w-full border rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#D4AF6A] ${inputSurface}`}
                     />
                     {questionError && <div className="text-xs text-rose-400 font-semibold">{questionError}</div>}
@@ -2412,8 +2406,8 @@ export function PublicMenuView({
                           ? 'جاري إرسال السؤال...'
                           : 'Sending question...'
                         : isAr
-                        ? 'إرسال السؤال للمطعم'
-                        : 'Send Food Question'}
+                        ? biz.publicAskButtonAr
+                        : biz.publicAskButtonEn}
                     </button>
                   </form>
                 )}

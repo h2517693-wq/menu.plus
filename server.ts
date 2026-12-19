@@ -540,7 +540,9 @@ function queueKitchenDepartmentPrintJobs(
       escposBase64,
       departmentItems: matchedItems,
       orderMeta,
-      status: 'pending',
+      status: 'queued',
+      target: dept.ipAddress ? `${dept.ipAddress}:${dept.port || 9100}` : dept.printerName || dept.name,
+      attempts: 0,
       createdAt: new Date().toISOString(),
     };
     draft.printJobs.push(job);
@@ -867,7 +869,7 @@ function sanitizeBusinessActivity(val: unknown): BusinessActivityType {
   if (typeof val === 'string' && BUSINESS_ACTIVITIES.some((b) => b.id === val)) {
     return val as BusinessActivityType;
   }
-  return 'restaurant';
+  return 'general_business';
 }
 
 function toPublicUser(u: {
@@ -4110,7 +4112,10 @@ async function startServer(): Promise<void> {
     }
 
     const ownerUser = db.users.find((u) => u.id === req.auth!.sub);
-    const starter = createStarterRestaurantData(req.auth!.sub, name, nameEn, whatsappNumber, 'restaurant', {
+    const chosenBusinessType = req.body?.businessType
+      ? sanitizeBusinessActivity(req.body.businessType)
+      : ownerUser?.businessType || 'general_business';
+    const starter = createStarterRestaurantData(req.auth!.sub, name, nameEn, whatsappNumber, chosenBusinessType, {
       ownerFirebaseUid: ownerUser?.firebaseUid || fbSess?.firebaseUid,
       needsProfileSetup: false,
     });
@@ -4172,6 +4177,10 @@ async function startServer(): Promise<void> {
 
     const name = req.body?.name !== undefined ? sanitizeString(req.body.name, 80) : target.name;
     const nameEn = req.body?.nameEn !== undefined ? sanitizeString(req.body.nameEn, 80) : target.nameEn;
+    const nextBusinessType =
+      req.body?.businessType !== undefined
+        ? sanitizeBusinessActivity(req.body.businessType)
+        : target.businessType;
     const tagline = req.body?.tagline !== undefined ? sanitizeString(req.body.tagline, 160) : target.tagline;
     const phone = req.body?.phone !== undefined ? sanitizeString(req.body.phone, 32) : target.phone;
     const whatsappNumber =
@@ -4626,6 +4635,13 @@ async function startServer(): Promise<void> {
       r.needsProfileSetup = false;
       r.name = name;
       r.nameEn = nameEn || name;
+      if (nextBusinessType) {
+        r.businessType = nextBusinessType;
+        if (r.ownerId === req.auth!.sub) {
+          const ownerDraft = draft.users.find((u) => u.id === req.auth!.sub);
+          if (ownerDraft) ownerDraft.businessType = nextBusinessType;
+        }
+      }
       r.tagline = tagline;
       r.phone = phone;
       r.whatsappNumber = whatsappNumber;
@@ -5947,26 +5963,35 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const result = await new Promise<{ ok: boolean; latencyMs: number; error?: string }>((resolve) => {
+    const result = await new Promise<{ ok: boolean; latencyMs: number; reason?: string; error?: string }>((resolve) => {
       const started = Date.now();
       const socket = new net.Socket();
       let settled = false;
-      const done = (ok: boolean, error?: string) => {
+      const done = (ok: boolean, reason?: string, error?: string) => {
         if (settled) return;
         settled = true;
         socket.destroy();
-        resolve({ ok, latencyMs: Date.now() - started, error });
+        resolve({ ok, latencyMs: Date.now() - started, reason, error });
       };
       socket.setTimeout(2200);
       socket.connect(port, ip, () => done(true));
-      socket.on('timeout', () => done(false, 'انتهت مهلة الاتصال بمنفذ الطابعة.'));
-      socket.on('error', (err) => done(false, err.message || 'تعذر الوصول إلى الطابعة على الشبكة.'));
+      socket.on('timeout', () => done(false, 'Timeout', 'انتهت مهلة الاتصال بمنفذ الطابعة.'));
+      socket.on('error', (err) => {
+        const msg = err.message || 'تعذر الوصول إلى الطابعة على الشبكة.';
+        const reason = /ECONNREFUSED/i.test(msg)
+          ? 'Connection Refused'
+          : /ETIMEDOUT|timeout/i.test(msg)
+          ? 'Timeout'
+          : 'Unreachable';
+        done(false, reason, msg);
+      });
     });
 
     if (!result.ok) {
       res.status(502).json({
         ok: false,
-        error: `تعذر الوصول مباشرة إلى ${ip}:${port} من السيرفر السحابي. استخدم أداة الربط المحلية (Print Bridge) على جهاز الكاشير للطباعة التلقائية داخل شبكتك.`,
+        reason: result.reason || 'Timeout',
+        error: `تعذر الوصول مباشرة إلى ${ip}:${port} (${result.reason || 'Timeout'}). استخدم أداة الربط المحلية (Print Bridge) على جهاز الكاشير للطباعة داخل شبكتك.`,
         details: result.error,
       });
       return;
@@ -6148,7 +6173,9 @@ async function startServer(): Promise<void> {
         escposBase64 || Buffer.from(`\x1b@\n${receiptText}\n\n\n\x1d\x56\x42\x00`, 'utf8').toString('base64'),
       departmentItems: rawDeptItems,
       orderMeta: rawOrderMeta,
-      status: 'pending',
+      status: 'queued',
+      target: ipAddress ? `${ipAddress}:${port}` : printerName,
+      attempts: 0,
       createdAt: new Date().toISOString(),
     };
 
@@ -6267,12 +6294,27 @@ async function startServer(): Promise<void> {
       return;
     }
     const pendingJobs = (db.printJobs || []).filter(
-      (j) => j.restaurantId === rest.id && j.status === 'pending'
+      (j) =>
+        j.restaurantId === rest.id &&
+        (j.status === 'pending' || j.status === 'queued')
     );
     const recentJobs = (db.printJobs || [])
       .filter((j) => j.restaurantId === rest.id)
-      .slice(-15)
+      .slice(-30)
       .reverse();
+
+    if (pendingJobs.length > 0) {
+      const nowIso = new Date().toISOString();
+      const pendingIds = new Set(pendingJobs.map((j) => j.id));
+      void mutateDb((draft) => {
+        for (const pj of draft.printJobs || []) {
+          if (pj.restaurantId === rest.id && pendingIds.has(pj.id)) {
+            pj.sentAt = nowIso;
+            pj.attempts = (pj.attempts || 0) + 1;
+          }
+        }
+      });
+    }
 
     res.json({
       restaurant: {
@@ -6289,10 +6331,74 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Acknowledge Cloud Print Job Completion
+  // Tenant-isolated print job history endpoint for Dashboard Logs
+  app.get('/api/printers/jobs', requireAuth, (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.query?.restaurantId, 60);
+    const db = readDb();
+    const rest = db.restaurants.find(
+      (r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest) {
+      res.status(403).json({ error: 'غير مصرح لك بعرض سجل طباعة هذا المطعم.' });
+      return;
+    }
+    const jobs = (db.printJobs || [])
+      .filter((j) => j.restaurantId === rest.id)
+      .slice(-40)
+      .reverse();
+    res.json({ jobs });
+  });
+
+  // Reprint a specific department print job (tenant-isolated)
+  app.post('/api/printers/jobs/:jobId/reprint', requireAuth, async (req: AuthedRequest, res) => {
+    const jobId = sanitizeString(req.params.jobId, 80);
+    const db = readDb();
+    const existing = (db.printJobs || []).find((j) => j.id === jobId);
+    if (!existing) {
+      res.status(404).json({ error: 'مهمة الطباعة غير موجودة.' });
+      return;
+    }
+    const rest = db.restaurants.find(
+      (r) => r.id === existing.restaurantId && canManageRestaurant(db, r, req.auth!.sub)
+    );
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageOrders')) {
+      res.status(403).json({ error: 'غير مصرح لك بإعادة طباعة هذه المهمة.' });
+      return;
+    }
+    const cloned: CloudPrintJob = {
+      ...existing,
+      id: `job_${crypto.randomUUID().slice(0, 10)}`,
+      status: 'queued',
+      errorReason: undefined,
+      sentAt: undefined,
+      printedAt: undefined,
+      failedAt: undefined,
+      attempts: 0,
+      target: existing.ipAddress
+        ? `${existing.ipAddress}:${existing.port || 9100}`
+        : existing.printerName || existing.departmentName || 'Printer',
+      createdAt: new Date().toISOString(),
+    };
+    await mutateDb((draft) => {
+      if (!Array.isArray(draft.printJobs)) draft.printJobs = [];
+      draft.printJobs.push(cloned);
+      if (draft.printJobs.length > 300) {
+        draft.printJobs = draft.printJobs.slice(-300);
+      }
+    });
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ ok: true, job: cloned });
+  });
+
+  // Acknowledge Cloud Print Job Status (sent / printed / failed + errorReason)
   app.post('/api/printers/bridge/ack', async (req, res) => {
     const token = sanitizeString(req.body?.token, 120);
     const jobId = sanitizeString(req.body?.jobId, 80);
+    const rawStatus = sanitizeString(req.body?.status, 16);
+    const ackStatus: 'sent' | 'printed' | 'failed' =
+      rawStatus === 'failed' || rawStatus === 'sent' ? rawStatus : 'printed';
+    const errorReason = sanitizeString(req.body?.errorReason, 320) || undefined;
+    const targetStr = sanitizeString(req.body?.target, 120) || undefined;
     if (!token || !jobId) {
       res.status(400).json({ error: 'رمز الربط ومعرف المهمة مطلوبان.' });
       return;
@@ -6312,18 +6418,28 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     await mutateDb((draft) => {
       const target = (draft.printJobs || []).find(
         (j) => j.id === jobId && j.restaurantId === rest.id
       );
       if (target) {
-        target.status = 'printed';
-        target.printedAt = new Date().toISOString();
+        target.status = ackStatus;
+        if (targetStr) target.target = targetStr;
+        if (ackStatus === 'printed') {
+          target.printedAt = nowIso;
+          target.errorReason = undefined;
+        } else if (ackStatus === 'failed') {
+          target.failedAt = nowIso;
+          target.errorReason = errorReason || 'Print failed';
+        } else if (ackStatus === 'sent') {
+          target.sentAt = nowIso;
+        }
       }
     });
 
     scheduleCloudSyncForUser(rest.ownerId);
-    res.json({ ok: true, jobId });
+    res.json({ ok: true, jobId, status: ackStatus });
   });
 
   // Orders Status & Delivery Tracking Update (Owner / Supervisor — cancellation requires platform cancellationCode)
@@ -9002,7 +9118,7 @@ async function startServer(): Promise<void> {
       'Content-Disposition',
       `attachment; filename="MenuPlus-POS-Bridge-${rest.slug || rest.id}.bat"`
     );
-    res.send(script);
+    res.send(script.replace(/\r?\n/g, '\r\n'));
   });
 
   app.get('/api/pos/export', requireAuth, async (req: AuthedRequest, res) => {
@@ -10352,7 +10468,7 @@ async function startServer(): Promise<void> {
         };
       });
     const pendingPrintJobs = (db.printJobs || [])
-      .filter((j) => j.restaurantId === rest.id && j.status === 'pending')
+      .filter((j) => j.restaurantId === rest.id && (j.status === 'pending' || j.status === 'queued'))
       .slice(-40);
     res.json({
       restaurantId: rest.id,
@@ -10376,17 +10492,31 @@ async function startServer(): Promise<void> {
       : req.body?.printJobId
       ? [sanitizeString(req.body.printJobId, 60)]
       : [];
-    if (logIds.length === 0 && printJobIds.length === 0) {
-      res.status(400).json({ error: 'Missing logIds or printJobIds.' });
+    const failedPrintJobs: Array<{ id: string; errorReason?: string; target?: string }> = Array.isArray(
+      req.body?.failedPrintJobs
+    )
+      ? req.body.failedPrintJobs
+          .filter((x: unknown) => x && typeof x === 'object')
+          .map((x: Record<string, unknown>) => ({
+            id: sanitizeString(x.id, 60),
+            errorReason: sanitizeString(x.errorReason, 320) || 'Print failed',
+            target: sanitizeString(x.target, 120) || undefined,
+          }))
+          .filter((x: { id: string; errorReason?: string; target?: string }) => Boolean(x.id))
+      : [];
+    if (logIds.length === 0 && printJobIds.length === 0 && failedPrintJobs.length === 0) {
+      res.status(400).json({ error: 'Missing logIds, printJobIds, or failedPrintJobs.' });
       return;
     }
 
     const now = new Date().toISOString();
     const ackLogSet = new Set(logIds);
     const ackPrintSet = new Set(printJobIds);
+    const failedMap = new Map(failedPrintJobs.map((f) => [f.id, f]));
     const result = await mutateDb((draft) => {
       let ackedLogs = 0;
       let ackedPrints = 0;
+      let failedPrints = 0;
       for (const lg of draft.posLogs || []) {
         if (lg.restaurantId === rest.id && ackLogSet.has(lg.id)) {
           lg.status = 'success';
@@ -10403,20 +10533,30 @@ async function startServer(): Promise<void> {
         if (pj.restaurantId === rest.id && ackPrintSet.has(pj.id)) {
           pj.status = 'printed';
           pj.printedAt = now;
+          pj.errorReason = undefined;
           ackedPrints += 1;
+        } else if (pj.restaurantId === rest.id && failedMap.has(pj.id)) {
+          const info = failedMap.get(pj.id)!;
+          pj.status = 'failed';
+          pj.failedAt = now;
+          pj.errorReason = info.errorReason || 'Print failed';
+          if (info.target) pj.target = info.target;
+          pj.attempts = (pj.attempts || 0) + 1;
+          failedPrints += 1;
         }
       }
       const rDraft = draft.restaurants.find((r) => r.id === rest.id);
       if (rDraft?.posConfig && (ackedLogs > 0 || ackedPrints > 0)) {
         rDraft.posConfig.lastSyncAt = now;
       }
-      return { ackedLogs, ackedPrints };
+      return { ackedLogs, ackedPrints, failedPrints };
     });
 
     res.json({
       ok: true,
       ackedCount: result.ackedLogs,
       ackedPrintJobsCount: result.ackedPrints,
+      failedPrintJobsCount: result.failedPrints,
     });
   });
 

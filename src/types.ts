@@ -125,21 +125,63 @@ export type BusinessActivityType =
   | 'fast_food'
   | 'grill_steakhouse'
   | 'seafood'
-  | 'hotel_lounge';
+  | 'hotel_lounge'
+  | 'roastery_coffee'
+  | 'perfume_shop'
+  | 'gym_fitness'
+  | 'salon_barber'
+  | 'spa_massage'
+  | 'ecommerce_store'
+  | 'fashion_clothing'
+  | 'shoes_accessories'
+  | 'jewelry_watches'
+  | 'electronics_mobiles'
+  | 'organic_health'
+  | 'pharmacy_care'
+  | 'clinic_medical'
+  | 'car_rental'
+  | 'car_wash'
+  | 'bookstore_stationery'
+  | 'toys_games'
+  | 'pet_store'
+  | 'home_services'
+  | 'general_business';
 
 export const BUSINESS_ACTIVITIES: ReadonlyArray<{
   id: BusinessActivityType;
   labelAr: string;
   labelEn: string;
+  groupAr: string;
+  groupEn: string;
 }> = [
-  { id: 'restaurant', labelAr: 'مطعم', labelEn: 'Restaurant' },
-  { id: 'cafe', labelAr: 'كافيه / مقهى', labelEn: 'Café & Coffee Shop' },
-  { id: 'fast_food', labelAr: 'وجبات سريعة وبرغر', labelEn: 'Fast Food & Burgers' },
-  { id: 'grill_steakhouse', labelAr: 'مشويات وستيك هاوس', labelEn: 'Grill & Steakhouse' },
-  { id: 'bakery_sweets', labelAr: 'مخبز وحلويات', labelEn: 'Bakery & Patisserie' },
-  { id: 'cloud_kitchen', labelAr: 'مطبخ سحابي', labelEn: 'Cloud Kitchen' },
-  { id: 'seafood', labelAr: 'مأكولات بحرية', labelEn: 'Seafood Restaurant' },
-  { id: 'hotel_lounge', labelAr: 'فندق / لاونج ضيافة', labelEn: 'Hotel & Lounge' },
+  { id: 'restaurant', labelAr: 'مطعم', labelEn: 'Restaurant', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'cafe', labelAr: 'كافيه / مقهى', labelEn: 'Café & Coffee Shop', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'fast_food', labelAr: 'وجبات سريعة وبرغر', labelEn: 'Fast Food & Burgers', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'grill_steakhouse', labelAr: 'مشويات وستيك هاوس', labelEn: 'Grill & Steakhouse', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'bakery_sweets', labelAr: 'مخبز وحلويات', labelEn: 'Bakery & Patisserie', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'roastery_coffee', labelAr: 'محمصة وقهوة مختصة', labelEn: 'Roastery & Specialty Coffee', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'cloud_kitchen', labelAr: 'مطبخ سحابي', labelEn: 'Cloud Kitchen', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'seafood', labelAr: 'مأكولات بحرية', labelEn: 'Seafood Restaurant', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'hotel_lounge', labelAr: 'فندق / ضيافة ولاونج', labelEn: 'Hotel & Hospitality', groupAr: 'الأغذية والضيافة', groupEn: 'Food & Hospitality' },
+  { id: 'perfume_shop', labelAr: 'محل عطور وبخور', labelEn: 'Perfume & Fragrance Store', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'ecommerce_store', labelAr: 'متجر إلكتروني', labelEn: 'E-Commerce Store', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'fashion_clothing', labelAr: 'أزياء وملابس', labelEn: 'Fashion & Clothing', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'shoes_accessories', labelAr: 'أحذية وإكسسوارات', labelEn: 'Shoes & Accessories', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'jewelry_watches', labelAr: 'مجوهرات وساعات', labelEn: 'Jewelry & Watches', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'electronics_mobiles', labelAr: 'إلكترونيات وموبايلات', labelEn: 'Electronics & Mobiles', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'organic_health', labelAr: 'متجر عضوي وصحي', labelEn: 'Organic & Health Store', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'bookstore_stationery', labelAr: 'مكتبة وقرطاسية', labelEn: 'Bookstore & Stationery', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'toys_games', labelAr: 'متجر ألعاب', labelEn: 'Toys & Games Store', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'pet_store', labelAr: 'متجر حيوانات أليفة', labelEn: 'Pet Store & Supplies', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'gym_fitness', labelAr: 'نادي رياضي / جيم', labelEn: 'Gym & Fitness Club', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },
+  { id: 'salon_barber', labelAr: 'صالون تجميل وحلاقة', labelEn: 'Beauty Salon & Barbershop', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },
+  { id: 'spa_massage', labelAr: 'سبا ومساج', labelEn: 'Spa & Massage Center', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },
+  { id: 'pharmacy_care', labelAr: 'صيدلية / عناية شخصية', labelEn: 'Pharmacy & Personal Care', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },
+  { id: 'clinic_medical', labelAr: 'عيادة / مركز طبي', labelEn: 'Clinic & Medical Center', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },
+  { id: 'car_rental', labelAr: 'تأجير سيارات', labelEn: 'Car Rental', groupAr: 'السيارات والخدمات', groupEn: 'Automotive & Services' },
+  { id: 'car_wash', labelAr: 'مغسلة سيارات', labelEn: 'Car Wash & Detailing', groupAr: 'السيارات والخدمات', groupEn: 'Automotive & Services' },
+  { id: 'home_services', labelAr: 'خدمات منزلية وصيانة', labelEn: 'Home Services & Maintenance', groupAr: 'السيارات والخدمات', groupEn: 'Automotive & Services' },
+  { id: 'general_business', labelAr: 'نشاط تجاري عام', labelEn: 'General Business', groupAr: 'عام', groupEn: 'General' },
 ];
 
 export { COUNTRY_DIAL_CODES, type CountryDialCode } from './data/countryDialCodes.ts';
@@ -326,9 +368,14 @@ export interface CloudPrintJob {
   escposBase64: string;
   departmentItems?: OrderItemSnapshot[];
   orderMeta?: CloudPrintJobOrderMeta;
-  status: 'pending' | 'printed';
+  status: 'queued' | 'pending' | 'sent' | 'printed' | 'failed';
+  target?: string;
+  errorReason?: string;
+  attempts?: number;
   createdAt: string;
+  sentAt?: string;
   printedAt?: string;
+  failedAt?: string;
 }
 
 export type OrderAcceptanceMode = 'manual' | 'auto';
