@@ -200,6 +200,9 @@ function buildServerReceiptData(
     ...(showPrices
       ? [
           `SUBTOTAL: ${restaurant.currency}${order.subtotal.toFixed(2)}`,
+          ...(order.totalDiscount > 0
+            ? [`DISCOUNT: -${restaurant.currency}${order.totalDiscount.toFixed(2)}`]
+            : []),
           ...(order.fulfillmentType === 'delivery'
             ? [
                 order.deliveryFee > 0
@@ -239,27 +242,72 @@ function buildServerReceiptData(
   };
 }
 
+function resolveCashierPrintMode(printer?: Partial<PrinterConfig>): 'auto_on_accept' | 'manual_click' {
+  if (printer?.cashierPrintMode === 'manual_click') return 'manual_click';
+  if (printer?.cashierPrintMode === 'auto_on_accept') return 'auto_on_accept';
+  if (printer?.printTrigger === 'manual') return 'manual_click';
+  return 'auto_on_accept';
+}
+
+function isCashierPrinterConfig(printer: Partial<PrinterConfig>): boolean {
+  return Boolean(printer.isPrimary) || printer.ticketMode !== 'kitchen';
+}
+
+function hasExistingCashierJobForOrder(
+  jobs: CloudPrintJob[],
+  restaurantId: string,
+  orderId: string
+): boolean {
+  const key = `cashier:${orderId}`;
+  return jobs.some(
+    (j) =>
+      j.restaurantId === restaurantId &&
+      (j.idempotencyKey === key || (j.orderId === orderId && j.isCashier === true && !j.isReprint))
+  );
+}
+
 function queueAutoPrintJobsForOrder(
   draft: DatabaseSchema,
   restaurant: Restaurant,
   order: CustomerOrder,
   event: 'on_create' | 'on_accept'
-): void {
-  if (!getRestaurantPlanCapabilities(restaurant).canUseThermalPrinter) return;
-  const registeredPrinters = (
+): CloudPrintJob[] {
+  if (!getRestaurantPlanCapabilities(restaurant).canUseThermalPrinter) return [];
+  const allConfigured = (
     Array.isArray(restaurant.printers) && restaurant.printers.length > 0
       ? restaurant.printers
       : restaurant.printerConfig
       ? [restaurant.printerConfig]
       : []
-  ).filter((p) => p.registered && p.autoPrintNewOrders);
+  ).filter((p) => p && p.registered);
 
-  if (registeredPrinters.length === 0) return;
+  if (allConfigured.length === 0) return [];
   if (!Array.isArray(draft.printJobs)) draft.printJobs = [];
 
-  for (const printer of registeredPrinters) {
-    const trigger: PrinterTriggerMode = printer.printTrigger || 'on_create';
-    if (trigger !== event) continue;
+  const createdCashierJobs: CloudPrintJob[] = [];
+  for (const printer of allConfigured) {
+    const isCashier = isCashierPrinterConfig(printer);
+    if (isCashier) {
+      // Cashier printer follows dedicated cashierPrintMode (auto_on_accept vs manual_click)
+      const cashierMode = resolveCashierPrintMode(printer);
+      if (cashierMode === 'manual_click') continue;
+      if (event !== 'on_accept') continue;
+      // Only enqueue to cloud/bridge queue for network/bridge printers (or legacy printers without explicit usb/serial/system)
+      if (
+        printer.connectionType === 'usb' ||
+        printer.connectionType === 'serial' ||
+        printer.connectionType === 'system'
+      ) {
+        continue;
+      }
+      if (hasExistingCashierJobForOrder(draft.printJobs, restaurant.id, order.id)) continue;
+    } else {
+      // Preserve existing behavior for non-cashier printers untouched
+      if (!printer.autoPrintNewOrders) continue;
+      const trigger: PrinterTriggerMode = printer.printTrigger || 'on_create';
+      if (trigger !== event) continue;
+    }
+
     if (
       Array.isArray(printer.orderTypes) &&
       printer.orderTypes.length > 0 &&
@@ -268,7 +316,9 @@ function queueAutoPrintJobsForOrder(
       continue;
     }
     const itemsMatched =
-      Array.isArray(printer.categoryIds) && printer.categoryIds.length > 0
+      isCashier
+        ? order.items.length > 0
+        : Array.isArray(printer.categoryIds) && printer.categoryIds.length > 0
         ? order.items.some((it) => it.categoryId && printer.categoryIds!.includes(it.categoryId))
         : order.items.length > 0;
     if (!itemsMatched) continue;
@@ -279,11 +329,14 @@ function queueAutoPrintJobsForOrder(
       printer,
       draft.categories.filter((c) => c.restaurantId === restaurant.id)
     );
-    draft.printJobs.push({
+    const job: CloudPrintJob = {
       id: `job_${crypto.randomUUID().slice(0, 10)}`,
       restaurantId: restaurant.id,
       printerId: printer.id || 'prt_primary',
-      printerName: printer.printerName || 'Cashier Printer',
+      printerName: printer.printerName || (isCashier ? 'Cashier Printer' : 'POS Printer'),
+      ticketMode: isCashier ? 'customer' : printer.ticketMode,
+      isCashier,
+      escposIsRaster: false,
       ipAddress: printer.ipAddress || undefined,
       port: printer.port || 9100,
       paperWidth: printer.paperWidth || '80mm',
@@ -292,13 +345,23 @@ function queueAutoPrintJobsForOrder(
       orderNumber: order.orderNumber,
       receiptText,
       escposBase64,
-      status: 'pending',
+      departmentItems: order.items,
+      orderMeta: buildOrderMetaSnapshot(order),
+      status: 'queued',
+      idempotencyKey: isCashier ? `cashier:${order.id}` : undefined,
+      target: printer.ipAddress
+        ? `${printer.ipAddress}:${printer.port || 9100}`
+        : printer.printerName || 'Cashier Printer',
+      attempts: 0,
       createdAt: new Date().toISOString(),
-    });
+    };
+    draft.printJobs.push(job);
+    if (isCashier) createdCashierJobs.push(job);
   }
-  if (draft.printJobs.length > 250) {
-    draft.printJobs = draft.printJobs.slice(-250);
+  if (draft.printJobs.length > 300) {
+    draft.printJobs = draft.printJobs.slice(-300);
   }
+  return createdCashierJobs;
 }
 
 function resolveItemKitchenDepartmentIds(
@@ -501,10 +564,16 @@ function queueKitchenDepartmentPrintJobs(
   const createdJobs: CloudPrintJob[] = [];
   for (const dept of targetDepts) {
     if (options.mode === 'auto') {
-      const alreadyAutoQueued = draft.printJobs.some(
-        (j) => j.restaurantId === restaurant.id && j.orderId === order.id && j.departmentId === dept.id
-      );
-      if (alreadyAutoQueued) continue;
+      if (dept.isCashier) {
+        if (resolveCashierPrintMode(restaurant.printerConfig) === 'manual_click') continue;
+        if (options.event !== 'on_accept') continue;
+        if (hasExistingCashierJobForOrder(draft.printJobs, restaurant.id, order.id)) continue;
+      } else {
+        const alreadyAutoQueued = draft.printJobs.some(
+          (j) => j.restaurantId === restaurant.id && j.orderId === order.id && j.departmentId === dept.id
+        );
+        if (alreadyAutoQueued) continue;
+      }
     }
 
     const matchedItems = dept.isCashier
@@ -541,6 +610,8 @@ function queueKitchenDepartmentPrintJobs(
       departmentItems: matchedItems,
       orderMeta,
       status: 'queued',
+      idempotencyKey: options.mode === 'auto' && dept.isCashier ? `cashier:${order.id}` : undefined,
+      isReprint: options.mode === 'reprint' ? true : undefined,
       target: dept.ipAddress ? `${dept.ipAddress}:${dept.port || 9100}` : dept.printerName || dept.name,
       attempts: 0,
       createdAt: new Date().toISOString(),
@@ -4433,7 +4504,13 @@ async function startServer(): Promise<void> {
         rawP.printTrigger === 'on_accept' ||
         rawP.printTrigger === 'manual'
           ? rawP.printTrigger
-          : fallback.printTrigger || 'on_create';
+          : fallback.printTrigger || 'on_accept';
+      const cashierPrintMode: 'auto_on_accept' | 'manual_click' =
+        rawP.cashierPrintMode === 'manual_click'
+          ? 'manual_click'
+          : rawP.cashierPrintMode === 'auto_on_accept'
+          ? 'auto_on_accept'
+          : fallback.cashierPrintMode || (printTrigger === 'manual' ? 'manual_click' : 'auto_on_accept');
 
       return {
         id: sanitizeString(rawP.id, 60) || fallback.id || `prt_${idx + 1}`,
@@ -4455,6 +4532,7 @@ async function startServer(): Promise<void> {
         categoryIds,
         orderTypes,
         printTrigger,
+        cashierPrintMode,
         headerNote:
           rawP.headerNote !== undefined
             ? sanitizeString(rawP.headerNote, 140)
@@ -6156,6 +6234,18 @@ async function startServer(): Promise<void> {
       req.body?.orderMeta && typeof req.body.orderMeta === 'object'
         ? (req.body.orderMeta as CloudPrintJob['orderMeta'])
         : undefined;
+    const idempotencyKey = sanitizeString(req.body?.idempotencyKey, 120) || undefined;
+    const allowDuplicate = Boolean(req.body?.allowDuplicate);
+
+    if (idempotencyKey && !allowDuplicate) {
+      const existing = (db.printJobs || []).find(
+        (j) => j.restaurantId === rest.id && j.idempotencyKey === idempotencyKey
+      );
+      if (existing) {
+        res.status(200).json({ job: existing, deduplicated: true });
+        return;
+      }
+    }
 
     const job: CloudPrintJob = {
       id: `job_${crypto.randomUUID().slice(0, 10)}`,
@@ -6179,6 +6269,8 @@ async function startServer(): Promise<void> {
       departmentItems: rawDeptItems,
       orderMeta: rawOrderMeta,
       status: 'queued',
+      idempotencyKey: allowDuplicate ? undefined : idempotencyKey,
+      isReprint: allowDuplicate ? true : undefined,
       target: ipAddress ? `${ipAddress}:${port}` : printerName,
       attempts: 0,
       createdAt: new Date().toISOString(),
@@ -6186,6 +6278,12 @@ async function startServer(): Promise<void> {
 
     await mutateDb((draft) => {
       if (!Array.isArray(draft.printJobs)) draft.printJobs = [];
+      if (idempotencyKey && !allowDuplicate) {
+        const dup = draft.printJobs.find(
+          (j) => j.restaurantId === rest.id && j.idempotencyKey === idempotencyKey
+        );
+        if (dup) return;
+      }
       draft.printJobs.push(job);
       if (draft.printJobs.length > 300) {
         draft.printJobs = draft.printJobs.slice(-300);
@@ -6314,6 +6412,7 @@ async function startServer(): Promise<void> {
       void mutateDb((draft) => {
         for (const pj of draft.printJobs || []) {
           if (pj.restaurantId === rest.id && pendingIds.has(pj.id)) {
+            pj.status = 'sent';
             pj.sentAt = nowIso;
             pj.attempts = (pj.attempts || 0) + 1;
           }
@@ -6374,6 +6473,8 @@ async function startServer(): Promise<void> {
       ...existing,
       id: `job_${crypto.randomUUID().slice(0, 10)}`,
       status: 'queued',
+      idempotencyKey: undefined,
+      isReprint: true,
       errorReason: undefined,
       sentAt: undefined,
       printedAt: undefined,
@@ -6555,7 +6656,7 @@ async function startServer(): Promise<void> {
     const updated = await mutateDb((draft) => {
       const target = draft.orders.find((o) => o.id === id)!;
       if (target.status === 'cancelled' || target.status === 'completed') {
-        return target;
+        return { order: target, queuedCashierJob: undefined as CloudPrintJob | undefined };
       }
       if (!target.invoiceNumber) {
         target.invoiceNumber = generateInvoiceNumber(rest, target);
@@ -6612,28 +6713,33 @@ async function startServer(): Promise<void> {
         }
       }
       target.updatedAt = now;
+      let queuedCashierJob: CloudPrintJob | undefined;
       if (validStatus === 'accepted') {
-        queueAutoPrintJobsForOrder(draft, rest, target, 'on_accept');
-        queueKitchenDepartmentPrintJobs(draft, rest, target, {
+        const cashierJobs = queueAutoPrintJobsForOrder(draft, rest, target, 'on_accept');
+        const deptJobs = queueKitchenDepartmentPrintJobs(draft, rest, target, {
           mode: 'auto',
           event: 'on_accept',
         });
+        queuedCashierJob = cashierJobs[0] || deptJobs.find((j) => j.isCashier);
       }
-      return target;
+      return { order: target, queuedCashierJob };
     });
+
+    const updatedOrder = updated.order;
+    const queuedCashierJob = updated.queuedCashierJob;
 
     if (validStatus) {
       const evType = validStatus === 'cancelled' ? 'order.cancelled' : 'order.status';
       void dispatchPosWebhookForOrder({
         restaurantId: rest.id,
-        order: updated,
+        order: updatedOrder,
         eventType: evType,
       })
         .then(() => {
           if (validStatus === 'accepted' || validStatus === 'completed') {
             return dispatchPosWebhookForOrder({
               restaurantId: rest.id,
-              order: updated,
+              order: updatedOrder,
               eventType: 'invoice.issued',
             });
           }
@@ -6647,13 +6753,17 @@ async function startServer(): Promise<void> {
     ) {
       void dispatchPosWebhookForOrder({
         restaurantId: rest.id,
-        order: updated,
+        order: updatedOrder,
         eventType: 'order.updated',
       }).catch(() => undefined);
     }
 
     scheduleCloudSyncForUser(rest.ownerId);
-    res.json({ order: updated });
+    res.json({
+      order: updatedOrder,
+      cashierJobQueued: Boolean(queuedCashierJob),
+      cashierPrintJobId: queuedCashierJob?.id,
+    });
   });
 
   // Reservations Status Update (Owner / Supervisor)

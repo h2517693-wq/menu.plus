@@ -160,6 +160,7 @@ import {
   type AccentTheme,
   type BillingCycle,
   type BusinessActivityType,
+  type CashierPrintMode,
   type CloudPrintJob,
   type CustomerOrder,
   type CustomerReview,
@@ -694,6 +695,16 @@ export function RestaurantDashboard({
   const [printerFontSize, setPrinterFontSize] = useState<PrinterFontSize>(
     restaurant.printerConfig?.fontSize || 'medium'
   );
+  const [cashierPrintMode, setCashierPrintMode] = useState<CashierPrintMode>(() =>
+    restaurant.printerConfig?.cashierPrintMode === 'manual_click'
+      ? 'manual_click'
+      : restaurant.printerConfig?.cashierPrintMode === 'auto_on_accept'
+      ? 'auto_on_accept'
+      : restaurant.printerConfig?.printTrigger === 'manual'
+      ? 'manual_click'
+      : 'auto_on_accept'
+  );
+  const autoPrintedCashierIdsRef = useRef<Set<string>>(new Set());
   const [printerAutoPrint, setPrinterAutoPrint] = useState(
     Boolean(restaurant.printerConfig?.autoPrintNewOrders)
   );
@@ -1058,6 +1069,15 @@ export function RestaurantDashboard({
     setPrinterConnectionType(restaurant.printerConfig?.connectionType || 'bridge');
     setPrinterPaperWidth(restaurant.printerConfig?.paperWidth || '80mm');
     setPrinterFontSize(restaurant.printerConfig?.fontSize || 'medium');
+    setCashierPrintMode(
+      restaurant.printerConfig?.cashierPrintMode === 'manual_click'
+        ? 'manual_click'
+        : restaurant.printerConfig?.cashierPrintMode === 'auto_on_accept'
+        ? 'auto_on_accept'
+        : restaurant.printerConfig?.printTrigger === 'manual'
+        ? 'manual_click'
+        : 'auto_on_accept'
+    );
     setPrinterAutoPrint(Boolean(restaurant.printerConfig?.autoPrintNewOrders));
     setPrinterAutoCut(restaurant.printerConfig?.autoCut !== false);
     setPrinterCopies(restaurant.printerConfig?.copies || 1);
@@ -2173,7 +2193,7 @@ export function RestaurantDashboard({
     }
     try {
       const draft = driverDrafts[orderId];
-      await updateOrderStatus(
+      const statusRes = await updateOrderStatus(
         token,
         orderId,
         status,
@@ -2186,7 +2206,18 @@ export function RestaurantDashboard({
           : undefined
       );
       await onRefresh(restaurant.id);
-      const hasAutoDepts = kitchenDepartments.some((d) => d.enabled !== false && d.autoPrint !== false);
+      const effectiveCashierMode: CashierPrintMode =
+        restaurant.printerConfig?.cashierPrintMode === 'manual_click'
+          ? 'manual_click'
+          : restaurant.printerConfig?.cashierPrintMode === 'auto_on_accept'
+          ? 'auto_on_accept'
+          : restaurant.printerConfig?.printTrigger === 'manual'
+          ? 'manual_click'
+          : cashierPrintMode;
+      const nonCashierAutoDepts = kitchenDepartments.filter(
+        (d) => d.enabled !== false && d.autoPrint !== false && !d.isCashier
+      );
+      const hasAutoDepts = nonCashierAutoDepts.length > 0;
       if (
         canUseThermalPrinter &&
         status === 'accepted' &&
@@ -2194,10 +2225,11 @@ export function RestaurantDashboard({
         targetOrder.status === 'pending' &&
         (restaurant.printerConfig?.registered || printersList.some((p) => p.registered) || hasAutoDepts)
       ) {
+        // Keep kitchen department auto-dispatch (IP:9100) completely untouched
         if (hasAutoDepts) {
           const autoTickets = buildDepartmentTicketsForOrder(
             targetOrder,
-            kitchenDepartments,
+            nonCashierAutoDepts,
             categories,
             items,
             lang,
@@ -2219,24 +2251,44 @@ export function RestaurantDashboard({
             ).catch(() => undefined);
           }
         }
-        if (restaurant.printerConfig?.registered || printersList.some((p) => p.registered)) {
-          printOrderAcrossPrinters(
-            targetOrder,
-            { ...restaurant, printers: printersList, kitchenDepartments },
-            lang,
-            items,
-            true,
-            token,
-            categories
-          ).catch((err) => {
-            setStatusError(
-              err instanceof Error
-                ? err.message
-                : isAr
-                ? 'تعذر إرسال الطلب للطابعة تلقائياً.'
-                : 'Auto-print dispatch failed.'
-            );
-          });
+        // Dedicated duplicate-free Cashier print logic on manual acceptance
+        if (effectiveCashierMode === 'auto_on_accept') {
+          if (statusRes.cashierJobQueued) {
+            // Server already queued cashier job idempotently (cashier:<orderId>) — avoid double printing
+            autoPrintedCashierIdsRef.current.add(targetOrder.id);
+            void refreshServerPrintJobs();
+          } else if (!autoPrintedCashierIdsRef.current.has(targetOrder.id)) {
+            const primaryCashierCfg =
+              printersList.find((p) => p.registered && (p.isPrimary || p.ticketMode !== 'kitchen')) ||
+              (restaurant.printerConfig?.registered ? restaurant.printerConfig : undefined);
+            // Only print directly from browser for USB / Serial / System cashier printers
+            // (network/bridge printers are handled server-side with idempotencyKey)
+            if (
+              primaryCashierCfg &&
+              (primaryCashierCfg.connectionType === 'usb' ||
+                primaryCashierCfg.connectionType === 'serial' ||
+                primaryCashierCfg.connectionType === 'system')
+            ) {
+              autoPrintedCashierIdsRef.current.add(targetOrder.id);
+              printOrderToRegisteredPrinter(
+                targetOrder,
+                restaurant,
+                lang,
+                { ...primaryCashierCfg, ticketMode: 'customer', showItemPrices: true },
+                token,
+                categories
+              ).catch((err) => {
+                autoPrintedCashierIdsRef.current.delete(targetOrder.id);
+                setStatusError(
+                  err instanceof Error
+                    ? err.message
+                    : isAr
+                    ? 'تعذر إرسال فاتورة الكاشير للطابعة تلقائياً.'
+                    : 'Cashier auto-print failed.'
+                );
+              });
+            }
+          }
         }
       }
       showNotice(
@@ -2891,31 +2943,89 @@ export function RestaurantDashboard({
     }
   };
 
+  const buildBasePrintersForSave = (nextMode?: CashierPrintMode): PrinterConfig[] => {
+    const modeToUse = nextMode || cashierPrintMode;
+    const baseList: PrinterConfig[] =
+      printersList.length > 0
+        ? printersList
+        : [
+            {
+              id: 'prt_1',
+              registered: Boolean(restaurant.printerConfig?.registered),
+              printerName: printerName || (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer'),
+              connectionType: printerConnectionType || 'bridge',
+              paperWidth: printerPaperWidth || '80mm',
+              fontSize: printerFontSize,
+              autoPrintNewOrders: modeToUse === 'auto_on_accept',
+              autoCut: printerAutoCut,
+              copies: printerCopies || 1,
+              isPrimary: true,
+              categoryIds: [],
+              orderTypes: ['delivery', 'pickup', 'dine_in'],
+              printTrigger: modeToUse === 'manual_click' ? 'manual' : 'on_accept',
+              cashierPrintMode: modeToUse,
+            },
+          ];
+    return baseList;
+  };
+
+  const handleSaveCashierPrintMode = async (mode: CashierPrintMode) => {
+    setCashierPrintMode(mode);
+    if (guardExpired()) return;
+    if (!canUseThermalPrinter) return;
+    setPrinterBusy(true);
+    setStatusError('');
+    try {
+      const baseList = buildBasePrintersForSave(mode);
+      const primaryIdx = Math.max(
+        0,
+        baseList.findIndex((p) => p.isPrimary)
+      );
+      const nextPrinters = baseList.map((p, idx) =>
+        idx === primaryIdx
+          ? {
+              ...p,
+              cashierPrintMode: mode,
+              printTrigger: mode === 'manual_click' ? ('manual' as const) : ('on_accept' as const),
+              autoPrintNewOrders: mode === 'auto_on_accept',
+            }
+          : p
+      );
+      const primaryPrinter = nextPrinters[primaryIdx];
+      await updateRestaurant(token, restaurant.id, {
+        printerConfig: primaryPrinter,
+        printers: nextPrinters,
+      });
+      setPrintersList(nextPrinters);
+      await onRefresh(restaurant.id);
+      showNotice(
+        mode === 'auto_on_accept'
+          ? isAr
+            ? 'تم تفعيل الطباعة الفورية للكاشير عند قبول الطلب (يدوي أو آلي).'
+            : 'Enabled instant Cashier printing on order accept (manual or auto).'
+          : isAr
+          ? 'تم تفعيل الطباعة اليدوية بالنقر للكاشير (Click to Print).'
+          : 'Enabled manual Click-to-Print mode for Cashier.'
+      );
+    } catch (err) {
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر حفظ وضع طباعة الكاشير.'
+          : 'Failed to save cashier print mode.'
+      );
+    } finally {
+      setPrinterBusy(false);
+    }
+  };
+
   const handleSavePaperProperties = async () => {
     if (guardExpired()) return;
     setPrinterBusy(true);
     setStatusError('');
     try {
-      const baseList: PrinterConfig[] =
-        printersList.length > 0
-          ? printersList
-          : [
-              {
-                id: 'prt_1',
-                registered: Boolean(restaurant.printerConfig?.registered),
-                printerName: printerName || (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer'),
-                connectionType: printerConnectionType || 'bridge',
-                paperWidth: printerPaperWidth || '80mm',
-                fontSize: printerFontSize,
-                autoPrintNewOrders: printerAutoPrint,
-                autoCut: printerAutoCut,
-                copies: printerCopies || 1,
-                isPrimary: true,
-                categoryIds: [],
-                orderTypes: ['delivery', 'pickup', 'dine_in'],
-                printTrigger: 'on_create',
-              },
-            ];
+      const baseList = buildBasePrintersForSave();
       const primaryIdx = Math.max(
         0,
         baseList.findIndex((p) => p.isPrimary)
@@ -2926,6 +3036,10 @@ export function RestaurantDashboard({
               ...p,
               paperWidth: printerPaperWidth || p.paperWidth || '80mm',
               fontSize: printerFontSize,
+              cashierPrintMode,
+              printTrigger:
+                cashierPrintMode === 'manual_click' ? ('manual' as const) : ('on_accept' as const),
+              autoPrintNewOrders: cashierPrintMode === 'auto_on_accept',
               headerNote: printerHeaderNote.trim(),
               footerNote: printerFooterNote.trim(),
               showHeaderNote: paperShowHeaderNote,
@@ -3166,7 +3280,12 @@ export function RestaurantDashboard({
       categoryIds: modalCategoryIds,
       orderTypes:
         modalOrderTypes.length > 0 ? modalOrderTypes : ['delivery', 'pickup', 'dine_in'],
-      printTrigger: modalPrintTrigger,
+      printTrigger: modalIsDefault
+        ? cashierPrintMode === 'manual_click'
+          ? 'manual'
+          : 'on_accept'
+        : modalPrintTrigger,
+      cashierPrintMode: modalIsDefault ? cashierPrintMode : undefined,
       headerNote: modalHeaderNote.trim(),
       footerNote: modalFooterNote.trim(),
       showHeaderNote: modalShowHeaderNote,
@@ -3284,7 +3403,8 @@ export function RestaurantDashboard({
         isPrimary: true,
         categoryIds: [],
         orderTypes: ['delivery', 'pickup', 'dine_in'],
-        printTrigger: 'on_create',
+        printTrigger: cashierPrintMode === 'manual_click' ? 'manual' : 'on_accept',
+        cashierPrintMode,
       };
       await updateRestaurant(token, restaurant.id, {
         printerConfig: fallbackCfg,
@@ -10746,6 +10866,68 @@ export function RestaurantDashboard({
                                   {isAr ? 'إخفاء عبارة التذييل نهائياً' : 'Hide Footer'}
                                 </button>
                               </div>
+                            </div>
+                          </div>
+
+                          <div className="p-3.5 rounded-xl bg-[#191612] border border-[#D4AF6A]/35 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#F5EFE6]">
+                                {isAr ? 'وضع طباعة فاتورة الكاشير (الكاشير فقط)' : 'Cashier Receipt Print Mode'}
+                              </span>
+                              <span className="text-[10px] text-[#A89D8D]">
+                                {isAr
+                                  ? 'لا يؤثر على طابعات أقسام المطبخ (IP:9100)'
+                                  : 'Does not affect Kitchen Dept printers (IP:9100)'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {(
+                                [
+                                  {
+                                    id: 'auto_on_accept',
+                                    titleAr: 'طباعة فورية عند القبول (يدوي أو آلي)',
+                                    titleEn: 'Instant Print on Accept (Manual/Auto)',
+                                    descAr:
+                                      'تُطبع فاتورة الكاشير تلقائياً فور قبول الطلب دون ازدواجية.',
+                                    descEn:
+                                      'Auto-prints full Cashier receipt on accept without duplicates.',
+                                  },
+                                  {
+                                    id: 'manual_click',
+                                    titleAr: 'طباعة يدوية بالنقر (Click to Print)',
+                                    titleEn: 'Manual Click to Print',
+                                    descAr:
+                                      'لا تُطبع تلقائياً عند القبول؛ يبقى زر «طباعة الكاشير» مفعّلاً عند الحاجة.',
+                                    descEn:
+                                      'Never auto-prints; Cashier clicks "Print Cashier" when needed.',
+                                  },
+                                ] as const
+                              ).map((opt) => {
+                                const active = cashierPrintMode === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    disabled={printerBusy || isExpired}
+                                    onClick={() => void handleSaveCashierPrintMode(opt.id)}
+                                    className={`text-start p-3 rounded-xl border transition-colors space-y-1 disabled:opacity-60 ${
+                                      active
+                                        ? 'bg-[#D4AF6A]/15 border-[#D4AF6A] text-[#F5EFE6]'
+                                        : 'bg-[#12100E] border-[#2D261E] text-[#E6DCCB] hover:border-[#D4AF6A]/55'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-xs font-extrabold">
+                                        {isAr ? opt.titleAr : opt.titleEn}
+                                      </span>
+                                      {active && <Check className="w-4 h-4 text-[#D4AF6A] shrink-0" />}
+                                    </div>
+                                    <p className="text-[10.5px] text-[#A89D8D] leading-snug">
+                                      {isAr ? opt.descAr : opt.descEn}
+                                    </p>
+                                  </button>
+                                );
+                              })}
                             </div>
                           </div>
 

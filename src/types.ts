@@ -211,6 +211,7 @@ export type PrinterConnectionType = 'system' | 'network' | 'bridge' | 'usb' | 's
 export type PrinterPaperWidth = '80mm' | '58mm';
 export type PrinterFontSize = 'small' | 'medium' | 'large';
 export type PrinterTriggerMode = 'on_create' | 'on_accept' | 'manual';
+export type CashierPrintMode = 'auto_on_accept' | 'manual_click';
 export type PrinterTicketMode = 'customer' | 'kitchen';
 
 export interface PrinterConfig {
@@ -227,6 +228,7 @@ export interface PrinterConfig {
   categoryIds?: string[];
   orderTypes?: Array<'delivery' | 'pickup' | 'dine_in'>;
   printTrigger?: PrinterTriggerMode;
+  cashierPrintMode?: CashierPrintMode;
   headerNote?: string;
   footerNote?: string;
   showHeaderNote?: boolean;
@@ -371,6 +373,8 @@ export interface CloudPrintJob {
   departmentItems?: OrderItemSnapshot[];
   orderMeta?: CloudPrintJobOrderMeta;
   status: 'queued' | 'pending' | 'sent' | 'printed' | 'failed';
+  idempotencyKey?: string;
+  isReprint?: boolean;
   target?: string;
   errorReason?: string;
   attempts?: number;

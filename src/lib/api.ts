@@ -890,8 +890,10 @@ export function queueCloudPrintJob(
     escposBase64?: string;
     departmentItems?: CloudPrintJob['departmentItems'];
     orderMeta?: CloudPrintJob['orderMeta'];
+    idempotencyKey?: string;
+    allowDuplicate?: boolean;
   }
-): Promise<{ job: CloudPrintJob }> {
+): Promise<{ job: CloudPrintJob; deduplicated?: boolean }> {
   return apiRequest(
     '/api/printers/queue',
     {
@@ -973,7 +975,7 @@ export function updateOrderStatus(
     cancelledByName?: string;
     cancelledByRole?: 'owner' | 'supervisor';
   }
-): Promise<{ order: CustomerOrder }> {
+): Promise<{ order: CustomerOrder; cashierJobQueued?: boolean; cashierPrintJobId?: string }> {
   return apiRequest(
     `/api/orders/${encodeURIComponent(id)}`,
     {
