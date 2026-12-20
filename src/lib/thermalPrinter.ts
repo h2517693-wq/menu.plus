@@ -728,8 +728,10 @@ export function buildEscPosReceiptBytes(
 
   ctx.textAlign = 'center';
   ctx.font = fb(28);
-  ctx.fillText(isAr ? restaurant.name : restaurant.nameEn, pxWidth / 2, y);
-  y += Math.round(26 * scale);
+  for (const ln of wrapTextLines(ctx, isAr ? restaurant.name : restaurant.nameEn, pxWidth - pad * 2)) {
+    ctx.fillText(ln, pxWidth / 2, y);
+    y += Math.round(30 * scale);
+  }
 
   if (isKitchenTicket) {
     ctx.font = fb(17);
@@ -768,8 +770,10 @@ export function buildEscPosReceiptBytes(
 
   if (showRestAddr && restaurant.address) {
     ctx.font = f(15);
-    ctx.fillText(restaurant.address, pxWidth / 2, y);
-    y += Math.round(22 * scale);
+    for (const ln of wrapTextLines(ctx, restaurant.address, pxWidth - pad * 2)) {
+      ctx.fillText(ln, pxWidth / 2, y);
+      y += Math.round(22 * scale);
+    }
   }
 
   ctx.font = fb(21);
@@ -803,11 +807,16 @@ export function buildEscPosReceiptBytes(
 
   const pair = (label: string, value: string, bold = false) => {
     ctx.font = bold ? fb(18) : f(17);
+    const labelWidth = ctx.measureText(label).width;
+    const availValWidth = Math.max(60, pxWidth - pad * 2 - labelWidth - Math.round(12 * scale));
+    const valLines = wrapTextLines(ctx, value, availValWidth);
     ctx.textAlign = isAr ? 'right' : 'left';
     ctx.fillText(label, startX, y);
     ctx.textAlign = isAr ? 'left' : 'right';
-    ctx.fillText(value, endX, y);
-    y += Math.round(25 * scale);
+    for (const ln of valLines) {
+      ctx.fillText(ln, endX, y);
+      y += Math.round(25 * scale);
+    }
   };
 
   const typeLabel =
@@ -2544,53 +2553,56 @@ export async function printOrderToRegisteredPrinter(
         if (cfg.connectionType === 'bridge' && authToken && restaurant.id) {
           await queueCloudPrintJob(authToken, {
             restaurantId: restaurant.id,
-            printerId: cfg.id || 'prt_1',
-            printerName: cfg.printerName || 'Menu Plus Print Bridge',
-            ipAddress: cfg.ipAddress,
-            port: cfg.port || 9100,
-            paperWidth: cfg.paperWidth,
-            copies: cfg.copies || 1,
+            printerId: effectiveCfg.id || 'prt_1',
+            printerName: effectiveCfg.printerName || 'Menu Plus Print Bridge',
+            escposIsRaster: true,
+            ipAddress: effectiveCfg.ipAddress,
+            port: effectiveCfg.port || 9100,
+            paperWidth: effectiveCfg.paperWidth,
+            copies: effectiveCfg.copies || 1,
             orderId: order.id,
             orderNumber: order.orderNumber,
-            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg, categories),
+            receiptText: buildPlainReceiptText(order, restaurant, lang, effectiveCfg, categories),
             escposBase64,
+            departmentItems: order.items,
+            orderMeta: buildOrderMetaFromOrder(order),
           });
           return {
             method: 'bridge',
-            target: cfg.ipAddress
-              ? `Cloud Queue → ${cfg.ipAddress}:${cfg.port || 9100}`
+            target: effectiveCfg.ipAddress
+              ? `Cloud Queue → ${effectiveCfg.ipAddress}:${effectiveCfg.port || 9100}`
               : 'Cloud Print Bridge Queue',
           };
         }
-        if (cfg.connectionType === 'bridge' || !cfg.ipAddress || !authToken) {
+        if (effectiveCfg.connectionType === 'bridge' || !effectiveCfg.ipAddress || !authToken) {
           throw bridgeErr;
         }
       }
     }
 
-    if (cfg.ipAddress && authToken) {
+    if (effectiveCfg.ipAddress && authToken) {
       try {
         await printNetworkEscPos(authToken, {
           restaurantId: restaurant.id,
-          ipAddress: cfg.ipAddress,
-          port: cfg.port || 9100,
+          ipAddress: effectiveCfg.ipAddress,
+          port: effectiveCfg.port || 9100,
           escposBase64,
         });
-        return { method: 'network', target: `${cfg.ipAddress}:${cfg.port || 9100}` };
+        return { method: 'network', target: `${effectiveCfg.ipAddress}:${effectiveCfg.port || 9100}` };
       } catch (tcpErr) {
         if (restaurant.id) {
           await queueCloudPrintJob(authToken, {
             restaurantId: restaurant.id,
-            printerId: cfg.id || 'prt_1',
-            printerName: cfg.printerName || 'LAN POS Printer',
+            printerId: effectiveCfg.id || 'prt_1',
+            printerName: effectiveCfg.printerName || 'LAN POS Printer',
             escposIsRaster: true,
-            ipAddress: cfg.ipAddress,
-            port: cfg.port || 9100,
-            paperWidth: cfg.paperWidth,
-            copies: cfg.copies || 1,
+            ipAddress: effectiveCfg.ipAddress,
+            port: effectiveCfg.port || 9100,
+            paperWidth: effectiveCfg.paperWidth,
+            copies: effectiveCfg.copies || 1,
             orderId: order.id,
             orderNumber: order.orderNumber,
-            receiptText: buildPlainReceiptText(order, restaurant, lang, cfg, categories),
+            receiptText: buildPlainReceiptText(order, restaurant, lang, effectiveCfg, categories),
             escposBase64,
             departmentItems: order.items,
             orderMeta: buildOrderMetaFromOrder(order),

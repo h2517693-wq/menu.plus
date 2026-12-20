@@ -3277,6 +3277,7 @@ export function RestaurantDashboard({
         printerName: '',
         connectionType: 'bridge',
         paperWidth: '80mm',
+        fontSize: printerFontSize,
         autoPrintNewOrders: false,
         autoCut: true,
         copies: 1,
