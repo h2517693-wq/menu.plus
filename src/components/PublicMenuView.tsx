@@ -29,8 +29,10 @@ import {
   Search,
   Send,
   ShoppingBag,
+  ShoppingCart,
   Star,
   Timer,
+  Trash2,
   Truck,
   Users,
   UtensilsCrossed,
@@ -330,6 +332,9 @@ export function PublicMenuView({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<Record<string, number>>({});
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [cartPulse, setCartPulse] = useState(false);
+  const [cartToast, setCartToast] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [inspectedItem, setInspectedItem] = useState<MenuItem | null>(null);
   const [lightboxSlide, setLightboxSlide] = useState(0);
@@ -595,7 +600,29 @@ export function PublicMenuView({
       }
       return { ...prev, [id]: next };
     });
+    if (delta > 0) {
+      setCartPulse(true);
+      const found = items.find((it) => it.id === id);
+      if (found) {
+        setCartToast(isAr ? `تمت إضافة «${found.name}» إلى السلة` : `Added "${found.nameEn || found.name}" to cart`);
+      }
+      window.setTimeout(() => setCartPulse(false), 450);
+    }
   };
+
+  const removeFromCart = (id: string) => {
+    setCart((prev) => {
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+  };
+
+  useEffect(() => {
+    if (!cartToast) return;
+    const t = window.setTimeout(() => setCartToast(null), 2400);
+    return () => window.clearTimeout(t);
+  }, [cartToast]);
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -835,24 +862,54 @@ export function PublicMenuView({
             <span className="truncate">{isAr ? restaurant.name : restaurant.nameEn || restaurant.name}</span>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setDrawerRemindMsg('');
-                setLookupError('');
-                setMyOrdersOpen(true);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${surfaceCard} hover:border-[#D4AF6A]`}
-            >
-              <Truck className={`w-3.5 h-3.5 ${theme.text}`} />
-              <span>{isAr ? 'طلباتي وتتبع الطلب' : 'Track My Orders'}</span>
-              {savedOrders.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-black text-[10px] font-extrabold font-mono-tabular">
-                  {savedOrders.length}
-                </span>
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="flex flex-col items-stretch gap-1.5">
+              {!menuLimited && (
+                <button
+                  type="button"
+                  onClick={() => setCartDrawerOpen(true)}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-extrabold transition-all whitespace-nowrap ${
+                    cartPulse
+                      ? 'scale-105 border-[#D4AF6A] bg-[#D4AF6A]/20'
+                      : cartSummary.count > 0
+                      ? 'border-[#D4AF6A]/65 bg-[#D4AF6A]/15'
+                      : surfaceCard
+                  } hover:border-[#D4AF6A]`}
+                >
+                  <ShoppingCart className={`w-3.5 h-3.5 ${theme.text}`} />
+                  <span>{isAr ? 'سلة المنتجات' : 'Cart'}</span>
+                  <span
+                    className={`min-w-[18px] text-center px-1.5 py-0.2 rounded-full text-[10px] font-extrabold font-mono-tabular ${
+                      cartSummary.count > 0
+                        ? 'bg-[#D4AF6A] text-[#090807]'
+                        : isLight
+                        ? 'bg-neutral-200 text-neutral-700'
+                        : 'bg-[#2D261E] text-[#E6DCCB]'
+                    }`}
+                  >
+                    {cartSummary.count}
+                  </span>
+                </button>
               )}
-            </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerRemindMsg('');
+                  setLookupError('');
+                  setMyOrdersOpen(true);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${surfaceCard} hover:border-[#D4AF6A]`}
+              >
+                <Truck className={`w-3.5 h-3.5 ${theme.text}`} />
+                <span>{isAr ? 'طلباتي وتتبع الطلب' : 'Track My Orders'}</span>
+                {savedOrders.length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-black text-[10px] font-extrabold font-mono-tabular">
+                    {savedOrders.length}
+                  </span>
+                )}
+              </button>
+            </div>
 
             <button
               type="button"
@@ -1624,33 +1681,276 @@ export function PublicMenuView({
         )}
       </main>
 
+      {/* Add-to-Cart Toast Feedback */}
+      {cartToast && (
+        <div className="fixed top-20 inset-x-4 z-50 flex justify-center pointer-events-none no-print">
+          <button
+            type="button"
+            onClick={() => {
+              setCartToast(null);
+              setCartDrawerOpen(true);
+            }}
+            className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#12100E] border border-[#D4AF6A]/65 text-[#F5EFE6] text-xs font-bold shadow-2xl hover:bg-[#1E1914]"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{cartToast}</span>
+            <span className="text-[#D4AF6A] underline ms-1">{isAr ? 'عرض السلة' : 'View Cart'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Bottom Floating Cart Bar */}
       {!menuLimited && sectionMode === 'menu' && cartSummary.count > 0 && (
         <div className="fixed bottom-4 inset-x-4 z-40 max-w-2xl mx-auto no-print">
-          <div className="bg-[#191612] text-[#F5EFE6] border border-[#D4AF6A]/45 rounded-xl px-4 py-3 flex items-center justify-between gap-4 shadow-2xl">
-            <div className="flex items-center gap-3">
-              <ShoppingBag className={`w-5 h-5 ${theme.text}`} />
-              <div>
-                <div className="text-xs text-[#A89D8D]">
-                  {isAr ? `${cartSummary.count} أصناف في السلة` : `${cartSummary.count} items in cart`}
+          <div className="bg-[#191612] text-[#F5EFE6] border border-[#D4AF6A]/45 rounded-xl px-4 py-3 flex items-center justify-between gap-3 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setCartDrawerOpen(true)}
+              className="flex items-center gap-3 text-start min-w-0 hover:opacity-90"
+            >
+              <div className="relative">
+                <ShoppingCart className={`w-5 h-5 ${theme.text}`} />
+                <span className="absolute -top-2 -end-2 min-w-[16px] text-center px-1 rounded-full bg-[#D4AF6A] text-[#090807] text-[10px] font-black font-mono-tabular">
+                  {cartSummary.count}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs text-[#A89D8D] truncate">
+                  {isAr ? `${cartSummary.count} أصناف في السلة — اضغط للتعديل` : `${cartSummary.count} items — tap to edit`}
                 </div>
                 <div className="text-sm font-bold font-mono-tabular text-[#F5EFE6]">
                   {restaurant.currency}
                   {cartSummary.total.toFixed(2)}
                 </div>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setOrderError('');
-                setCheckoutOpen(true);
-              }}
-              className={`px-5 py-2.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${theme.primary}`}
-            >
-              {isAr ? 'إتمام الطلب والفاتورة' : 'Checkout & Receipt'}
             </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCartDrawerOpen(true)}
+                className="px-3 py-2.5 rounded-lg border border-[#D4AF6A]/45 text-[#D4AF6A] text-xs font-bold whitespace-nowrap hover:bg-[#D4AF6A]/10"
+              >
+                {isAr ? 'السلة' : 'Cart'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderError('');
+                  setCheckoutOpen(true);
+                }}
+                className={`px-4 py-2.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${theme.primary}`}
+              >
+                {isAr ? 'إتمام الطلب' : 'Checkout'}
+              </button>
+            </div>
           </div>
+        </div>
+      )}
+
+      {/* Slide-Over Cart Drawer */}
+      {cartDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-[1px] no-print"
+          onClick={() => setCartDrawerOpen(false)}
+        >
+          <aside
+            className="w-full max-w-md bg-[#12100E] text-[#F5EFE6] border-s border-[#2D261E] h-full flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#2D261E] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <ShoppingCart className={`w-5 h-5 ${theme.text}`} />
+                <div>
+                  <h3 className="text-base font-extrabold">
+                    {isAr ? 'سلة المنتجات' : 'Product Cart'}
+                  </h3>
+                  <div className="text-[11px] text-[#A89D8D] font-mono-tabular">
+                    {isAr
+                      ? `${cartSummary.count} ${biz.itemPluralAr}`
+                      : `${cartSummary.count} ${biz.itemPluralEn}`}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {cartSummary.count > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCart({})}
+                    className="text-[11px] font-bold text-rose-400 hover:underline px-2 py-1"
+                  >
+                    {isAr ? 'تفريغ' : 'Clear'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCartDrawerOpen(false)}
+                  aria-label="Close cart"
+                  className="p-2 rounded-lg text-[#A89D8D] hover:text-[#F5EFE6] hover:bg-[#191612]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {cartSummary.payloadItems.length === 0 ? (
+                <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center space-y-3 text-[#A89D8D]">
+                  <ShoppingCart className="w-10 h-10 opacity-40" />
+                  <p className="text-sm font-bold text-[#E6DCCB]">
+                    {isAr ? 'السلة فارغة حالياً' : 'Your cart is empty'}
+                  </p>
+                  <p className="text-xs max-w-xs">
+                    {isAr
+                      ? 'أضف أي صنف من القائمة وستظهر هنا فوراً لتعديل الكميات وإتمام الطلب.'
+                      : 'Add any item from the menu to adjust quantities and check out.'}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {cartSummary.payloadItems.map(({ itemId, quantity }) => {
+                    const it = items.find((x) => x.id === itemId);
+                    if (!it) return null;
+                    const imgs = getItemImages(it);
+                    const lineTotal = (it.discountedPrice * quantity).toFixed(2);
+                    return (
+                      <div
+                        key={itemId}
+                        className="p-3 rounded-xl bg-[#191612] border border-[#2D261E] flex items-center gap-3"
+                      >
+                        {imgs[0] ? (
+                          <img
+                            src={imgs[0]}
+                            alt={isAr ? it.name : it.nameEn}
+                            referrerPolicy="no-referrer"
+                            className="w-14 h-14 rounded-lg object-cover border border-[#2D261E] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-14 h-14 rounded-lg bg-[#090807] border border-[#2D261E] flex items-center justify-center shrink-0">
+                            <ShoppingBag className="w-5 h-5 text-[#7A7064]" />
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-bold text-[#F5EFE6] truncate">
+                            {isAr ? it.name : it.nameEn || it.name}
+                          </div>
+                          <div className="text-[11px] font-mono-tabular text-[#A89D8D] mt-0.5">
+                            {restaurant.currency}
+                            {it.discountedPrice.toFixed(2)} × {quantity} ={' '}
+                            <strong className={theme.text}>
+                              {restaurant.currency}
+                              {lineTotal}
+                            </strong>
+                          </div>
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-2 rounded-lg bg-[#090807] border border-[#2D261E] px-2 py-1">
+                              <button
+                                type="button"
+                                onClick={() => adjustCart(itemId, -1)}
+                                aria-label="Decrease"
+                                className="p-0.5 text-[#A89D8D] hover:text-[#F5EFE6]"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="text-xs font-mono-tabular font-bold min-w-[18px] text-center">
+                                {quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => adjustCart(itemId, 1)}
+                                aria-label="Increase"
+                                className={`p-0.5 ${theme.text}`}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeFromCart(itemId)}
+                              aria-label={isAr ? 'حذف الصنف' : 'Remove item'}
+                              className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-950/50 border border-transparent hover:border-rose-500/30"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div className="pt-2 space-y-1.5">
+                    <label className="block text-xs font-bold text-[#E6DCCB]">
+                      {isAr ? 'ملاحظات على الطلب (اختياري)' : 'Order Notes (Optional)'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={deliveryNotes}
+                      onChange={(e) => setDeliveryNotes(e.target.value)}
+                      placeholder={
+                        isAr
+                          ? 'مثال: تفاصيل التجهيز، التغليف، أو وقت الاستلام...'
+                          : 'Special instructions, packaging, or delivery notes...'
+                      }
+                      className="w-full bg-[#090807] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {cartSummary.payloadItems.length > 0 && (
+              <div className="p-4 border-t border-[#2D261E] bg-[#0D0B09] space-y-3">
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between text-[#A89D8D]">
+                    <span>{isAr ? 'مجموع الأصناف:' : 'Items Subtotal:'}</span>
+                    <span className="font-mono-tabular">
+                      {restaurant.currency}
+                      {cartSummary.total.toFixed(2)}
+                    </span>
+                  </div>
+                  {(restaurant.taxNumber || '').trim() && (
+                    <div className="flex items-center justify-between text-[11px] text-[#A89D8D]">
+                      <span>{isAr ? 'الضريبة / الرقم الضريبي:' : 'Tax / TRN:'}</span>
+                      <span className="font-mono-tabular" dir="ltr">
+                        {restaurant.taxNumber}
+                      </span>
+                    </div>
+                  )}
+                  {fulfillmentType === 'delivery' && (
+                    <div className="flex items-center justify-between text-[#A89D8D]">
+                      <span>{isAr ? 'رسوم التوصيل:' : 'Delivery Fee:'}</span>
+                      <span className="font-mono-tabular font-bold text-[#F5EFE6]">
+                        {activeDeliveryFee > 0
+                          ? `${restaurant.currency}${activeDeliveryFee.toFixed(2)}`
+                          : isAr
+                          ? 'مجاني'
+                          : 'Free'}
+                      </span>
+                    </div>
+                  )}
+                  <div className="pt-2 border-t border-[#2D261E] flex items-center justify-between">
+                    <span className="text-sm font-bold text-[#F5EFE6]">
+                      {isAr ? 'الإجمالي المستحق:' : 'Total:'}
+                    </span>
+                    <span className={`text-lg font-extrabold font-mono-tabular ${theme.text}`}>
+                      {restaurant.currency}
+                      {checkoutTotal.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCartDrawerOpen(false);
+                    setOrderError('');
+                    setCheckoutOpen(true);
+                  }}
+                  className={`w-full py-3 rounded-xl text-sm font-extrabold transition-colors ${theme.primary}`}
+                >
+                  {isAr ? 'إتمام الدفع والطلب الآن' : 'Proceed to Checkout'}
+                </button>
+              </div>
+            )}
+          </aside>
         </div>
       )}
 

@@ -176,6 +176,7 @@ import {
   type PlanId,
   type PrinterConfig,
   type PrinterConnectionType,
+  type PrinterFontSize,
   type PrinterPaperWidth,
   type PrinterTicketMode,
   type PrinterTriggerMode,
@@ -690,6 +691,9 @@ export function RestaurantDashboard({
   const [printerPaperWidth, setPrinterPaperWidth] = useState<PrinterPaperWidth>(
     restaurant.printerConfig?.paperWidth || '80mm'
   );
+  const [printerFontSize, setPrinterFontSize] = useState<PrinterFontSize>(
+    restaurant.printerConfig?.fontSize || 'medium'
+  );
   const [printerAutoPrint, setPrinterAutoPrint] = useState(
     Boolean(restaurant.printerConfig?.autoPrintNewOrders)
   );
@@ -1053,6 +1057,7 @@ export function RestaurantDashboard({
     setPrinterName(restaurant.printerConfig?.printerName || '');
     setPrinterConnectionType(restaurant.printerConfig?.connectionType || 'bridge');
     setPrinterPaperWidth(restaurant.printerConfig?.paperWidth || '80mm');
+    setPrinterFontSize(restaurant.printerConfig?.fontSize || 'medium');
     setPrinterAutoPrint(Boolean(restaurant.printerConfig?.autoPrintNewOrders));
     setPrinterAutoCut(restaurant.printerConfig?.autoCut !== false);
     setPrinterCopies(restaurant.printerConfig?.copies || 1);
@@ -2901,6 +2906,7 @@ export function RestaurantDashboard({
                 printerName: printerName || (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer'),
                 connectionType: printerConnectionType || 'bridge',
                 paperWidth: printerPaperWidth || '80mm',
+                fontSize: printerFontSize,
                 autoPrintNewOrders: printerAutoPrint,
                 autoCut: printerAutoCut,
                 copies: printerCopies || 1,
@@ -2918,6 +2924,8 @@ export function RestaurantDashboard({
         idx === primaryIdx
           ? {
               ...p,
+              paperWidth: printerPaperWidth || p.paperWidth || '80mm',
+              fontSize: printerFontSize,
               headerNote: printerHeaderNote.trim(),
               footerNote: printerFooterNote.trim(),
               showHeaderNote: paperShowHeaderNote,
@@ -2929,7 +2937,7 @@ export function RestaurantDashboard({
               showItemPrices: paperShowItemPrices,
               showRestaurantLogo: paperShowRestLogo,
             }
-          : p
+          : { ...p, fontSize: printerFontSize }
       );
       const primaryPrinter = nextPrinters[primaryIdx];
       await updateRestaurant(token, restaurant.id, {
@@ -3150,6 +3158,7 @@ export function RestaurantDashboard({
         modalPrinterName.trim() || (isAr ? 'طابعة الكاشير الحرارية' : 'POS Thermal Printer'),
       connectionType: modalConnectionType,
       paperWidth: modalPaperWidth,
+      fontSize: printerFontSize,
       autoPrintNewOrders: modalAutoPrint,
       autoCut: modalAutoCut,
       copies: Math.max(1, Math.min(5, Number(modalCopies) || 1)),
@@ -10739,6 +10748,61 @@ export function RestaurantDashboard({
                             </div>
                           </div>
 
+                          <div className="p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#E6DCCB]">
+                                {isAr ? 'حجم خط الطباعة الحرارية' : 'Thermal Receipt Font Size'}
+                              </span>
+                              <span className="text-[10px] text-[#A89D8D]">
+                                {isAr
+                                  ? 'يُطبق على الكاشير وتذاكر الأقسام (IP:9100) والمعاينة'
+                                  : 'Applies to Cashier, Department tickets (IP:9100) & preview'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              {(
+                                [
+                                  { id: 'small', ar: 'صغير', en: 'Small', hint: '0.86×' },
+                                  { id: 'medium', ar: 'وسط', en: 'Medium', hint: '1.0×' },
+                                  { id: 'large', ar: 'كبير', en: 'Large', hint: '1.16×' },
+                                ] as const
+                              ).map((opt) => {
+                                const active = printerFontSize === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setPrinterFontSize(opt.id)}
+                                    className={`py-2 px-3 rounded-lg border text-xs font-extrabold transition-colors flex flex-col items-center justify-center gap-0.5 ${
+                                      active
+                                        ? 'bg-[#D4AF6A] border-[#D4AF6A] text-[#090807]'
+                                        : 'bg-[#12100E] border-[#2D261E] text-[#E6DCCB] hover:border-[#D4AF6A]/60'
+                                    }`}
+                                  >
+                                    <span
+                                      className={
+                                        opt.id === 'small'
+                                          ? 'text-[11px]'
+                                          : opt.id === 'large'
+                                          ? 'text-[14px]'
+                                          : 'text-[12.5px]'
+                                      }
+                                    >
+                                      {isAr ? opt.ar : opt.en}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-mono-tabular ${
+                                        active ? 'text-[#090807]/75' : 'text-[#A89D8D]'
+                                      }`}
+                                    >
+                                      {opt.hint}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
                             <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
                               <span className="text-[#E6DCCB] font-semibold">
@@ -10861,14 +10925,31 @@ export function RestaurantDashboard({
                                   ? 'معاينة ملغى'
                                   : 'Preview Cancel'}
                               </button>
-                              <span className="font-mono-tabular">
-                                {printersList[0]?.paperWidth || printerPaperWidth}
+                              <span className="font-mono-tabular text-[11px]">
+                                {printersList[0]?.paperWidth || printerPaperWidth} ·{' '}
+                                {isAr
+                                  ? printerFontSize === 'small'
+                                    ? 'صغير'
+                                    : printerFontSize === 'large'
+                                    ? 'كبير'
+                                    : 'وسط'
+                                  : printerFontSize === 'small'
+                                  ? 'Small'
+                                  : printerFontSize === 'large'
+                                  ? 'Large'
+                                  : 'Medium'}
                               </span>
                             </div>
                           </div>
 
                           <div
-                            className={`mx-auto bg-white text-black rounded-lg shadow-xl p-4 font-sans text-[11px] leading-snug border-t-4 border-b-4 border-dashed border-neutral-400 transition-all ${
+                            className={`mx-auto bg-white text-black rounded-lg shadow-xl p-4 font-sans leading-snug border-t-4 border-b-4 border-dashed border-neutral-400 transition-all ${
+                              printerFontSize === 'small'
+                                ? 'text-[9.5px]'
+                                : printerFontSize === 'large'
+                                ? 'text-[13px]'
+                                : 'text-[11px]'
+                            } ${
                               (printersList[0]?.paperWidth || printerPaperWidth) === '58mm'
                                 ? 'max-w-[230px]'
                                 : 'max-w-[290px]'
@@ -10888,7 +10969,17 @@ export function RestaurantDashboard({
                                   className="w-11 h-11 rounded-full object-cover mx-auto mb-1 border border-neutral-300 grayscale"
                                 />
                               )}
-                              <div className="text-sm font-black">{restaurant.name}</div>
+                              <div
+                                className={`font-black ${
+                                  printerFontSize === 'small'
+                                    ? 'text-[12px]'
+                                    : printerFontSize === 'large'
+                                    ? 'text-[16px]'
+                                    : 'text-sm'
+                                }`}
+                              >
+                                {restaurant.name}
+                              </div>
                               {paperShowItemPrices && brandTaxNumber.trim() && (
                                 <div className="font-mono-tabular text-[10px] text-neutral-700 font-bold" dir="ltr">
                                   TRN: {brandTaxNumber.trim()}
@@ -10938,7 +11029,15 @@ export function RestaurantDashboard({
                               </div>
                             </div>
                             {paperShowItemPrices && (
-                              <div className="py-2 flex justify-between font-black text-xs">
+                              <div
+                                className={`py-2 flex justify-between font-black ${
+                                  printerFontSize === 'small'
+                                    ? 'text-[10.5px]'
+                                    : printerFontSize === 'large'
+                                    ? 'text-[14.5px]'
+                                    : 'text-xs'
+                                }`}
+                              >
                                 <span>{isAr ? 'الإجمالي المستحق' : 'GRAND TOTAL'}</span>
                                 <span className="font-mono-tabular">{restaurant.currency}80.00</span>
                               </div>

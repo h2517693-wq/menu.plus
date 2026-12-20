@@ -4372,6 +4372,10 @@ async function startServer(): Promise<void> {
       const paper = rawP.paperWidth === '58mm' || rawP.paperWidth === '80mm'
         ? rawP.paperWidth
         : fallback.paperWidth;
+      const fontSize =
+        rawP.fontSize === 'small' || rawP.fontSize === 'medium' || rawP.fontSize === 'large'
+          ? rawP.fontSize
+          : fallback.fontSize || 'medium';
       const copiesNum = Number(rawP.copies);
       const copies = Number.isFinite(copiesNum) ? Math.min(5, Math.max(1, Math.round(copiesNum))) : fallback.copies;
       const portNum = Number(rawP.port);
@@ -4440,6 +4444,7 @@ async function startServer(): Promise<void> {
             : fallback.printerName,
         connectionType: conn,
         paperWidth: paper,
+        fontSize,
         autoPrintNewOrders:
           typeof rawP.autoPrintNewOrders === 'boolean'
             ? rawP.autoPrintNewOrders

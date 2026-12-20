@@ -209,6 +209,7 @@ export interface RestaurantSocialLinks {
 
 export type PrinterConnectionType = 'system' | 'network' | 'bridge' | 'usb' | 'serial';
 export type PrinterPaperWidth = '80mm' | '58mm';
+export type PrinterFontSize = 'small' | 'medium' | 'large';
 export type PrinterTriggerMode = 'on_create' | 'on_accept' | 'manual';
 export type PrinterTicketMode = 'customer' | 'kitchen';
 
@@ -218,6 +219,7 @@ export interface PrinterConfig {
   printerName: string;
   connectionType: PrinterConnectionType;
   paperWidth: PrinterPaperWidth;
+  fontSize?: PrinterFontSize;
   autoPrintNewOrders: boolean;
   autoCut: boolean;
   copies: number;

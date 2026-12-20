@@ -29,6 +29,7 @@ import type {
   MenuCategory,
   MenuItem,
   OrderStatus,
+  PrinterFontSize,
   Restaurant,
 } from '../types';
 
@@ -149,6 +150,13 @@ export function ThermalReceiptModal({
   const isKitchenTicket = !isCustomerConfirmation && viewMode === 'kitchen';
   const effectiveTicketMode: 'customer' | 'kitchen' = isKitchenTicket ? 'kitchen' : 'customer';
   const paperWidth = printerCfg?.paperWidth || '80mm';
+  const fontSize: PrinterFontSize = printerCfg?.fontSize || 'medium';
+  const fontSizeClass =
+    fontSize === 'small'
+      ? 'text-[10.5px] leading-snug'
+      : fontSize === 'large'
+      ? 'text-[13.5px] leading-relaxed'
+      : 'text-xs leading-relaxed';
   const showRestPhone = !isKitchenTicket && printerCfg?.showRestaurantPhone !== false;
   const showRestAddr = !isKitchenTicket && printerCfg?.showRestaurantAddress !== false;
   const showCustPhone = !isKitchenTicket && printerCfg?.showCustomerPhone !== false;
@@ -266,7 +274,8 @@ export function ThermalReceiptModal({
           restaurant,
           departmentTickets,
           lang,
-          paperWidth
+          paperWidth,
+          fontSize
         );
         setPrintMessage({
           type: 'ok',
@@ -282,6 +291,7 @@ export function ThermalReceiptModal({
         printerName: printerCfg?.printerName || '',
         connectionType: printerCfg?.connectionType || ('system' as const),
         paperWidth: printerCfg?.paperWidth || ('80mm' as const),
+        fontSize,
         autoPrintNewOrders: Boolean(printerCfg?.autoPrintNewOrders),
         autoCut: printerCfg?.autoCut !== false,
         copies: printerCfg?.copies || 1,
@@ -599,7 +609,7 @@ export function ThermalReceiptModal({
         {/* Thermal Paper Sheet */}
         <div
           id="thermal-receipt-sheet"
-          className={`bg-white text-neutral-950 rounded-lg p-5 font-mono-tabular text-xs leading-relaxed border border-neutral-300 shadow-lg mx-auto print:shadow-none print:border-0 print:rounded-none print:p-2 ${
+          className={`bg-white text-neutral-950 rounded-lg p-5 font-mono-tabular border border-neutral-300 shadow-lg mx-auto print:shadow-none print:border-0 print:rounded-none print:p-2 ${fontSizeClass} ${
             paperWidth === '58mm' ? 'max-w-[260px]' : ''
           }`}
         >
@@ -769,7 +779,8 @@ export function ThermalReceiptModal({
                               restaurant,
                               [grp.ticket!],
                               lang,
-                              paperWidth
+                              paperWidth,
+                              fontSize
                             )
                           }
                           className="no-print px-1.5 py-0.5 rounded bg-neutral-900 text-white hover:bg-neutral-700 text-[10px] font-bold"
