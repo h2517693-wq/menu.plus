@@ -71,6 +71,7 @@ import { CountryCodePicker } from './CountryCodePicker';
 import { DeliveryMapPicker } from './DeliveryMapPicker';
 import { DeliveryTrackingView, formatElapsedArabic } from './DeliveryTrackingView';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
+import { TableGlyphSvg } from './FloorPlanBoard';
 import tableIndoorImg from '../assets/images/table_indoor_lounge_1795740923553.jpg';
 import tableFamilyImg from '../assets/images/table_family_dining_1795740924036.jpg';
 import tableOutdoorImg from '../assets/images/table_outdoor_terrace_1795740924377.jpg';
@@ -1322,10 +1323,10 @@ export function PublicMenuView({
                         onClick={() => setSelectedTableId(tbl.id)}
                         className={`group text-start rounded-2xl border overflow-hidden transition-all flex flex-col ${surfaceCard} ${
                           !isAvailable
-                            ? 'opacity-55 cursor-not-allowed'
+                            ? 'opacity-80 border-red-500/55 cursor-not-allowed'
                             : isSelected
                             ? `${theme.border} ring-2 ring-[#D4AF6A] shadow-[0_14px_38px_rgba(212,175,106,0.22)] -translate-y-0.5`
-                            : 'hover:border-[#D4AF6A]/65 hover:-translate-y-0.5'
+                            : 'border-emerald-500/45 hover:border-emerald-400 hover:-translate-y-0.5'
                         }`}
                       >
                         <div className="relative h-40 w-full overflow-hidden bg-black/40">
@@ -1334,25 +1335,45 @@ export function PublicMenuView({
                             alt={`${typeName} ${tbl.tableNumber}`}
                             className="w-full h-full object-cover animate-dish-alive"
                           />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+
+                          {/* Auto-drawn floor plan glyph mini-badge */}
+                          <div className="absolute bottom-2 left-2.5 scale-[0.42] origin-bottom-left pointer-events-none opacity-95">
+                            <TableGlyphSvg
+                              shape={tbl.shape || 'rectangle'}
+                              chairs={tbl.chairs}
+                              status={tbl.status}
+                              label={tbl.tableNumber}
+                              size="sm"
+                            />
+                          </div>
 
                           {/* Zone badge top-right */}
                           <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-sm border border-[#D4AF6A]/45 text-[11px] font-bold text-[#F5EFE6]">
                             {typeName}
                           </div>
 
-                          {/* Availability badge top-left */}
+                          {/* Availability badge top-left: Green = Available, Red = Occupied / Reserved */}
                           <div
-                            className={`absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-extrabold backdrop-blur-sm border ${
+                            className={`absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-extrabold backdrop-blur-sm border flex items-center gap-1.5 ${
                               isAvailable
-                                ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-300'
-                                : 'bg-rose-950/80 border-rose-400/40 text-rose-200'
+                                ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-300'
+                                : 'bg-red-950/90 border-red-400/60 text-red-200'
                             }`}
                           >
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                isAvailable ? 'bg-emerald-400' : 'bg-red-400'
+                              }`}
+                            />
                             {isAvailable
                               ? isAr
-                                ? 'متاحة للحجز'
+                                ? 'متاحة'
                                 : 'Available'
+                              : tbl.status === 'occupied'
+                              ? isAr
+                                ? 'مشغولة'
+                                : 'Occupied'
                               : isAr
                               ? 'محجوزة'
                               : 'Reserved'}
@@ -2035,10 +2056,53 @@ export function PublicMenuView({
               </div>
 
               {fulfillmentType === 'dine_in' && (
-                <div>
-                  <label className="block text-xs text-[#E6DCCB] mb-1">
-                    {isAr ? 'رقم الطاولة' : 'Table Number'}
-                  </label>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs text-[#E6DCCB]">
+                      {isAr ? 'رقم الطاولة' : 'Table Number'}
+                    </label>
+                    {tables.length > 0 && (
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <span className="inline-flex items-center gap-1 text-emerald-300">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                          {isAr ? 'متاحة' : 'Free'}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-red-300">
+                          <span className="w-2 h-2 rounded-full bg-red-400" />
+                          {isAr ? 'مشغولة' : 'Busy'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  {tables.length > 0 && (
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      {tables.map((tbl) => {
+                        const isFree = tbl.status === 'available';
+                        const isPicked = orderTableNum.trim() === tbl.tableNumber.trim();
+                        return (
+                          <button
+                            key={tbl.id}
+                            type="button"
+                            onClick={() => setOrderTableNum(tbl.tableNumber)}
+                            className={`p-2 rounded-lg border text-xs font-bold transition-all flex items-center justify-between gap-1 ${
+                              isPicked ? 'ring-2 ring-[#D4AF6A]' : ''
+                            } ${
+                              isFree
+                                ? 'bg-emerald-950/60 border-emerald-500/55 text-emerald-200 hover:bg-emerald-900/60'
+                                : 'bg-red-950/60 border-red-500/55 text-red-200 hover:bg-red-900/60'
+                            }`}
+                          >
+                            <span className="truncate">{tbl.tableNumber}</span>
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isFree ? 'bg-emerald-400' : 'bg-red-400'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <input
                     type="text"
                     required

@@ -101,6 +101,7 @@ import {
   reprintPrintJob,
   reorderCategories,
   reorderItems,
+  saveFloorPlanLayout,
   testNetworkPrinter,
   updateCategory,
   updateItem,
@@ -192,9 +193,11 @@ import {
   type RestaurantDriver,
   type SupervisorPermissions,
   type TableReservation,
+  type TableShape,
   type TableStatus,
   type TableType,
 } from '../types';
+import { FloorPlanBoard, TableGlyphSvg } from './FloorPlanBoard';
 import { QrStudioPanel } from './QrStudioPanel';
 import { CheckoutModal } from './CheckoutModal';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
@@ -575,13 +578,15 @@ export function RestaurantDashboard({
   const [confirmDeleteCat, setConfirmDeleteCat] = useState<MenuCategory | null>(null);
   const [confirmDeleteItemTarget, setConfirmDeleteItemTarget] = useState<MenuItem | null>(null);
 
-  // Table creation
+  // Table creation & floor plan view
   const [newTableNumber, setNewTableNumber] = useState('');
   const [newTableChairs, setNewTableChairs] = useState('4');
   const [newTableType, setNewTableType] = useState<TableType>('family');
+  const [newTableShape, setNewTableShape] = useState<TableShape>('rectangle');
   const [newTableNotes, setNewTableNotes] = useState('');
   const [newTableImage, setNewTableImage] = useState('');
   const [tableBusy, setTableBusy] = useState(false);
+  const [tablesViewMode, setTablesViewMode] = useState<'floor' | 'cards'>('floor');
 
   // Item Modal state
   const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -1281,7 +1286,7 @@ export function RestaurantDashboard({
     : isTrial
     ? FREE_TRIAL_LIMITS
     : basePlanLimits;
-  const canUseTables = !isExpired && (isTrial || restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
+  const canUseTables = !isExpired && effectivePlanLimits.maxTables !== 0;
   const canUseThermalPrinter = !isTrial && !isExpired;
   const canUseMultiPrinter =
     !isTrial && !isExpired && (restaurant.planId === 'pro' || restaurant.planId === 'enterprise');
@@ -2083,16 +2088,51 @@ export function RestaurantDashboard({
     }
   };
 
+  const getTableLimitUpgradeInfo = () => {
+    if (isTrial) {
+      return {
+        plan: 'starter' as PlanId,
+        currentAr: 'الفترة التجريبية المجانية (7 أيام)',
+        currentEn: 'Free 7-Day Trial',
+        msgAr: `وصلت للحد الأقصى للطاولات (${effectivePlanLimits.maxTables} طاولات) في الفترة التجريبية المجانية. قم بالترقية إلى الباقة الأساسية (5 طاولات) أو الاحترافية (7 طاولات) أو باقة الأعمال (طاولات غير محدودة).`,
+        msgEn: `You reached the ${effectivePlanLimits.maxTables}-table limit on your Free 7-Day Trial. Upgrade to Starter (5 tables), Pro (7 tables), or Enterprise (unlimited tables).`,
+        ctaAr: 'ترقية للباقة الأساسية (5 طاولات)',
+        ctaEn: 'Upgrade to Starter (5 Tables)',
+      };
+    }
+    if (restaurant.planId === 'starter') {
+      return {
+        plan: 'pro' as PlanId,
+        currentAr: currentPlan.nameAr,
+        currentEn: currentPlan.nameEn,
+        msgAr: `وصلت للحد الأقصى للطاولات (${effectivePlanLimits.maxTables} طاولات) في باقتك الحالية (${currentPlan.nameAr}). قم بالترقية إلى الباقة الاحترافية (7 طاولات) أو باقة الأعمال (غير محدودة).`,
+        msgEn: `You reached the ${effectivePlanLimits.maxTables}-table limit on ${currentPlan.nameEn}. Upgrade to Pro (7 tables) or Enterprise (unlimited tables).`,
+        ctaAr: 'ترقية للاحترافية (7 طاولات)',
+        ctaEn: 'Upgrade to Pro (7 Tables)',
+      };
+    }
+    return {
+      plan: 'enterprise' as PlanId,
+      currentAr: currentPlan.nameAr,
+      currentEn: currentPlan.nameEn,
+      msgAr: `وصلت للحد الأقصى للطاولات (${effectivePlanLimits.maxTables} طاولات) في باقتك الحالية (${currentPlan.nameAr}). قم بالترقية إلى باقة الأعمال للحصول على طاولات غير محدودة.`,
+      msgEn: `You reached the ${effectivePlanLimits.maxTables}-table limit on ${currentPlan.nameEn}. Upgrade to Enterprise for unlimited tables.`,
+      ctaAr: 'ترقية لباقة الأعمال (غير محدودة)',
+      ctaEn: 'Upgrade to Enterprise (Unlimited)',
+    };
+  };
+
   const handleAddTable = async (e: React.FormEvent) => {
     e.preventDefault();
     if (guardExpired() || !newTableNumber.trim()) return;
     if (tablesLimitReached) {
+      const info = getTableLimitUpgradeInfo();
       requestUpgrade(
-        'enterprise',
-        `وصلت للحد الأقصى للطاولات (${effectivePlanLimits.maxTables} طاولة)`,
+        info.plan,
+        `وصلت للحد الأقصى للطاولات (${effectivePlanLimits.maxTables})`,
         `Table Limit Reached (${effectivePlanLimits.maxTables})`,
-        `باقتك الحالية (${currentPlan.nameAr}) تسمح بإدارة ${effectivePlanLimits.maxTables} طاولة كحد أقصى. قم بالترقية إلى باقة الأعمال ($19.99) للحصول على طاولات غير محدودة.`,
-        `Your current plan (${currentPlan.nameEn}) supports up to ${effectivePlanLimits.maxTables} tables. Upgrade to Enterprise ($19.99) for unlimited tables.`
+        info.msgAr,
+        info.msgEn
       );
       return;
     }
@@ -2104,6 +2144,7 @@ export function RestaurantDashboard({
         tableNumber: newTableNumber.trim(),
         chairs: Math.max(1, Math.min(30, Number(newTableChairs) || 4)),
         tableType: newTableType,
+        shape: newTableShape,
         notes: newTableNotes.trim(),
         imageUrl: newTableImage || undefined,
       });
@@ -2111,7 +2152,7 @@ export function RestaurantDashboard({
       setNewTableNotes('');
       setNewTableImage('');
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تمت إضافة الطاولة بنجاح.' : 'Table added.');
+      showNotice(isAr ? 'تمت إضافة الطاولة ورسمها على مخطط الصالة.' : 'Table added to floor plan.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر إضافة الطاولة.');
     } finally {
@@ -2122,10 +2163,60 @@ export function RestaurantDashboard({
   const handleTableStatusChange = async (tableId: string, status: TableStatus) => {
     if (guardExpired()) return;
     try {
-      await updateTable(token, tableId, { status });
+      await updateTable(token, tableId, {
+        status,
+        manualOccupied: status === 'occupied',
+        occupiedAt: status === 'occupied' ? new Date().toISOString() : status === 'available' ? null : undefined,
+      });
       await onRefresh(restaurant.id);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر تحديث الطاولة.');
+    }
+  };
+
+  const handleUpdateTableDetails = async (
+    tableId: string,
+    payload: Partial<{
+      tableNumber: string;
+      chairs: number;
+      tableType: TableType;
+      shape: TableShape;
+      status: TableStatus;
+      manualOccupied: boolean;
+      occupiedAt: string | null;
+      currentOrderIds: string[];
+      notes: string;
+    }>
+  ) => {
+    if (guardExpired()) return;
+    setStatusError('');
+    try {
+      await updateTable(token, tableId, payload);
+      await onRefresh(restaurant.id);
+      if (payload.status === 'occupied') {
+        showNotice(isAr ? 'تم فتح الطاولة (أحمر — مشغولة).' : 'Table opened (Red — Occupied).');
+      } else if (payload.status === 'available') {
+        showNotice(isAr ? 'تم تفريغ الطاولة (أخضر — متاحة).' : 'Table freed (Green — Available).');
+      } else {
+        showNotice(isAr ? 'تم تحديث بيانات الطاولة.' : 'Table updated.');
+      }
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر تحديث الطاولة.');
+    }
+  };
+
+  const handleSaveFloorLayout = async (
+    positions: Array<{ id: string; posX: number; posY: number; shape?: TableShape }>
+  ) => {
+    if (guardExpired()) return;
+    setStatusError('');
+    try {
+      await saveFloorPlanLayout(token, restaurant.id, positions);
+      await onRefresh(restaurant.id);
+      showNotice(isAr ? 'تم حفظ تخطيط الصالة ومواقع الطاولات بنجاح.' : 'Floor plan layout saved.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'تعذر حفظ تخطيط الصالة.');
+      throw err;
     }
   };
 
@@ -2138,8 +2229,8 @@ export function RestaurantDashboard({
       await onRefresh(restaurant.id);
       showNotice(
         isAr
-          ? 'تم تسجيل المغادرة المبكرة وأصبحت الطاولة متاحة للحجز الفوري الآن.'
-          : 'Table released early and is now available for booking.'
+          ? 'تم إغلاق وتفريغ الطاولة وأصبحت متاحة (أخضر) الآن.'
+          : 'Table closed & freed — now available (Green).'
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر تحرير الطاولة.');
@@ -7062,238 +7153,363 @@ export function RestaurantDashboard({
 
               {!canUseTables ? (
                 <div className="p-6 rounded-2xl bg-[#12100E] border border-[#D4AF6A]/45 space-y-4">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#D4AF6A]/15 border border-[#D4AF6A]/40 text-[#D4AF6A] text-[11px] font-bold">
-                    <span>{isAr ? 'ميزة الباقة الاحترافية ($14.99)' : 'Pro Feature ($14.99)'}</span>
-                  </div>
                   <h3 className="text-lg font-extrabold text-[#F5EFE6]">
                     {isAr
-                      ? 'إدارة وحجز الطاولات متاحة بدءاً من الباقة الاحترافية ($14.99)'
-                      : 'Table Management & Reservations Require Pro ($14.99)'}
+                      ? 'إدارة الطاولات متوقفة مؤقتاً لانتهاء الاشتراك'
+                      : 'Table Management Paused — Subscription Expired'}
                   </h3>
                   <p className="text-xs text-[#A89D8D] max-w-xl leading-relaxed">
                     {isAr
-                      ? `باقتك الحالية (${currentPlan.nameAr}) تشمل المنيو الرقمي والطلبات فقط. قم بالترقية إلى الباقة الاحترافية ($14.99/شهرياً) أو باقة الأعمال ($19.99) لتفعيل شبكة الطاولات بالصور وحجوزات الضيوف.`
-                      : `Your current plan (${currentPlan.nameEn}) covers the digital menu and direct ordering. Upgrade to Pro ($14.99/mo) or Enterprise ($19.99/mo) to unlock visual tables and guest reservations.`}
+                      ? 'يرجى تجديد اشتراكك لإعادة فتح مخطط الصالة وإدارة الطاولات (التجريبية: 2 · الأساسية: 5 · الاحترافية: 7 · الأعمال: غير محدودة).'
+                      : 'Renew your subscription to unlock visual floor-plan tables (Trial: 2 · Starter: 5 · Pro: 7 · Enterprise: unlimited).'}
                   </p>
                   {canShowUpgrade && (
                     <button
                       type="button"
                       onClick={() => {
-                        setCheckoutPlan('pro');
+                        setCheckoutPlan('starter');
                         switchTab('billing');
                       }}
                       className="px-5 py-2.5 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
                     >
-                      {isAr ? 'ترقية إلى الباقة الاحترافية ($14.99)' : 'Upgrade to Pro ($14.99)'}
+                      {isAr ? 'عرض الباقات وتجديد الاشتراك' : 'View Plans & Renew'}
                     </button>
                   )}
                 </div>
               ) : (
                 <>
-                  {/* Table Plan Quota Meter */}
-                  <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="font-mono-tabular">
-                      <span className="text-[#A89D8D] font-sans">{isAr ? 'حد الطاولات في باقتك:' : 'Tables Quota:'} </span>
-                      <span className={`font-bold ${tablesLimitReached ? 'text-amber-300' : 'text-[#D4AF6A]'}`}>
-                        {tables.length} / {effectivePlanLimits.maxTables === -1 ? '∞' : effectivePlanLimits.maxTables}
-                      </span>
-                    </div>
-                    {tablesLimitReached && canShowUpgrade && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCheckoutPlan('enterprise');
-                          switchTab('billing');
-                        }}
-                        className="px-3.5 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] font-bold hover:bg-[#E2C285]"
-                      >
-                        {isAr ? 'ترقية لباقة الأعمال لطاولات غير محدودة' : 'Upgrade for Unlimited Tables'}
-                      </button>
-                    )}
-                  </div>
-
-                  <form
-                    onSubmit={handleAddTable}
-                className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
-              >
-                <div>
-                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                    {isAr ? 'اسم / رقم الطاولة' : 'Table Name / Number'}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newTableNumber}
-                    onChange={(e) => setNewTableNumber(e.target.value)}
-                    placeholder={isAr ? 'مثال: 04 أو جلسة VIP' : 'e.g. 04'}
-                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                    {isAr ? 'عدد الكراسي' : 'Chairs Count'}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    max="30"
-                    value={newTableChairs}
-                    onChange={(e) => setNewTableChairs(e.target.value)}
-                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                    {isAr ? 'نوع الطاولة' : 'Table Type'}
-                  </label>
-                  <select
-                    value={newTableType}
-                    onChange={(e) => setNewTableType(e.target.value as TableType)}
-                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
-                  >
-                    <option value="indoor">{isAr ? 'صالة داخلية' : 'Indoor'}</option>
-                    <option value="family">{isAr ? 'عائلات' : 'Family'}</option>
-                    <option value="outdoor">{isAr ? 'تراس خارجي' : 'Outdoor'}</option>
-                    <option value="vip">{isAr ? 'VIP خاصة' : 'VIP Lounge'}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                    {isAr ? 'وصف / موقع الطاولة' : 'Location Note'}
-                  </label>
-                  <input
-                    type="text"
-                    value={newTableNotes}
-                    onChange={(e) => setNewTableNotes(e.target.value)}
-                    placeholder={isAr ? 'بجوار النافذة' : 'Near window'}
-                    className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                    {isAr ? 'صورة الطاولة (اختياري)' : 'Table Photo (Optional)'}
-                  </label>
-                  <label className="cursor-pointer w-full inline-flex items-center justify-center gap-1.5 bg-[#191612] border border-[#2D261E] hover:border-[#D4AF6A] rounded-xl px-3 py-2 text-xs text-[#E6DCCB]">
-                    <ImageIcon className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                    <span>
-                      {newTableImage
-                        ? isAr
-                          ? 'تم رفع صورة ✓'
-                          : 'Uploaded ✓'
-                        : isAr
-                        ? 'رفع / افتراضي'
-                        : 'Upload / Auto'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="hidden"
-                      onChange={(e) => handleImageUpload(e, setNewTableImage, 800)}
-                    />
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={tableBusy || isExpired}
-                  className="py-2 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285] whitespace-nowrap disabled:opacity-50"
-                >
-                  {tableBusy ? '...' : isAr ? 'إضافة طاولة' : 'Add Table'}
-                </button>
-              </form>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {tables.map((tbl) => {
-                  const activeRes = reservations.find(
-                    (r) =>
-                      r.tableId === tbl.id &&
-                      r.status !== 'cancelled' &&
-                      (!r.endsAt || new Date(r.endsAt).getTime() > nowOrderTickMs)
-                  );
-                  const remainingMins =
-                    activeRes?.endsAt
-                      ? Math.max(0, Math.ceil((new Date(activeRes.endsAt).getTime() - nowOrderTickMs) / 60_000))
-                      : null;
-
-                  return (
-                  <div key={tbl.id} className="rounded-2xl bg-[#12100E] border border-[#2D261E] overflow-hidden flex flex-col">
-                    <div className="relative h-28 w-full bg-black/40 overflow-hidden">
-                      <img
-                        src={tbl.imageUrl || DEFAULT_TABLE_IMAGES[tbl.tableType] || tableIndoorImg}
-                        alt={tbl.tableNumber}
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent" />
-                      <span className="absolute bottom-2 right-2.5 text-sm font-extrabold text-[#F5EFE6]">
-                        {isAr ? `طاولة ${tbl.tableNumber}` : `Table ${tbl.tableNumber}`}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={isExpired}
-                        onClick={() => handleDeleteTable(tbl.id)}
-                        aria-label="Delete table"
-                        className="absolute top-2 left-2 p-1.5 rounded-lg bg-black/65 text-[#A89D8D] hover:text-red-400 disabled:opacity-40"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
-                      <div className="space-y-1.5">
-                        <div className="text-xs text-[#E6DCCB] flex items-center gap-2 font-mono-tabular">
-                          <Users className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                          <span>
-                            {tbl.chairs} {isAr ? 'كراسي' : 'chairs'}
+                  {/* Table Plan Quota Meter & View Switch */}
+                  {(() => {
+                    const upgradeInfo = getTableLimitUpgradeInfo();
+                    return (
+                      <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <div className="font-mono-tabular">
+                            <span className="text-[#A89D8D] font-sans">
+                              {isAr ? 'حد الطاولات في باقتك:' : 'Tables Quota:'}{' '}
+                            </span>
+                            <span className={`font-bold ${tablesLimitReached ? 'text-amber-300' : 'text-[#D4AF6A]'}`}>
+                              {tables.length} / {effectivePlanLimits.maxTables === -1 ? '∞' : effectivePlanLimits.maxTables}
+                            </span>
+                          </div>
+                          <span className="text-[#4A4137]">·</span>
+                          <span className="text-[#A89D8D]">
+                            {isAr ? upgradeInfo.currentAr : upgradeInfo.currentEn}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-sans text-[#A89D8D]">
-                            {isAr ? TABLE_TYPE_LABELS[tbl.tableType].ar : TABLE_TYPE_LABELS[tbl.tableType].en}
+                          <span className="hidden md:inline text-[11px] text-[#7A7064]">
+                            {isAr
+                              ? '(التجريبية: 2 · الأساسية: 5 · الاحترافية: 7 · الأعمال: بلا حدود)'
+                              : '(Trial: 2 · Starter: 5 · Pro: 7 · Enterprise: ∞)'}
                           </span>
                         </div>
-                        {(tbl.status === 'reserved' || tbl.status === 'occupied') && (
-                          <div className="space-y-1.5">
-                            {activeRes && (
-                              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-500/40 text-[11px] font-bold text-amber-300 font-mono-tabular">
-                                <Timer className="w-3 h-3 shrink-0" />
-                                <span>
-                                  {activeRes.time}
-                                  {activeRes.endTime ? ` ← ${activeRes.endTime}` : ''}
-                                  {remainingMins !== null ? ` (${remainingMins}${isAr ? ' د' : 'm'})` : ''}
-                                </span>
-                              </div>
-                            )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="inline-flex rounded-xl border border-[#2D261E] bg-[#191612] p-0.5">
                             <button
                               type="button"
-                              disabled={isExpired || releasingTableId === tbl.id}
-                              onClick={() => handleReleaseTableEarly(tbl.id)}
-                              className="w-full py-1.5 px-2.5 rounded-lg bg-emerald-950/75 hover:bg-emerald-900 border border-emerald-500/45 text-emerald-300 text-[11px] font-extrabold transition-colors disabled:opacity-50"
+                              onClick={() => setTablesViewMode('floor')}
+                              className={`px-3 py-1 rounded-lg font-bold text-[11px] transition-colors ${
+                                tablesViewMode === 'floor'
+                                  ? 'bg-[#D4AF6A] text-[#090807]'
+                                  : 'text-[#A89D8D] hover:text-[#F5EFE6]'
+                              }`}
                             >
-                              {releasingTableId === tbl.id
-                                ? '...'
-                                : isAr
-                                ? 'مغادرة مبكرة — إتاحة الطاولة الآن'
-                                : 'Early Departure — Release Now'}
+                              {isAr ? 'مخطط الصالة' : 'Floor Plan'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTablesViewMode('cards')}
+                              className={`px-3 py-1 rounded-lg font-bold text-[11px] transition-colors ${
+                                tablesViewMode === 'cards'
+                                  ? 'bg-[#D4AF6A] text-[#090807]'
+                                  : 'text-[#A89D8D] hover:text-[#F5EFE6]'
+                              }`}
+                            >
+                              {isAr ? 'البطاقات' : 'Cards'}
                             </button>
                           </div>
-                        )}
-                        {tbl.notes && <p className="text-xs text-[#A89D8D]">{tbl.notes}</p>}
+                          {tablesLimitReached && canShowUpgrade && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCheckoutPlan(upgradeInfo.plan);
+                                switchTab('billing');
+                              }}
+                              className="px-3.5 py-1.5 rounded-xl bg-[#D4AF6A] text-[#090807] font-bold hover:bg-[#E2C285]"
+                            >
+                              {isAr ? upgradeInfo.ctaAr : upgradeInfo.ctaEn}
+                            </button>
+                          )}
+                        </div>
                       </div>
+                    );
+                  })()}
 
-                      <select
-                        value={tbl.status}
-                        disabled={isExpired}
-                        onChange={(e) => handleTableStatusChange(tbl.id, e.target.value as TableStatus)}
-                        className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] disabled:opacity-50"
-                      >
-                        <option value="available">{isAr ? 'متاحة للحجز' : 'Available'}</option>
-                        <option value="reserved">{isAr ? 'محجوزة' : 'Reserved'}</option>
-                        <option value="occupied">{isAr ? 'مشغولة الآن' : 'Occupied'}</option>
-                      </select>
+                  {/* Add Table Form with Live Auto-Drawn Table & Chairs Preview */}
+                  <form
+                    onSubmit={handleAddTable}
+                    className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] grid grid-cols-1 lg:grid-cols-12 gap-4 items-center"
+                  >
+                    <div className="lg:col-span-2 flex flex-col items-center justify-center p-2 rounded-xl bg-[#090807] border border-[#241E17]">
+                      <TableGlyphSvg
+                        shape={newTableShape}
+                        chairs={Math.max(1, Math.min(30, Number(newTableChairs) || 4))}
+                        status="available"
+                        label={newTableNumber.trim() || (isAr ? 'معاينة' : 'New')}
+                        size="sm"
+                      />
+                      <span className="text-[10px] text-[#A89D8D] -mt-1">
+                        {isAr ? 'معاينة تلقائية للكراسي' : 'Live auto-draw'}
+                      </span>
                     </div>
-                  </div>
-                  );
-                })}
-              </div>
+
+                    <div className="lg:col-span-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                          {isAr ? 'اسم / رقم الطاولة' : 'Table Name / Number'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={newTableNumber}
+                          onChange={(e) => setNewTableNumber(e.target.value)}
+                          placeholder={isAr ? 'مثال: 04 أو VIP' : 'e.g. 04'}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                          {isAr ? 'عدد الكراسي' : 'Chairs Count'}
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min="1"
+                          max="30"
+                          value={newTableChairs}
+                          onChange={(e) => setNewTableChairs(e.target.value)}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs font-mono-tabular text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                          {isAr ? 'شكل الطاولة' : 'Shape'}
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setNewTableShape('rectangle')}
+                            className={`py-2 rounded-xl border text-xs font-bold transition-colors ${
+                              newTableShape === 'rectangle'
+                                ? 'bg-[#D4AF6A] text-[#090807] border-[#D4AF6A]'
+                                : 'bg-[#191612] text-[#A89D8D] border-[#2D261E] hover:text-[#F5EFE6]'
+                            }`}
+                          >
+                            {isAr ? 'مستطيلة' : 'Rect'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNewTableShape('circle')}
+                            className={`py-2 rounded-xl border text-xs font-bold transition-colors ${
+                              newTableShape === 'circle'
+                                ? 'bg-[#D4AF6A] text-[#090807] border-[#D4AF6A]'
+                                : 'bg-[#191612] text-[#A89D8D] border-[#2D261E] hover:text-[#F5EFE6]'
+                            }`}
+                          >
+                            {isAr ? 'دائرية' : 'Circle'}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                          {isAr ? 'نوع الجلسة' : 'Zone Type'}
+                        </label>
+                        <select
+                          value={newTableType}
+                          onChange={(e) => setNewTableType(e.target.value as TableType)}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
+                        >
+                          <option value="indoor">{isAr ? 'صالة داخلية' : 'Indoor'}</option>
+                          <option value="family">{isAr ? 'عائلات' : 'Family'}</option>
+                          <option value="outdoor">{isAr ? 'تراس خارجي' : 'Outdoor'}</option>
+                          <option value="vip">{isAr ? 'VIP خاصة' : 'VIP Lounge'}</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
+                          {isAr ? 'ملاحظة / موقع' : 'Location Note'}
+                        </label>
+                        <input
+                          type="text"
+                          value={newTableNotes}
+                          onChange={(e) => setNewTableNotes(e.target.value)}
+                          placeholder={isAr ? 'بجوار النافذة' : 'Near window'}
+                          className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={tableBusy || isExpired}
+                        className="py-2 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285] whitespace-nowrap disabled:opacity-50"
+                      >
+                        {tableBusy ? '...' : isAr ? '+ إضافة طاولة' : '+ Add Table'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Interactive Visual Floor Plan OR Classic Cards View */}
+                  {tablesViewMode === 'floor' ? (
+                    <FloorPlanBoard
+                      tables={tables}
+                      orders={orders}
+                      reservations={reservations}
+                      currency={restaurant.currency}
+                      isAr={isAr}
+                      isExpired={isExpired}
+                      nowTickMs={nowOrderTickMs}
+                      tableTypeLabels={TABLE_TYPE_LABELS}
+                      onSaveLayout={handleSaveFloorLayout}
+                      onUpdateTable={handleUpdateTableDetails}
+                      onReleaseTable={handleReleaseTableEarly}
+                      onDeleteTable={handleDeleteTable}
+                    />
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {tables.map((tbl) => {
+                        const isAvailable = tbl.status === 'available';
+                        const activeRes = reservations.find(
+                          (r) =>
+                            r.tableId === tbl.id &&
+                            r.status !== 'cancelled' &&
+                            (!r.endsAt || new Date(r.endsAt).getTime() > nowOrderTickMs)
+                        );
+                        const remainingMins = activeRes?.endsAt
+                          ? Math.max(
+                              0,
+                              Math.ceil((new Date(activeRes.endsAt).getTime() - nowOrderTickMs) / 60_000)
+                            )
+                          : null;
+
+                        return (
+                          <div
+                            key={tbl.id}
+                            className={`rounded-2xl bg-[#12100E] border overflow-hidden flex flex-col transition-colors ${
+                              isAvailable ? 'border-emerald-500/40' : 'border-red-500/55'
+                            }`}
+                          >
+                            <div className="relative h-28 w-full bg-[#090807] flex items-center justify-center overflow-hidden">
+                              <TableGlyphSvg
+                                shape={tbl.shape || 'rectangle'}
+                                chairs={tbl.chairs}
+                                status={tbl.status}
+                                label={tbl.tableNumber}
+                                size="sm"
+                              />
+                              <span
+                                className={`absolute top-2 right-2 px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                  isAvailable
+                                    ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-300'
+                                    : 'bg-red-950/90 border-red-500/50 text-red-200'
+                                }`}
+                              >
+                                {isAvailable
+                                  ? isAr
+                                    ? 'متاحة'
+                                    : 'Available'
+                                  : tbl.status === 'reserved'
+                                  ? isAr
+                                    ? 'محجوزة'
+                                    : 'Reserved'
+                                  : isAr
+                                  ? 'مشغولة'
+                                  : 'Occupied'}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isExpired}
+                                onClick={() => handleDeleteTable(tbl.id)}
+                                aria-label="Delete table"
+                                className="absolute top-2 left-2 p-1.5 rounded-lg bg-black/65 text-[#A89D8D] hover:text-red-400 disabled:opacity-40"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
+                              <div className="space-y-1.5">
+                                <div className="text-sm font-extrabold text-[#F5EFE6]">
+                                  {isAr ? `طاولة ${tbl.tableNumber}` : `Table ${tbl.tableNumber}`}
+                                </div>
+                                <div className="text-xs text-[#E6DCCB] flex items-center gap-2 font-mono-tabular">
+                                  <Users className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                                  <span>
+                                    {tbl.chairs} {isAr ? 'كراسي' : 'chairs'}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-sans text-[#A89D8D]">
+                                    {isAr
+                                      ? TABLE_TYPE_LABELS[tbl.tableType].ar
+                                      : TABLE_TYPE_LABELS[tbl.tableType].en}
+                                  </span>
+                                </div>
+                                {!isAvailable && activeRes && (
+                                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-500/40 text-[11px] font-bold text-amber-300 font-mono-tabular">
+                                    <Timer className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      {activeRes.time}
+                                      {activeRes.endTime ? ` ← ${activeRes.endTime}` : ''}
+                                      {remainingMins !== null
+                                        ? ` (${remainingMins}${isAr ? ' د' : 'm'})`
+                                        : ''}
+                                    </span>
+                                  </div>
+                                )}
+                                {tbl.notes && <p className="text-xs text-[#A89D8D]">{tbl.notes}</p>}
+                              </div>
+
+                              <div className="space-y-2">
+                                <button
+                                  type="button"
+                                  disabled={isExpired || releasingTableId === tbl.id}
+                                  onClick={() =>
+                                    isAvailable
+                                      ? handleTableStatusChange(tbl.id, 'occupied')
+                                      : handleReleaseTableEarly(tbl.id)
+                                  }
+                                  className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-extrabold transition-colors disabled:opacity-50 ${
+                                    isAvailable
+                                      ? 'bg-red-600/90 hover:bg-red-500 text-white'
+                                      : 'bg-emerald-600/90 hover:bg-emerald-500 text-white'
+                                  }`}
+                                >
+                                  {releasingTableId === tbl.id
+                                    ? '...'
+                                    : isAvailable
+                                    ? isAr
+                                      ? 'فتح الطاولة (أحمر)'
+                                      : 'Open Table (Red)'
+                                    : isAr
+                                    ? 'إغلاق وتفريغ (أخضر)'
+                                    : 'Close & Free (Green)'}
+                                </button>
+                                <select
+                                  value={tbl.status}
+                                  disabled={isExpired}
+                                  onChange={(e) =>
+                                    handleTableStatusChange(tbl.id, e.target.value as TableStatus)
+                                  }
+                                  className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A] disabled:opacity-50"
+                                >
+                                  <option value="available">{isAr ? 'متاحة (أخضر)' : 'Available (Green)'}</option>
+                                  <option value="reserved">{isAr ? 'محجوزة' : 'Reserved'}</option>
+                                  <option value="occupied">{isAr ? 'مشغولة (أحمر)' : 'Occupied (Red)'}</option>
+                                </select>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
               <div className="space-y-3">
                 <h3 className="text-lg font-bold text-[#F5EFE6]">

@@ -782,6 +782,9 @@ export function createTable(
     tableNumber: string;
     chairs: number;
     tableType: TableType;
+    shape?: 'rectangle' | 'circle';
+    posX?: number;
+    posY?: number;
     notes?: string;
     imageUrl?: string;
   }
@@ -803,7 +806,13 @@ export function updateTable(
     tableNumber: string;
     chairs: number;
     tableType: TableType;
+    shape: 'rectangle' | 'circle';
+    posX: number;
+    posY: number;
     status: TableStatus;
+    manualOccupied: boolean;
+    occupiedAt: string | null;
+    currentOrderIds: string[];
     notes: string;
     imageUrl: string;
   }>
@@ -813,6 +822,21 @@ export function updateTable(
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function saveFloorPlanLayout(
+  token: string,
+  restaurantId: string,
+  positions: Array<{ id: string; posX: number; posY: number; shape?: 'rectangle' | 'circle' }>
+): Promise<{ tables: RestaurantTable[] }> {
+  return apiRequest(
+    '/api/tables/layout',
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ restaurantId, positions }),
     },
     token
   );

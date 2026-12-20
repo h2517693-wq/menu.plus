@@ -111,6 +111,7 @@ import {
   type RestaurantDriver,
   type SupervisorPermissions,
   type TableReservation,
+  type TableShape,
   type TableStatus,
   type TableType,
 } from './src/types.ts';
@@ -1072,7 +1073,7 @@ function getRestaurantPlanCapabilities(rest: Restaurant): {
     maxCategories: isEnterprise ? -1 : plan.maxCategories,
     maxBranches: plan.maxBranches,
     maxTables: isEnterprise ? -1 : plan.maxTables,
-    canUseTablesAndReservations: effectiveTier === 'pro' || effectiveTier === 'enterprise',
+    canUseTablesAndReservations: isEnterprise || plan.maxTables !== 0,
     canUseThermalPrinter: true,
     canUseMultiPrinter: effectiveTier === 'pro' || effectiveTier === 'enterprise',
     canUseChefFeatured: effectiveTier === 'pro' || effectiveTier === 'enterprise',
@@ -5820,12 +5821,53 @@ async function startServer(): Promise<void> {
     res.json({ deleted: true });
   });
 
+  const clampFloorCoord = (value: unknown, fallback: number): number => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.round(Math.max(8, Math.min(92, n)) * 10) / 10;
+  };
+
+  const normalizeTableShape = (value: unknown): TableShape =>
+    value === 'circle' ? 'circle' : 'rectangle';
+
+  const getRecommendedUpgradeForTableLimit = (
+    rest: Restaurant
+  ): { planId: PlanId; ar: string; en: string; currentAr: string; currentEn: string } => {
+    const access = getRestaurantAccessState(rest);
+    if (access.isTrial) {
+      return {
+        planId: 'starter',
+        currentAr: 'الفترة التجريبية المجانية (7 أيام)',
+        currentEn: 'Free 7-Day Trial',
+        ar: 'قم بالترقية إلى الباقة الأساسية (5 طاولات) أو الاحترافية (7 طاولات) أو باقة الأعمال (طاولات غير محدودة).',
+        en: 'Upgrade to Starter (5 tables), Pro (7 tables), or Enterprise (unlimited tables).',
+      };
+    }
+    if (rest.planId === 'starter') {
+      return {
+        planId: 'pro',
+        currentAr: 'الباقة الأساسية',
+        currentEn: 'Starter Plan',
+        ar: 'قم بالترقية إلى الباقة الاحترافية (7 طاولات) أو باقة الأعمال (طاولات غير محدودة).',
+        en: 'Upgrade to Pro (7 tables) or Enterprise (unlimited tables).',
+      };
+    }
+    return {
+      planId: 'enterprise',
+      currentAr: 'الباقة الاحترافية',
+      currentEn: 'Pro Plan',
+      ar: 'قم بالترقية إلى باقة الأعمال للحصول على عدد طاولات غير محدود.',
+      en: 'Upgrade to Enterprise for unlimited tables.',
+    };
+  };
+
   // Tables Management (Owner & Active Supervisors)
   app.post('/api/tables', requireAuth, async (req: AuthedRequest, res) => {
     const restaurantId = sanitizeString(req.body?.restaurantId, 60);
     const tableNumber = sanitizeString(req.body?.tableNumber, 24);
     const chairs = Math.floor(Number(req.body?.chairs));
     const tableType = isValidTableType(req.body?.tableType) ? req.body.tableType : 'indoor';
+    const shape: TableShape = normalizeTableShape(req.body?.shape);
     const notes = sanitizeString(req.body?.notes, 120);
     const rawImg = isSafeImageUrl(req.body?.imageUrl)
       ? normalizeOrPersistImageUrl(req.body.imageUrl).url
@@ -5849,21 +5891,28 @@ async function startServer(): Promise<void> {
     const caps = getRestaurantPlanCapabilities(rest);
     if (!caps.canUseTablesAndReservations) {
       res.status(403).json({
-        error: 'ميزة إدارة وحجز الطاولات متاحة بدءاً من الباقة الاحترافية ($14.99). قم بالترقية لتفعيلها.',
+        error: 'ميزة إدارة الطاولات غير متاحة في الحساب المنتهي. يرجى تجديد الاشتراك.',
         upgradeRequired: true,
-        recommendedPlan: 'pro',
+        recommendedPlan: 'starter',
       });
       return;
     }
-    const currentTablesCount = db.tables.filter((t) => t.restaurantId === rest.id).length;
-    if (caps.maxTables !== -1 && currentTablesCount >= caps.maxTables) {
+    const existingTables = db.tables.filter((t) => t.restaurantId === rest.id);
+    if (caps.maxTables !== -1 && existingTables.length >= caps.maxTables) {
+      const rec = getRecommendedUpgradeForTableLimit(rest);
       res.status(403).json({
-        error: `وصلت للحد الأقصى للطاولات (${caps.maxTables} طاولة) في الباقة الحالية. قم بالترقية لباقة الأعمال للحصول على طاولات غير محدودة.`,
+        error: `وصلت للحد الأقصى للطاولات (${caps.maxTables} طاولات) في باقتك الحالية (${rec.currentAr}). ${rec.ar}`,
         upgradeRequired: true,
-        recommendedPlan: 'enterprise',
+        recommendedPlan: rec.planId,
       });
       return;
     }
+
+    const idx = existingTables.length;
+    const defaultPosX = 18 + (idx % 4) * 21;
+    const defaultPosY = 24 + (Math.floor(idx / 4) % 3) * 26;
+    const posX = req.body?.posX !== undefined ? clampFloorCoord(req.body.posX, defaultPosX) : defaultPosX;
+    const posY = req.body?.posY !== undefined ? clampFloorCoord(req.body.posY, defaultPosY) : defaultPosY;
 
     const table: RestaurantTable = {
       id: `tbl_${crypto.randomUUID().slice(0, 8)}`,
@@ -5871,7 +5920,13 @@ async function startServer(): Promise<void> {
       tableNumber,
       chairs,
       tableType,
+      shape,
+      posX,
+      posY,
       status: 'available',
+      manualOccupied: false,
+      occupiedAt: null,
+      currentOrderIds: [],
       notes,
       imageUrl: rawImg || getDefaultTableImage(tableType),
       createdAt: new Date().toISOString(),
@@ -5883,6 +5938,58 @@ async function startServer(): Promise<void> {
 
     scheduleCloudSyncForUser(rest.ownerId);
     res.status(201).json({ table });
+  });
+
+  // Batch save floor plan layout positions for a restaurant
+  app.patch('/api/tables/layout', requireAuth, async (req: AuthedRequest, res) => {
+    const restaurantId = sanitizeString(req.body?.restaurantId, 60);
+    const positionsRaw = Array.isArray(req.body?.positions) ? req.body.positions : [];
+    if (!restaurantId || positionsRaw.length === 0) {
+      res.status(400).json({ error: 'بيانات تخطيط الصالة غير صالحة.' });
+      return;
+    }
+    const db = readDb();
+    const rest = db.restaurants.find((r) => r.id === restaurantId && canManageRestaurant(db, r, req.auth!.sub));
+    if (!rest || !hasRestaurantPermission(db, rest, req.auth!.sub, 'manageTables')) {
+      res.status(403).json({ error: 'غير مصرح لك بتعديل مخطط طاولات هذا المطعم.' });
+      return;
+    }
+    if (getRestaurantAccessState(rest).isExpired) {
+      res.status(402).json({ error: 'انتهت الفترة التجريبية (7 أيام). يرجى الاشتراك لإدارة الطاولات.' });
+      return;
+    }
+
+    const posMap = new Map<string, { posX: number; posY: number; shape?: TableShape }>();
+    for (const entry of positionsRaw) {
+      const id = sanitizeString(entry?.id, 60);
+      if (!id) continue;
+      const shape =
+        entry?.shape === 'circle' || entry?.shape === 'rectangle'
+          ? (entry.shape as TableShape)
+          : undefined;
+      posMap.set(id, {
+        posX: clampFloorCoord(entry?.posX, 50),
+        posY: clampFloorCoord(entry?.posY, 50),
+        shape,
+      });
+    }
+
+    const updatedTables = await mutateDb((draft) => {
+      const changed: RestaurantTable[] = [];
+      for (const tbl of draft.tables) {
+        if (tbl.restaurantId !== rest.id) continue;
+        const p = posMap.get(tbl.id);
+        if (!p) continue;
+        tbl.posX = p.posX;
+        tbl.posY = p.posY;
+        if (p.shape) tbl.shape = p.shape;
+        changed.push(tbl);
+      }
+      return changed;
+    });
+
+    scheduleCloudSyncForUser(rest.ownerId);
+    res.json({ tables: updatedTables });
   });
 
   app.patch('/api/tables/:id', requireAuth, async (req: AuthedRequest, res) => {
@@ -5904,9 +6011,9 @@ async function startServer(): Promise<void> {
     }
     if (!getRestaurantPlanCapabilities(rest).canUseTablesAndReservations) {
       res.status(403).json({
-        error: 'ميزة إدارة وحجز الطاولات متاحة بدءاً من الباقة الاحترافية ($14.99). قم بالترقية لتفعيلها.',
+        error: 'ميزة إدارة الطاولات غير متاحة في الحساب المنتهي. يرجى تجديد الاشتراك.',
         upgradeRequired: true,
-        recommendedPlan: 'pro',
+        recommendedPlan: 'starter',
       });
       return;
     }
@@ -5930,7 +6037,50 @@ async function startServer(): Promise<void> {
       if (isValidTableType(req.body?.tableType)) {
         target.tableType = req.body.tableType;
       }
-      if (validStatus) target.status = validStatus;
+      if (req.body?.shape === 'circle' || req.body?.shape === 'rectangle') {
+        target.shape = req.body.shape;
+      }
+      if (req.body?.posX !== undefined) {
+        target.posX = clampFloorCoord(req.body.posX, target.posX ?? 50);
+      }
+      if (req.body?.posY !== undefined) {
+        target.posY = clampFloorCoord(req.body.posY, target.posY ?? 50);
+      }
+      if (validStatus) {
+        target.status = validStatus;
+        if (validStatus === 'occupied') {
+          if (!target.occupiedAt) target.occupiedAt = new Date().toISOString();
+          if (req.body?.manualOccupied !== undefined) {
+            target.manualOccupied = Boolean(req.body.manualOccupied);
+          } else {
+            target.manualOccupied = true;
+          }
+        } else if (validStatus === 'available') {
+          target.manualOccupied = false;
+          target.occupiedAt = null;
+          if (req.body?.currentOrderIds === undefined) {
+            target.currentOrderIds = [];
+          }
+        }
+      }
+      if (req.body?.manualOccupied !== undefined && !validStatus) {
+        target.manualOccupied = Boolean(req.body.manualOccupied);
+      }
+      if (req.body?.occupiedAt !== undefined) {
+        if (req.body.occupiedAt === null || req.body.occupiedAt === '') {
+          target.occupiedAt = null;
+        } else if (typeof req.body.occupiedAt === 'string') {
+          target.occupiedAt = sanitizeString(req.body.occupiedAt, 40);
+        }
+      }
+      if (Array.isArray(req.body?.currentOrderIds)) {
+        const allowedOrderIds = new Set(
+          draft.orders.filter((o) => o.restaurantId === rest.id).map((o) => o.id)
+        );
+        target.currentOrderIds = req.body.currentOrderIds
+          .map((oid: unknown) => sanitizeString(oid, 60))
+          .filter((oid: string) => oid && allowedOrderIds.has(oid));
+      }
       if (req.body?.notes !== undefined) target.notes = sanitizeString(req.body.notes, 120);
       if (req.body?.imageUrl !== undefined && isSafeImageUrl(req.body.imageUrl)) {
         const cleanUrl = normalizeOrPersistImageUrl(req.body.imageUrl).url;
@@ -5989,6 +6139,9 @@ async function startServer(): Promise<void> {
     const updatedTable = await mutateDb((draft) => {
       const tbl = draft.tables.find((t) => t.id === id)!;
       tbl.status = 'available';
+      tbl.manualOccupied = false;
+      tbl.occupiedAt = null;
+      tbl.currentOrderIds = [];
       const nowIso = new Date().toISOString();
       const nowTime = `${String(new Date().getHours()).padStart(2, '0')}:${String(
         new Date().getMinutes()

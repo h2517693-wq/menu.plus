@@ -25,7 +25,7 @@ export const FREE_TRIAL_LIMITS = {
   maxItems: 15,
   maxCategories: 5,
   maxBranches: 1,
-  maxTables: 5,
+  maxTables: 2,
 } as const;
 
 export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
@@ -40,13 +40,13 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     maxItems: 30,
     maxCategories: 7,
     maxBranches: 1,
-    maxTables: 0,
+    maxTables: 5,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
       'فتح تسجيل وربط طابعة كاشير واحدة (80mm / 58mm) + برنامج الطباعة التلقائي',
       'إضافة حتى 30 صنفاً و 7 أقسام مرتبة (تبقى محفوظة دائماً بدون حذف)',
       'باركود QR فوري قابل للطباعة وإدارة الأسعار والخصومات',
-      'طلبات التوصيل والاستلام المباشر عبر لوحة التحكم (فرع واحد، بدون طاولات)',
+      'إدارة حتى 5 طاولات على مخطط الصالة التفاعلي + طلبات التوصيل والاستلام (فرع واحد)',
       'المساعد الذكي لإرشاد مطعمك وتخصيص الألوان والخريطة',
     ],
     featuresEn: [
@@ -54,7 +54,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
       'Unlock 1 cashier thermal printer (80mm/58mm) + Print Bridge auto-printing',
       'Up to 30 dishes & 7 ordered categories (permanently preserved)',
       'Instant printable QR code, dynamic pricing & discounts',
-      'Delivery & pickup orders directly in your dashboard (1 branch, no tables)',
+      'Up to 5 interactive floor-plan tables + delivery & pickup orders (1 branch)',
       'Built-in Smart Assistant, custom colors & delivery map pin',
     ],
   },
@@ -69,13 +69,13 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     maxItems: 75,
     maxCategories: 9,
     maxBranches: 3,
-    maxTables: 20,
+    maxTables: 7,
     featured: true,
     featuresAr: [
       'إزالة عبارة «طُوّر بواسطة Menu Plus» من أسفل منيو مطعمك',
       'فتح ربط أنظمة نقاط البيع العالمية POS (API / Webhook / الجسر المحلي / CSV-JSON)',
       'إضافة حتى 75 صنفاً و 9 أقسام مع صور متعددة وترتيب مرن للأقسام',
-      'إدارة حتى 20 طاولة مع شبكة الحجز التفاعلي بالصور والمؤقت',
+      'إدارة حتى 7 طاولات على مخطط الصالة التفاعلي مع فتح/إغلاق فوري وحجز بالمؤقت',
       'ربط عدة طابعات حرارية 80mm / 58mm وتوجيه أقسام المطبخ + محطة أندرويد QR',
       'خصومات ذكية، تنبيهات أطباق الشيف، وحتى 3 فروع + تتبع GPS للدلفري',
     ],
@@ -83,7 +83,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
       'Remove "Powered by Menu Plus" footer branding',
       'Unlock Universal POS Hub (Cloud API/Webhook, 2-Way Windows Bridge & CSV/JSON)',
       'Up to 75 dishes & 9 categories with multi-photo galleries & custom sort order',
-      'Manage up to 20 interactive tables & timed reservations',
+      'Manage up to 7 interactive floor-plan tables with live open/close & timed reservations',
       'Multi-printer POS (80mm/58mm), kitchen department routing & Android QR station',
       'Chef’s Special badges, smart discounts, up to 3 branches & live GPS tracking',
     ],
@@ -541,6 +541,7 @@ export interface PublicPlatformConfig {
 
 export type TableType = 'indoor' | 'family' | 'outdoor' | 'vip';
 export type TableStatus = 'available' | 'reserved' | 'occupied';
+export type TableShape = 'rectangle' | 'circle';
 
 export interface RestaurantTable {
   id: string;
@@ -548,7 +549,13 @@ export interface RestaurantTable {
   tableNumber: string;
   chairs: number;
   tableType: TableType;
+  shape?: TableShape;
+  posX?: number; // 0-100 percentage on floor plan canvas
+  posY?: number; // 0-100 percentage on floor plan canvas
   status: TableStatus;
+  manualOccupied?: boolean;
+  occupiedAt?: string | null;
+  currentOrderIds?: string[];
   notes: string;
   imageUrl?: string;
   activeReservationEndsAt?: string;
