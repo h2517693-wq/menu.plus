@@ -414,6 +414,20 @@ export function ThermalReceiptModal({
                     : 'Your order is confirmed in the restaurant dashboard. You can track live delivery or send a reminder anytime.'}
                 </p>
 
+                <div className="mt-2 p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/50 text-[11px] font-bold text-amber-200 leading-relaxed flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {isAr
+                      ? 'احفظ رقم الطلب لأنه يظهر لمرة واحدة فقط لتتمكن من متابعة طلبك في تتبع الطلبات.'
+                      : 'Save your order number — it is shown only once so you can track your order in Order Tracking.'}
+                  </span>
+                  <span
+                    dir="ltr"
+                    className="px-2 py-0.5 rounded bg-black/50 border border-amber-400/40 text-amber-300 font-mono-tabular font-extrabold shrink-0"
+                  >
+                    #{currentOrder.orderNumber}
+                  </span>
+                </div>
+
                 {elapsedLabel && (
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/35 border border-white/15 text-[11px] font-bold text-[#F5EFE6] mt-1">
                     <Timer className="w-3.5 h-3.5 text-amber-300" />

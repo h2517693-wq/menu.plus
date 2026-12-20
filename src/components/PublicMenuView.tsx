@@ -41,7 +41,6 @@ import {
 } from 'lucide-react';
 import {
   fetchPublicMenu,
-  fetchPublicOrderStatus,
   lookupPublicOrder,
   remindPublicOrder,
   submitCustomerOrder,
@@ -362,16 +361,9 @@ export function PublicMenuView({
   const [orderError, setOrderError] = useState('');
   const [completedOrder, setCompletedOrder] = useState<CustomerOrder | null>(null);
 
-  // Saved Customer Orders & Live Tracking State
-  const [savedOrders, setSavedOrders] = useState<CustomerOrder[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(`menuplus_orders_${slug}`);
-      return raw ? (JSON.parse(raw) as CustomerOrder[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Order Tracking & Verified Lookup State (search-only — no automatic browser order history)
   const [myOrdersOpen, setMyOrdersOpen] = useState(false);
+  const [lookedUpOrder, setLookedUpOrder] = useState<CustomerOrder | null>(null);
   const [trackingOrder, setTrackingOrder] = useState<CustomerOrder | null>(null);
   const [lookupOrderNumber, setLookupOrderNumber] = useState('');
   const [lookupPhone, setLookupPhone] = useState('');
@@ -400,17 +392,9 @@ export function PublicMenuView({
     return clean.startsWith('+') ? clean : `${dial} ${clean.replace(/^0+/, '')}`;
   };
 
-  const upsertSavedOrder = (nextOrder: CustomerOrder) => {
-    setSavedOrders((prev) => {
-      const filtered = prev.filter((o) => o.id !== nextOrder.id);
-      const next = [nextOrder, ...filtered].slice(0, 12);
-      try {
-        window.localStorage.setItem(`menuplus_orders_${slug}`, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota restrictions
-      }
-      return next;
-    });
+  const syncActiveOrderUpdate = (nextOrder: CustomerOrder) => {
+    setLookedUpOrder((prev) => (prev && prev.id === nextOrder.id ? nextOrder : prev));
+    setTrackingOrder((prev) => (prev && prev.id === nextOrder.id ? nextOrder : prev));
   };
 
   useEffect(() => {
@@ -418,30 +402,6 @@ export function PublicMenuView({
     const t = window.setInterval(() => setNowTickMs(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [myOrdersOpen, sectionMode]);
-
-  useEffect(() => {
-    if (!myOrdersOpen || savedOrders.length === 0) return;
-    let active = true;
-    const refreshSaved = async () => {
-      for (const ord of savedOrders.slice(0, 5)) {
-        if (ord.status === 'completed' || ord.status === 'cancelled') continue;
-        try {
-          const res = await fetchPublicOrderStatus(slug, ord.id);
-          if (active && res.order) {
-            upsertSavedOrder(res.order);
-          }
-        } catch {
-          // Ignore transient polling error
-        }
-      }
-    };
-    refreshSaved();
-    const timer = window.setInterval(refreshSaved, 5000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [myOrdersOpen, slug]);
 
   useEffect(() => {
     let active = true;
@@ -652,7 +612,6 @@ export function PublicMenuView({
       setApartmentNumber('');
       setPaymentMethod('cash');
       setCheckoutOpen(false);
-      upsertSavedOrder(res.order);
       setCompletedOrder(res.order);
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : 'تعذر إرسال الطلب.');
@@ -676,10 +635,10 @@ export function PublicMenuView({
     setLookupLoading(true);
     try {
       const res = await lookupPublicOrder(restaurant.slug, lookupOrderNumber, lookupPhone);
-      upsertSavedOrder(res.order);
-      setTrackingOrder(res.order);
-      setMyOrdersOpen(false);
+      setLookedUpOrder(res.order);
+      setDrawerRemindMsg('');
     } catch (err) {
+      setLookedUpOrder(null);
       setLookupError(err instanceof Error ? err.message : 'تعذر العثور على الطلب.');
     } finally {
       setLookupLoading(false);
@@ -691,7 +650,7 @@ export function PublicMenuView({
     setDrawerRemindMsg('');
     try {
       const res = await remindPublicOrder(restaurant.slug, ord.id, { phone: ord.customerPhone });
-      upsertSavedOrder(res.order);
+      syncActiveOrderUpdate(res.order);
       const b = getBusinessLocale(restaurant.businessType);
       setDrawerRemindMsg(
         isAr
@@ -904,11 +863,6 @@ export function PublicMenuView({
               >
                 <Truck className={`w-3.5 h-3.5 ${theme.text}`} />
                 <span>{isAr ? 'طلباتي وتتبع الطلب' : 'Track My Orders'}</span>
-                {savedOrders.length > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-black text-[10px] font-extrabold font-mono-tabular">
-                    {savedOrders.length}
-                  </span>
-                )}
               </button>
             </div>
 
@@ -1096,7 +1050,7 @@ export function PublicMenuView({
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className={`text-xs font-extrabold tracking-wide ${theme.text}`}>
-                        {isAr ? 'أحدث الأطباق والصور المتحركة' : 'Live Chef & Newly Added Dishes'}
+                        {isAr ? 'الأكثر شيوعاً' : 'Most Popular'}
                       </span>
                       <span className={`text-[11px] ${subText}`}>
                         {isAr ? 'تتحرك الصور تلقائياً · اضغط للمعاينة' : 'Continuous motion · Tap to inspect'}
@@ -2812,7 +2766,7 @@ export function PublicMenuView({
                     src={imgs[activeIdx]}
                     alt={isAr ? inspectedItem.name : inspectedItem.nameEn}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover animate-dish-alive"
+                    className="w-full h-full object-cover"
                   />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center text-[#8E8272]">
@@ -3019,104 +2973,7 @@ export function PublicMenuView({
               </div>
             )}
 
-            {/* Saved Orders List */}
-            {savedOrders.length > 0 ? (
-              <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
-                {savedOrders.map((ord) => {
-                  const acceptedMs = ord.acceptedAt ? new Date(ord.acceptedAt).getTime() : NaN;
-                  const completedMs = ord.completedAt ? new Date(ord.completedAt).getTime() : NaN;
-                  const elapsed = Number.isFinite(acceptedMs)
-                    ? Number.isFinite(completedMs)
-                      ? formatElapsedArabic(completedMs - acceptedMs)
-                      : formatElapsedArabic(nowTickMs - acceptedMs)
-                    : null;
-                  const statusLabelAr: Record<string, string> = {
-                    pending: 'بانتظار القبول',
-                    accepted: 'مقبول',
-                    new: 'جديد',
-                    preparing: 'قيد التحضير',
-                    ready: 'جاهز',
-                    out_for_delivery: 'جاري التوصيل',
-                    completed: 'مكتمل',
-                    cancelled: 'ملغى',
-                  };
-                  return (
-                    <div
-                      key={ord.id}
-                      className="p-4 rounded-xl bg-[#181410] border border-[#2D261E] space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono-tabular font-extrabold text-sm text-[#D4AF6A]">
-                            #{ord.orderNumber}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                            {statusLabelAr[ord.status] || ord.status}
-                          </span>
-                        </div>
-                        <span className="text-xs font-mono-tabular font-bold text-[#F5EFE6]">
-                          {ord.currency}
-                          {ord.grandTotal.toFixed(2)}
-                        </span>
-                      </div>
-
-                      {elapsed && (
-                        <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-300 font-semibold">
-                          <Timer className="w-3.5 h-3.5" />
-                          <span>
-                            {ord.completedAt
-                              ? `استغرق من القبول للاكتمال: ${elapsed}`
-                              : `الوقت منذ القبول: ${elapsed}`}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMyOrdersOpen(false);
-                            setTrackingOrder(ord);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-extrabold transition-colors"
-                        >
-                          <Truck className="w-3.5 h-3.5" />
-                          <span>{isAr ? 'صفحة التوصيل والوقت' : 'Track Delivery'}</span>
-                        </button>
-                        {ord.status !== 'completed' && ord.status !== 'cancelled' && (
-                          <button
-                            type="button"
-                            onClick={() => handleQuickRemind(ord)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-amber-500/30 text-amber-200 text-xs font-bold transition-colors"
-                          >
-                            <BellRing className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'تذكير المطعم' : 'Remind'}</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMyOrdersOpen(false);
-                            setCompletedOrder(ord);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[#E6DCCB] text-xs font-semibold transition-colors"
-                        >
-                          <span>{isAr ? 'الفاتورة' : 'Receipt'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="p-4 rounded-xl bg-[#0D0B09] border border-[#29231B] text-center text-xs text-[#A89D8D]">
-                {isAr
-                  ? 'لا توجد طلبات محفوظة على هذا الجهاز بعد — يمكنك البحث برقم الطلب والهاتف أدناه.'
-                  : 'No orders saved on this browser yet — look up any order below.'}
-              </div>
-            )}
-
-            {/* Manual Order Lookup Form — Protected by Order Number + Phone Verification */}
+            {/* Search-Only Order Lookup Form — Protected by Order Number + Phone Verification */}
             <form
               onSubmit={handleLookupOrder}
               className="p-4 rounded-xl bg-[#0C0A08] border border-[#29231B] space-y-3"
@@ -3127,8 +2984,8 @@ export function PublicMenuView({
                 </div>
                 <p className="text-[11px] text-[#A89D8D]">
                   {isAr
-                    ? 'حفاظاً على خصوصية بياناتك، يلزم مطابقة رقم الهاتف المسجل مع رقم الطلب.'
-                    : 'For customer privacy, your phone number must match the order record.'}
+                    ? 'حفاظاً على خصوصية بياناتك، أدخل رقم الطلب ورقم الهاتف المسجل لعرض حالة الطلب والفاتورة.'
+                    : 'For your privacy, enter your order number and registered phone number to view order status and invoice.'}
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -3155,17 +3012,116 @@ export function PublicMenuView({
               <button
                 type="submit"
                 disabled={lookupLoading}
-                className={`w-full py-2 rounded-lg text-xs font-extrabold ${theme.primary} disabled:opacity-60`}
+                className={`w-full py-2.5 rounded-lg text-xs font-extrabold ${theme.primary} disabled:opacity-60`}
               >
                 {lookupLoading
                   ? isAr
                     ? 'جاري التحقق والبحث...'
                     : 'Verifying & Searching...'
                   : isAr
-                  ? 'بحث وفتح التتبع المباشر'
-                  : 'Find & Track Order'}
+                  ? 'بحث وعرض حالة الطلب والفاتورة'
+                  : 'Search & View Order & Invoice'}
               </button>
             </form>
+
+            {/* Verified Lookup Result (shown ONLY after successful search) */}
+            {lookedUpOrder && (() => {
+              const ord = lookedUpOrder;
+              const acceptedMs = ord.acceptedAt ? new Date(ord.acceptedAt).getTime() : NaN;
+              const completedMs = ord.completedAt ? new Date(ord.completedAt).getTime() : NaN;
+              const elapsed = Number.isFinite(acceptedMs)
+                ? Number.isFinite(completedMs)
+                  ? formatElapsedArabic(completedMs - acceptedMs)
+                  : formatElapsedArabic(nowTickMs - acceptedMs)
+                : null;
+              const statusLabelAr: Record<string, string> = {
+                pending: 'بانتظار القبول',
+                accepted: 'مقبول',
+                new: 'جديد',
+                preparing: 'قيد التحضير',
+                ready: 'جاهز',
+                out_for_delivery: 'جاري التوصيل',
+                completed: 'مكتمل',
+                cancelled: 'ملغى',
+              };
+              const statusLabelEn: Record<string, string> = {
+                pending: 'Pending Acceptance',
+                accepted: 'Accepted',
+                new: 'New',
+                preparing: 'Preparing',
+                ready: 'Ready',
+                out_for_delivery: 'Out for Delivery',
+                completed: 'Completed',
+                cancelled: 'Cancelled',
+              };
+              return (
+                <div className="p-4 rounded-xl bg-[#181410] border border-[#D4AF6A]/40 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono-tabular font-extrabold text-sm text-[#D4AF6A]">
+                        #{ord.orderNumber}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        {isAr ? statusLabelAr[ord.status] || ord.status : statusLabelEn[ord.status] || ord.status}
+                      </span>
+                    </div>
+                    <span className="text-xs font-mono-tabular font-bold text-[#F5EFE6]">
+                      {ord.currency}
+                      {ord.grandTotal.toFixed(2)}
+                    </span>
+                  </div>
+
+                  {elapsed && (
+                    <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-300 font-semibold">
+                      <Timer className="w-3.5 h-3.5" />
+                      <span>
+                        {ord.completedAt
+                          ? isAr
+                            ? `استغرق من القبول للاكتمال: ${elapsed}`
+                            : `Total time: ${elapsed}`
+                          : isAr
+                          ? `الوقت منذ القبول: ${elapsed}`
+                          : `Elapsed since accepted: ${elapsed}`}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMyOrdersOpen(false);
+                        setTrackingOrder(ord);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-extrabold transition-colors"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'صفحة التوصيل والوقت' : 'Track Delivery'}</span>
+                    </button>
+                    {ord.status !== 'completed' && ord.status !== 'cancelled' && (
+                      <button
+                        type="button"
+                        onClick={() => handleQuickRemind(ord)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-amber-500/30 text-amber-200 text-xs font-bold transition-colors"
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'تذكير المطعم' : 'Remind'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMyOrdersOpen(false);
+                        setCompletedOrder(ord);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[#E6DCCB] text-xs font-semibold transition-colors"
+                    >
+                      <span>{isAr ? 'الفاتورة' : 'Invoice'}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -3178,7 +3134,7 @@ export function PublicMenuView({
         restaurantSlug={restaurant.slug}
         lang={lang}
         isCustomerConfirmation
-        onOrderUpdate={upsertSavedOrder}
+        onOrderUpdate={syncActiveOrderUpdate}
         onOpenTracking={(ord) => {
           setCompletedOrder(null);
           setTrackingOrder(ord);
@@ -3194,8 +3150,7 @@ export function PublicMenuView({
           restaurant={restaurant}
           googleMapsApiKey={googleMapsApiKey}
           onOrderUpdate={(updated) => {
-            setTrackingOrder(updated);
-            upsertSavedOrder(updated);
+            syncActiveOrderUpdate(updated);
           }}
           onClose={() => setTrackingOrder(null)}
         />
