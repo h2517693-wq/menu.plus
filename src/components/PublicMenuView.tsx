@@ -1011,16 +1011,16 @@ export function PublicMenuView({
         {menuLimited && (
           <div className={`p-4 rounded-xl border ${theme.border} text-xs leading-relaxed ${surfaceCard}`}>
             {isAr
-              ? `تنبيه: انتهى اشتراك هذا المطعم مؤقتاً — يتم حالياً عرض حدود الباقة المجانية فقط (بحد أقصى ${FREE_TRIAL_LIMITS.maxCategories} أقسام و ${FREE_TRIAL_LIMITS.maxItems} صنفاً بالترتيب)${
+              ? `تنبيه: انتهى اشتراك ${biz.entitySingularAr} مؤقتاً — يتم حالياً عرض حدود الباقة المجانية فقط (بحد أقصى ${FREE_TRIAL_LIMITS.maxCategories} أقسام و ${FREE_TRIAL_LIMITS.maxItems} عنصر بالترتيب)${
                   hiddenCategoriesCount > 0 || hiddenItemsCount > 0
-                    ? ` وإخفاء ${hiddenCategoriesCount} قسم و ${hiddenItemsCount} صنف إضافي`
+                    ? ` وإخفاء ${hiddenCategoriesCount} قسم و ${hiddenItemsCount} عنصر إضافي`
                     : ''
                 }، وتوقفت الطلبات والحجوزات مؤقتاً لحين تجديد الاشتراك.`
-              : `Notice: This restaurant’s subscription has ended — only the free-tier allowance (up to ${FREE_TRIAL_LIMITS.maxCategories} categories and ${FREE_TRIAL_LIMITS.maxItems} dishes in order)${
+              : `Notice: This ${biz.entitySingularEn.toLowerCase()}’s subscription has ended — only the free-tier allowance (up to ${FREE_TRIAL_LIMITS.maxCategories} categories and ${FREE_TRIAL_LIMITS.maxItems} ${biz.itemPluralEn.toLowerCase()} in order)${
                   hiddenCategoriesCount > 0 || hiddenItemsCount > 0
-                    ? ` is visible (${hiddenCategoriesCount} extra categories & ${hiddenItemsCount} dishes hidden)`
+                    ? ` is visible (${hiddenCategoriesCount} extra categories & ${hiddenItemsCount} ${biz.itemPluralEn.toLowerCase()} hidden)`
                     : ''
-                } while ordering and reservations are paused until renewal.`}
+                } while ordering and bookings are paused until renewal.`}
           </div>
         )}
 
@@ -1258,7 +1258,7 @@ export function PublicMenuView({
 
               {tables.length === 0 ? (
                 <div className={`p-10 text-center rounded-xl border text-sm ${surfaceCard} ${subText}`}>
-                  {isAr ? 'لم يضف المطعم طاولات للحجز بعد.' : 'No tables listed yet.'}
+                  {isAr ? `لم يضف ${biz.entitySingularAr} طاولات أو مواعيد للحجز بعد.` : `No bookings listed by this ${biz.entitySingularEn.toLowerCase()} yet.`}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -1458,7 +1458,7 @@ export function PublicMenuView({
                         className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg border text-xs font-semibold ${surfaceCard}`}
                       >
                         <MessageCircle className="w-4 h-4 text-emerald-500" />
-                        <span>{isAr ? 'تواصل اختياري مع المطعم (واتساب)' : 'Optional Restaurant Chat (WhatsApp)'}</span>
+                        <span>{isAr ? biz.whatsappChatTitleAr : biz.whatsappChatTitleEn}</span>
                       </a>
                     )}
                     <button
@@ -1646,8 +1646,8 @@ export function PublicMenuView({
                         ? 'جاري إرسال الحجز...'
                         : 'Submitting...'
                       : isAr
-                      ? 'إرسال إشعار الحجز للمطعم'
-                      : 'Confirm Reservation'}
+                      ? `إرسال إشعار الحجز إلى ${biz.entitySingularAr}`
+                      : 'Confirm Booking'}
                   </button>
                 </form>
               )}
@@ -2303,7 +2303,7 @@ export function PublicMenuView({
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${theme.border} ${theme.bgSoft}`}
                       >
                         <MapPin className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'فتح موقع المطعم على الخريطة (GPS)' : 'Open Restaurant on Maps'}</span>
+                        <span>{isAr ? biz.openMapLabelAr : biz.openMapLabelEn}</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
@@ -2338,18 +2338,16 @@ export function PublicMenuView({
                   {isAr ? restaurant.name : restaurant.nameEn || restaurant.name}
                 </h2>
                 <p className={`text-xs leading-relaxed ${subText}`} style={customDescStyle}>
-                  {isAr
-                    ? 'امسح باركود المنيو أو شارك الرابط للوصول السريع إلى قائمة الطعام والطلب مباشرة.'
-                    : 'Scan or share the menu QR code to open the menu and order anytime.'}
+                  {isAr ? biz.qrSubtitleAr : biz.qrSubtitleEn}
                 </p>
               </div>
             )}
 
-            {/* Medium Menu QR Barcode Block at Contact & Restaurant Footer */}
+            {/* Medium QR Barcode Block at Contact & Footer */}
             <div className={`md:col-span-4 flex flex-col items-center text-center p-4 rounded-2xl border ${borderLine} ${isLight ? 'bg-neutral-50/90' : 'bg-[#090807]/85'}`}>
               <div className={`inline-flex items-center gap-1.5 text-xs font-extrabold mb-2.5 ${theme.text}`}>
                 <QrCode className="w-4 h-4" />
-                <span>{isAr ? 'باركود المنيو للطلب والمشاركة' : 'Menu QR Code'}</span>
+                <span>{isAr ? biz.qrHeadingAr : biz.qrHeadingEn}</span>
               </div>
               {menuQrDataUrl ? (
                 <div className="p-2.5 rounded-2xl bg-white border-2 border-[#D4AF6A]/55 shadow-md">
@@ -2366,7 +2364,7 @@ export function PublicMenuView({
               )}
               <p className={`text-[11px] mt-2 font-semibold ${subText}`}>
                 {isAr
-                  ? `وجّه الكاميرا لفتح منيو «${restaurant.name}»`
+                  ? `وجّه الكاميرا لفتح ${biz.menuNounAr} «${restaurant.name}»`
                   : `Scan to open ${restaurant.nameEn || restaurant.name}`}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 mt-2.5">
@@ -2413,7 +2411,7 @@ export function PublicMenuView({
           {hasAnySocial && (
             <div className={`pt-4 border-t ${borderLine} space-y-2.5`}>
               <div className="text-xs font-bold" style={customTextStyle}>
-                {isAr ? 'للتواصل مع المطعم ومتابعة حساباتنا' : 'Contact & Follow Us'}
+                {isAr ? biz.contactFollowTitleAr : biz.contactFollowTitleEn}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {waDigits && (
@@ -2425,7 +2423,7 @@ export function PublicMenuView({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#16A34A] text-white text-xs font-bold hover:bg-[#15803D]"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
-                    <span>{isAr ? 'واتساب المطعم (للتواصل)' : 'Restaurant WhatsApp'}</span>
+                    <span>{isAr ? biz.whatsappBtnAr : biz.whatsappBtnEn}</span>
                   </a>
                 )}
                 {social.instagram && (
@@ -2952,8 +2950,8 @@ export function PublicMenuView({
                   </h3>
                   <p className="text-[11px] text-[#A89D8D]">
                     {isAr
-                      ? 'تابع حالة طلبك، الوقت المستغرق منذ القبول، وأرسل تذكيراً للمطعم'
-                      : 'Track live progress, elapsed duration, or send a reminder'}
+                      ? `تابع حالة طلبك، الوقت المستغرق منذ القبول، وأرسل تذكيراً إلى ${biz.entitySingularAr}`
+                      : `Track live progress, elapsed duration, or remind ${biz.entitySingularEn.toLowerCase()}`}
                   </p>
                 </div>
               </div>
@@ -3105,7 +3103,7 @@ export function PublicMenuView({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-amber-500/30 text-amber-200 text-xs font-bold transition-colors"
                       >
                         <BellRing className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'تذكير المطعم' : 'Remind'}</span>
+                        <span>{isAr ? biz.remindEntityAr : 'Remind'}</span>
                       </button>
                     )}
                     <button

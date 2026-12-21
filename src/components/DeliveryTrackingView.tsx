@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import type { CustomerOrder, OrderStatus, Restaurant } from '../types';
 import { fetchPublicOrderStatus, remindPublicOrder } from '../lib/api';
+import { getBusinessLocale } from '../lib/businessLabels';
 
 interface DeliveryTrackingViewProps {
   open: boolean;
@@ -341,7 +342,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
       return {
         started: false,
         completed: false,
-        formatted: 'بانتظار قبول المطعم للطلب',
+        formatted: `بانتظار قبول ${getBusinessLocale(restaurant.businessType).entitySingularAr} للطلب`,
       };
     }
     if (Number.isFinite(completedMs)) {
@@ -441,7 +442,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
       });
       setOrder(res.order);
       onOrderUpdate?.(res.order);
-      setReminderMsg('تم إرسال تنبيه التذكير مباشرة إلى لوحة المطعم وسيتابعون طلبك فوراً.');
+      setReminderMsg(`تم إرسال تنبيه التذكير مباشرة إلى لوحة ${getBusinessLocale(restaurant.businessType).entitySingularAr} وسيتابعون طلبك فوراً.`);
     } catch (err) {
       setReminderErr(err instanceof Error ? err.message : 'تعذر إرسال التذكير.');
     } finally {
@@ -560,7 +561,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
                 <div className="flex flex-wrap items-center gap-3 text-[#C7B8A3]">
                   <span className="inline-flex items-center gap-1">
                     <Store className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                    <span>المطعم</span>
+                    <span>{getBusinessLocale(restaurant.businessType).entitySingularAr}</span>
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5 text-emerald-400" />
@@ -600,7 +601,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#191612] border border-amber-500/40 text-amber-300 font-bold hover:bg-amber-950/60"
                     >
                       <Store className="w-3 h-3" />
-                      <span>موقع المطعم</span>
+                      <span>موقع {getBusinessLocale(restaurant.businessType).entitySingularAr}</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   )}
@@ -613,7 +614,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
           <div className="rounded-2xl bg-[#14110D] border border-amber-500/20 p-4">
             {order.status === 'cancelled' ? (
               <div className="text-center py-2 text-rose-400 font-bold text-sm">
-                تم إلغاء هذا الطلب من قبل المطعم
+                تم إلغاء هذا الطلب من قبل {getBusinessLocale(restaurant.businessType).entitySingularAr}
               </div>
             ) : (
               <div className="grid grid-cols-5 gap-2">
@@ -699,7 +700,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div>
                     <p className="text-sm font-extrabold text-[#F5EFE6]">
-                      {driverName || 'مندوب المطعم'}
+                      {driverName || getBusinessLocale(restaurant.businessType).driverLabelAr}
                     </p>
                     {driverPhone && (
                       <p className="text-xs font-mono-tabular text-[#C7B8A3]" dir="ltr">
@@ -719,7 +720,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
                 </div>
               ) : (
                 <p className="text-xs text-[#C7B8A3] leading-relaxed">
-                  سيظهر اسم ورقم هاتف المندوب هنا تلقائياً فور انطلاق الطلب للتوصيل، أو يمكنك التواصل مع المطعم مباشرة.
+                  سيظهر اسم ورقم هاتف المندوب هنا تلقائياً فور انطلاق الطلب للتوصيل، أو يمكنك التواصل مع {getBusinessLocale(restaurant.businessType).entitySingularAr} مباشرة.
                 </p>
               )}
 
@@ -774,9 +775,9 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
               <div className="pt-3 border-t border-white/10 space-y-2">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-bold text-[#F5EFE6]">هل ترغب بتذكير المطعم بطلبك؟</p>
+                    <p className="text-xs font-bold text-[#F5EFE6]">هل ترغب بتذكير {getBusinessLocale(restaurant.businessType).entitySingularAr} بطلبك؟</p>
                     <p className="text-[11px] text-[#A89A86]">
-                      يرسل تنبيهاً فورياً لجرس الإشعارات في لوحة المطعم
+                      يرسل تنبيهاً فورياً لجرس الإشعارات في لوحة {getBusinessLocale(restaurant.businessType).entitySingularAr}
                       {order.reminderCount ? ` (تم الإرسال ${order.reminderCount} مرة)` : ''}
                     </p>
                   </div>
@@ -792,7 +793,7 @@ export const DeliveryTrackingView: React.FC<DeliveryTrackingViewProps> = ({
                         ? 'جاري الإرسال...'
                         : cooldownLeft > 0
                         ? `متاح بعد ${cooldownLeft} ث`
-                        : 'إرسال تذكير للمطعم'}
+                        : getBusinessLocale(restaurant.businessType).remindEntityAr}
                     </span>
                   </button>
                 </div>

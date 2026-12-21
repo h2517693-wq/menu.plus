@@ -22,6 +22,7 @@ import {
   printOrderToRegisteredPrinter,
 } from '../lib/thermalPrinter';
 import { formatElapsedArabic } from './DeliveryTrackingView';
+import { getBusinessLocale } from '../lib/businessLabels';
 import type {
   CustomerOrder,
   KitchenDepartment,
@@ -39,7 +40,7 @@ interface ThermalReceiptModalProps {
     Restaurant,
     'name' | 'nameEn' | 'phone' | 'whatsappNumber' | 'logoUrl' | 'address' | 'printerConfig'
   > &
-    Partial<Pick<Restaurant, 'taxNumber' | 'id' | 'kitchenDepartments'>>;
+    Partial<Pick<Restaurant, 'taxNumber' | 'id' | 'kitchenDepartments' | 'businessType'>>;
   categories?: MenuCategory[];
   menuItems?: MenuItem[];
   kitchenDepartments?: KitchenDepartment[];
@@ -82,6 +83,7 @@ export function ThermalReceiptModal({
   onOrderUpdate,
   onClose,
 }: ThermalReceiptModalProps) {
+  const biz = getBusinessLocale(restaurant.businessType);
   const [printing, setPrinting] = useState(false);
   const [printMessage, setPrintMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
@@ -220,11 +222,11 @@ export function ThermalReceiptModal({
         : 'DELIVERY'
       : currentOrder.fulfillmentType === 'pickup'
       ? isAr
-        ? 'استلام من المطعم'
-        : 'STORE PICKUP'
+        ? biz.pickupLabelAr
+        : biz.pickupLabelEn.toUpperCase()
       : isAr
-      ? `على الطاولة (${currentOrder.tableNumber || '01'})`
-      : `DINE-IN (TABLE ${currentOrder.tableNumber || '01'})`;
+      ? `${biz.inBranchLabelAr} (${currentOrder.tableNumber || '01'})`
+      : `${biz.inBranchLabelEn.toUpperCase()} (${currentOrder.tableNumber || '01'})`;
 
   const createdDate = new Date(currentOrder.createdAt);
   const contactWaUrl = buildOrderWhatsAppUrl(currentOrder, restaurant, lang);
@@ -254,8 +256,8 @@ export function ThermalReceiptModal({
       onOrderUpdate?.(res.order);
       setRemindFeedback(
         isAr
-          ? 'تم إرسال تذكير الطلب بنجاح إلى لوحة تحكم المطعم.'
-          : 'Reminder sent to the restaurant dashboard.'
+          ? biz.publicReminderSentAr
+          : biz.publicReminderSentEn
       );
     } catch (err) {
       setRemindFeedback(err instanceof Error ? err.message : 'تعذر إرسال التذكير.');
@@ -366,11 +368,11 @@ export function ThermalReceiptModal({
                 >
                   {liveStatus === 'pending'
                     ? isAr
-                      ? 'تم إرسال طلبك للوحة تحكم المطعم — بانتظار القبول'
-                      : 'Order Sent to Restaurant Dashboard — Awaiting Acceptance'
+                      ? `تم إرسال طلبك للوحة تحكم ${biz.entitySingularAr} — بانتظار القبول`
+                      : `Order Sent to ${biz.entitySingularEn} Dashboard — Awaiting Acceptance`
                     : liveStatus === 'preparing'
                     ? isAr
-                      ? 'تم قبول طلبك وهو الآن قيد التحضير!'
+                      ? 'تم قبول طلبك وهو الآن قيد التجهيز!'
                       : 'Order Accepted — Now Preparing!'
                     : liveStatus === 'ready'
                     ? isAr
@@ -386,10 +388,10 @@ export function ThermalReceiptModal({
                       : 'Order Completed!'
                     : liveStatus === 'cancelled'
                     ? isAr
-                      ? 'تم إلغاء هذا الطلب من قبل المطعم'
-                      : 'Order Was Cancelled by the Restaurant'
+                      ? `تم إلغاء هذا الطلب من قبل ${biz.entitySingularAr}`
+                      : `Order Was Cancelled by the ${biz.entitySingularEn}`
                     : isAr
-                    ? 'تم قبول وتأكيد طلبك لدى المطعم بنجاح!'
+                    ? `تم قبول وتأكيد طلبك لدى ${biz.entitySingularAr} بنجاح!`
                     : 'Your Order is Confirmed!'}
                 </div>
                 <p
@@ -403,15 +405,15 @@ export function ThermalReceiptModal({
                 >
                   {liveStatus === 'pending'
                     ? isAr
-                      ? 'وصل طلبك مباشرة إلى شاشة الطلبات في لوحة تحكم المطعم (Menu Plus). سيتم تحديث الحالة هنا فور قبوله.'
-                      : 'Your order is now in the restaurant Menu Plus dashboard. Status updates automatically.'
+                      ? `وصل طلبك مباشرة إلى شاشة الطلبات في لوحة تحكم ${biz.entitySingularAr} (Menu Plus). سيتم تحديث الحالة هنا فور قبوله.`
+                      : `Your order is now in the ${biz.entitySingularEn.toLowerCase()} Menu Plus dashboard. Status updates automatically.`
                     : liveStatus === 'cancelled'
                     ? isAr
-                      ? 'يمكنك التواصل مع المطعم للاستفسار أو تقديم طلب جديد.'
-                      : 'Please contact the restaurant for details.'
+                      ? `يمكنك التواصل مع ${biz.entitySingularAr} للاستفسار أو تقديم طلب جديد.`
+                      : `Please contact the ${biz.entitySingularEn.toLowerCase()} for details.`
                     : isAr
-                    ? 'طلبك مؤكد لدى المطعم ويتم متابعته عبر المنصة. يمكنك متابعة التوصيل المباشر أو إرسال تذكير للمطعم في أي وقت.'
-                    : 'Your order is confirmed in the restaurant dashboard. You can track live delivery or send a reminder anytime.'}
+                    ? `طلبك مؤكد لدى ${biz.entitySingularAr} ويتم متابعته عبر المنصة. يمكنك متابعة التوصيل المباشر أو إرسال تذكير في أي وقت.`
+                    : `Your order is confirmed in the ${biz.entitySingularEn.toLowerCase()} dashboard. You can track live delivery or send a reminder anytime.`}
                 </p>
 
                 <div className="mt-2 p-2.5 rounded-lg bg-amber-500/15 border border-amber-400/50 text-[11px] font-bold text-amber-200 leading-relaxed flex flex-wrap items-center justify-between gap-2">
@@ -475,8 +477,8 @@ export function ThermalReceiptModal({
                           ? `تذكير بعد ${remindCooldown}ث`
                           : `Wait ${remindCooldown}s`
                         : isAr
-                        ? 'تذكير المطعم بالطلب'
-                        : 'Remind Restaurant'}
+                        ? biz.remindEntityAr
+                        : biz.remindEntityEn}
                     </span>
                   </button>
                 )}
@@ -614,8 +616,8 @@ export function ThermalReceiptModal({
             <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
             <span>
               {isAr
-                ? 'واتساب المطعم للاستفسار والتواصل (اختياري)'
-                : 'Restaurant WhatsApp Contact (Optional)'}
+                ? biz.whatsappChatTitleAr
+                : biz.whatsappChatTitleEn}
             </span>
           </a>
         )}

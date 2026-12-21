@@ -145,6 +145,8 @@ export type BusinessActivityType =
   | 'toys_games'
   | 'pet_store'
   | 'home_services'
+  | 'flowers_gifts'
+  | 'home_decor'
   | 'general_business';
 
 export const BUSINESS_ACTIVITIES: ReadonlyArray<{
@@ -173,6 +175,8 @@ export const BUSINESS_ACTIVITIES: ReadonlyArray<{
   { id: 'bookstore_stationery', labelAr: 'مكتبة وقرطاسية', labelEn: 'Bookstore & Stationery', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
   { id: 'toys_games', labelAr: 'متجر ألعاب', labelEn: 'Toys & Games Store', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
   { id: 'pet_store', labelAr: 'متجر حيوانات أليفة', labelEn: 'Pet Store & Supplies', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'flowers_gifts', labelAr: 'زهور وهدايا', labelEn: 'Flowers & Gifts', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
+  { id: 'home_decor', labelAr: 'ديكور ومفروشات', labelEn: 'Home Decor & Furniture', groupAr: 'التجزئة والأناقة', groupEn: 'Retail & Lifestyle' },
   { id: 'gym_fitness', labelAr: 'نادي رياضي / جيم', labelEn: 'Gym & Fitness Club', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },
   { id: 'salon_barber', labelAr: 'صالون تجميل وحلاقة', labelEn: 'Beauty Salon & Barbershop', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },
   { id: 'spa_massage', labelAr: 'سبا ومساج', labelEn: 'Spa & Massage Center', groupAr: 'اللياقة والصحة والجمال', groupEn: 'Fitness, Beauty & Health' },

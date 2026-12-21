@@ -317,7 +317,7 @@ const DEFAULT_TABLE_IMAGES: Record<TableType, string> = {
 
 const ORDER_STATUS_LABELS: Record<OrderStatus, { ar: string; en: string; cls: string }> = {
   pending: {
-    ar: 'بانتظار قبول المطعم',
+    ar: 'بانتظار القبول',
     en: 'Awaiting Approval',
     cls: 'bg-amber-950/70 text-amber-300 border border-amber-500/40',
   },
@@ -2651,7 +2651,7 @@ export function RestaurantDashboard({
       await removeSupervisor(token, supId);
       if (editingSupId === supId) setEditingSupId(null);
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تمت إزالة المشرف من المطعم.' : 'Supervisor removed.');
+      showNotice(isAr ? `تمت إزالة المشرف من ${biz.entitySingularAr}.` : 'Supervisor removed.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر إزالة المشرف.');
     }
@@ -2843,7 +2843,7 @@ export function RestaurantDashboard({
         ownerReply: (reviewReplyDrafts[reviewId] ?? '').trim(),
       });
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تم حفظ رد المطعم على التقييم.' : 'Review reply saved.');
+      showNotice(isAr ? `تم حفظ رد ${biz.entitySingularAr} على التقييم.` : 'Review reply saved.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الرد.');
     } finally {
@@ -2977,8 +2977,8 @@ export function RestaurantDashboard({
       await onRefresh(restaurant.id);
       showNotice(
         isAr
-          ? 'تم حفظ كود إلغاء الطلبات الخاص بمطعمك بنجاح.'
-          : 'Restaurant cancellation PIN updated.'
+          ? `تم حفظ كود إلغاء الطلبات الخاص بـ${biz.entitySingularAr} بنجاح.`
+          : `${biz.entitySingularEn} cancellation PIN updated.`
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حفظ كود الإلغاء.');
@@ -4417,12 +4417,12 @@ export function RestaurantDashboard({
     { num: '3', ar: 'أضف أول قسم وأول صنف', en: 'Add Category & Dish', mins: '4', action: () => switchTab('menu') },
     { num: '4', ar: 'خصّص لون خلفية المنيو وروابطك', en: 'Customize Background & Socials', mins: '2', action: () => openSettingsCard('appearance') },
     { num: '5', ar: 'أضف الطاولات واطبع كود QR', en: 'Add Tables & Print QR', mins: '2', action: () => switchTab('qr') },
-    { num: '6', ar: 'أضف بيانات التواصل وخريطة المطعم', en: 'Add Contact Info & Map Pin', mins: '3', action: () => openSettingsCard('basics') },
+    { num: '6', ar: `أضف بيانات التواصل وخريطة ${biz.entitySingularAr}`, en: 'Add Contact Info & Map Pin', mins: '3', action: () => openSettingsCard('basics') },
   ];
 
   const helpCategories = [
-    { icon: UtensilsCrossed, ar: 'القائمة والأصناف', en: 'Menu & Dishes', descAr: 'الأقسام، الأسعار، الخصومات، الصور، والتوفر.', descEn: 'Categories, pricing, discounts, and photos.', count: 6, action: () => switchTab('menu') },
-    { icon: QrCode, ar: 'الطاولات وكود QR', en: 'Tables & QR Codes', descAr: 'إضافة طاولة بعدد الكراسي وكود QR للطباعة.', descEn: 'Chair counts, table types & printable QR.', count: 4, action: () => switchTab('tables') },
+    { icon: UtensilsCrossed, ar: biz.catalogTabAr, en: biz.catalogTabEn, descAr: 'الأقسام، الأسعار، الخصومات، الصور، والتوفر.', descEn: 'Categories, pricing, discounts, and photos.', count: 6, action: () => switchTab('menu') },
+    { icon: QrCode, ar: biz.showBookingsTab ? 'الطاولات وكود QR' : biz.qrTabAr, en: biz.showBookingsTab ? 'Tables & QR Codes' : biz.qrTabEn, descAr: biz.showBookingsTab ? 'إضافة طاولة بعدد الكراسي وكود QR للطباعة.' : 'إنشاء وطباعة باركود QR للمشاركة.', descEn: biz.showBookingsTab ? 'Chair counts, table types & printable QR.' : 'Generate printable QR codes.', count: 4, action: () => switchTab(biz.showBookingsTab ? 'tables' : 'qr') },
     { icon: ShoppingBag, ar: 'الطلبات والفواتير', en: 'Orders & Receipts', descAr: 'التوصيل والاستلام والفواتير الحرارية 80mm.', descEn: 'Delivery, pickup & 80mm thermal receipts.', count: 5, action: () => switchTab('orders') },
     { icon: Settings, ar: 'الإعدادات والمظهر', en: 'Settings & Theme', descAr: 'الهوية، لون الخلفية، ساعات العمل، والروابط.', descEn: 'Branding, custom background & social links.', count: 7, action: () => switchTab('settings') },
     { icon: CreditCard, ar: 'الاشتراك والدفع', en: 'Plans & Billing', descAr: 'الباقات الشهرية والسنوية وإزالة حقوق Menu Plus.', descEn: 'Monthly/annual plans & white-label footer.', count: 4, action: () => switchTab('billing') },
@@ -4436,8 +4436,8 @@ export function RestaurantDashboard({
     {
       qAr: 'كيف تعمل الفترة التجريبية المجانية لمدة 7 أيام وما حدود الباقات؟',
       qEn: 'How does the 7-day free trial work and what are the plan limits?',
-      aAr: 'يحصل كل مطعم جديد على 7 أيام مجانية (حتى 15 صنفاً و 5 أقسام و 5 طاولات). وعند الاشتراك: الأساسية ($9.99: 30 صنفاً و 7 أقسام)، الاحترافية ($14.99: 75 صنفاً و 9 أقسام و 20 طاولة)، وباقة الأعمال ($19.99 أو $199.99 سنوياً: أقسام وأصناف وطاولات بلا حدود). جميع أقسامك وأصنافك تبقى محفوظة دائماً ولن تُحذف تلقائياً أبداً.',
-      aEn: 'Every new restaurant starts with a 7-day free trial (up to 15 dishes, 5 categories, 5 tables). Paid plans: Starter (30 dishes / 7 categories), Pro (75 dishes / 9 categories / 20 tables), and Enterprise Monthly/Annual (unlimited dishes, categories & tables). All saved items stay preserved.',
+      aAr: 'يحصل كل نشاط تجاري جديد على 7 أيام مجانية (حتى 15 صنفاً و 5 أقسام و 2 طاولات). وعند الاشتراك: الأساسية ($9.99: 30 صنفاً و 7 أقسام و 5 طاولات)، الاحترافية ($14.99: 75 صنفاً و 9 أقسام و 7 طاولات)، وباقة الأعمال ($19.99 أو $199.99 سنوياً: أقسام وأصناف وطاولات بلا حدود). جميع أقسامك وأصنافك تبقى محفوظة دائماً ولن تُحذف تلقائياً أبداً.',
+      aEn: 'Every new business starts with a 7-day free trial (up to 15 items, 5 categories, 2 tables). Paid plans: Starter (30 items / 7 categories / 5 tables), Pro (75 items / 9 categories / 7 tables), and Enterprise Monthly/Annual (unlimited items, categories & tables). All saved items stay preserved.',
     },
     {
       qAr: 'متى تختفي عبارة «طُوّر بواسطة Menu Plus» من أسفل المنيو؟',
@@ -5018,8 +5018,8 @@ export function RestaurantDashboard({
                     <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
                       <span className="text-[#E6DCCB] font-medium">
                         {isAr
-                          ? 'أضف رقم واتساب وهاتف التواصل وبريد المطعم ليظهر لزبائنك في أسفل المنيو للتواصل معك، بينما تصل جميع الطلبات مباشرة هنا في لوحة التحكم.'
-                          : 'Add your WhatsApp, contact phone & email in settings so customers can reach you from the menu while all orders arrive directly in your Dashboard.'}
+                          ? `أضف رقم واتساب وهاتف التواصل وبريد ${biz.entitySingularAr} ليظهر لزبائنك أسفل ${biz.menuNounAr} للتواصل معك، بينما تصل جميع الطلبات مباشرة هنا في لوحة التحكم.`
+                          : 'Add your WhatsApp, contact phone & email in settings so customers can reach you from the page while all orders arrive directly in your Dashboard.'}
                       </span>
                       <button
                         type="button"
@@ -5037,7 +5037,7 @@ export function RestaurantDashboard({
                         {isAr
                           ? subscriptionDaysLeft <= 3
                             ? `تنبيه عاجل: متبقي ${subscriptionCountdown.textAr} فقط في الخطة المجانية — أسرع واشترك الآن قبل إيقاف الصلاحيات واختفِ عبارة «طُوّر بواسطة Menu Plus»!`
-                            : `الخطة المجانية (7 أيام) نشطة · متبقي ${subscriptionCountdown.textAr} — أسرع واشترك لإخفاء عبارة «طُوّر بواسطة Menu Plus» وتثبيت مزايا مطعمك.`
+                            : `الخطة المجانية (7 أيام) نشطة · متبقي ${subscriptionCountdown.textAr} — أسرع واشترك لإخفاء عبارة «طُوّر بواسطة Menu Plus» وتثبيت مزايا ${biz.entitySingularAr}.`
                           : `Free trial active (${subscriptionCountdown.textEn} left) — Hurry and subscribe to unlock uninterrupted access & remove "Powered by Menu Plus".`}
                       </span>
                       <button
@@ -5216,7 +5216,7 @@ export function RestaurantDashboard({
                   <div className="mt-5 pt-4 border-t border-[#2D261E] flex flex-col md:flex-row md:items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-bold text-[#E6DCCB]">
-                        {isAr ? 'رابط منيو مطعمك المباشر:' : 'Direct Menu Link:'}
+                        {isAr ? `رابط ${biz.menuNounAr} المباشر:` : `Direct ${biz.menuNounEn} Link:`}
                       </span>
                       <span
                         dir="ltr"
@@ -5397,7 +5397,7 @@ export function RestaurantDashboard({
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/40 text-emerald-300">
                       <FileText className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'كشف حساب المطعم الشهري' : 'Monthly Restaurant Statement'}</span>
+                      <span>{isAr ? `كشف حساب ${biz.entitySingularAr} الشهري` : `Monthly ${biz.entitySingularEn} Statement`}</span>
                     </div>
                     <h2 className="text-base font-extrabold text-[#F5EFE6]">
                       {isAr
@@ -6022,7 +6022,7 @@ export function RestaurantDashboard({
                   </div>
                   <div>
                     <div className="text-xs font-extrabold text-[#F5EFE6]">
-                      {isAr ? 'كود إلغاء الطلبات الخاص بالمطعم' : 'Restaurant Order Cancellation PIN'}
+                      {isAr ? `كود إلغاء الطلبات الخاص بـ${biz.entitySingularAr}` : `${biz.entitySingularEn} Order Cancellation PIN`}
                     </div>
                     <p className="text-[11px] text-[#A89D8D] mt-0.5">
                       {isOwner
@@ -6030,7 +6030,7 @@ export function RestaurantDashboard({
                           ? 'يُطلب هذا الكود عند إلغاء أي طلب. تغييره متاح لك (المالك) حصراً، ويمكن للمشرفين المخولين استخدامه.'
                           : 'Required before cancelling any order. Only you (Owner) can change it; authorized supervisors can enter it to cancel.'
                         : isAr
-                        ? 'إلغاء الطلبات يتطلب الكود السري المحدد من مالك المطعم (لا يمكن تغييره إلا من المالك).'
+                        ? `إلغاء الطلبات يتطلب الكود السري المحدد من مالك ${biz.entitySingularAr} (لا يمكن تغييره إلا من المالك).`
                         : 'Order cancellation requires the owner-configured PIN (owner-only to change).'}
                     </p>
                   </div>
@@ -6144,7 +6144,7 @@ export function RestaurantDashboard({
                         ord.fulfillmentType === 'delivery'
                           ? 'توصيل'
                           : ord.fulfillmentType === 'pickup'
-                          ? 'استلام من المطعم'
+                          ? biz.pickupLabelAr
                           : `طاولة ${ord.tableNumber || '01'}`;
                       const typeEn =
                         ord.fulfillmentType === 'delivery'
@@ -6523,7 +6523,7 @@ export function RestaurantDashboard({
                           : 'Delivery'
                         : order.fulfillmentType === 'pickup'
                         ? isAr
-                          ? 'استلام من المطعم'
+                          ? biz.pickupLabelAr
                           : 'Pickup'
                         : isAr
                         ? `طاولة ${order.tableNumber || '01'}`
@@ -7143,7 +7143,7 @@ export function RestaurantDashboard({
                 <p className="text-xs text-[#A89D8D] mt-1">
                   {isAr
                     ? biz.isFoodBusiness
-                      ? 'سمِّ طاولات مطعمك وحدّد عدد الكراسي ونوع الجلسة ليختار الزبون طاولته ويحجزها مباشرة.'
+                      ? `سمِّ طاولات ${biz.entitySingularAr} وحدّد عدد الكراسي ونوع الجلسة ليختار الزبون طاولته ويحجزها مباشرة.`
                       : `نظّم حجوزات ومواعيد ${biz.entitySingularAr} ليحجز عملاؤك مباشرةً.`
                     : biz.isFoodBusiness
                     ? 'Name your tables, set chair counts and seating types for live customer reservations.'
@@ -8769,7 +8769,7 @@ export function RestaurantDashboard({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                        {isAr ? 'البريد الإلكتروني الرسمي للمطعم' : 'Restaurant Official Email'}
+                        {isAr ? `البريد الإلكتروني الرسمي لـ${biz.entitySingularAr}` : `${biz.entitySingularEn} Official Email`}
                       </label>
                       <input
                         type="email"
@@ -8799,7 +8799,7 @@ export function RestaurantDashboard({
                     <div className="sm:col-span-2">
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
                         {isAr
-                          ? 'الرقم الضريبي للمطعم TRN (اختياري — يُطبع في فاتورة العميل فقط)'
+                          ? `الرقم الضريبي لـ${biz.entitySingularAr} TRN (اختياري — يُطبع في فاتورة العميل فقط)`
                           : 'Tax Registration Number TRN (Optional — Customer Receipt Only)'}
                       </label>
                       <input
@@ -8823,7 +8823,7 @@ export function RestaurantDashboard({
                   <div className="pt-4 border-t border-[#2D261E] space-y-4">
                     <div>
                       <h3 className="text-sm font-bold text-[#F5EFE6]">
-                        {isAr ? 'روابط حسابات التواصل الاجتماعي للمطعم' : 'Restaurant Social Media Links'}
+                        {isAr ? `روابط حسابات التواصل الاجتماعي لـ${biz.entitySingularAr}` : `${biz.entitySingularEn} Social Media Links`}
                       </h3>
                       <p className="text-xs text-[#A89D8D] mt-0.5">
                         {isAr
@@ -8932,21 +8932,21 @@ export function RestaurantDashboard({
                         <MapPin className="w-4 h-4 text-[#D4AF6A]" />
                         <span>
                           {isAr
-                            ? 'موقع المطعم التفصيلي (المدينة، الشارع، والخريطة)'
-                            : 'Restaurant Street Address & GPS Map Pin'}
+                            ? `موقع ${biz.entitySingularAr} التفصيلي (المدينة، الشارع، والخريطة)`
+                            : `${biz.entitySingularEn} Street Address & GPS Map Pin`}
                         </span>
                       </h3>
                       <p className="text-xs text-[#A89D8D] mt-0.5">
                         {isAr
-                          ? 'أضف عنوان الشارع والحي وحدد نقطة المطعم على الخريطة ليظهر للعملاء أسفل المنيو مع روابط التواصل.'
-                          : 'Set your street address and pin your restaurant on the map to display below the menu.'}
+                          ? `أضف عنوان الشارع والحي وحدد نقطة ${biz.entitySingularAr} على الخريطة ليظهر للعملاء أسفل ${biz.menuNounAr} مع روابط التواصل.`
+                          : `Set your street address and pin your ${biz.entitySingularEn.toLowerCase()} on the map to display below the ${biz.menuNounEn.toLowerCase()}.`}
                       </p>
                     </div>
 
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
                         {isAr
-                          ? 'موقع المطعم (المدينة، الحي، اسم الشارع، والمعلم القريب)'
+                          ? `موقع ${biz.entitySingularAr} (المدينة، الحي، اسم الشارع، والمعلم القريب)`
                           : 'City, District, Street Address & Landmark'}
                       </label>
                       <input
@@ -8965,8 +8965,8 @@ export function RestaurantDashboard({
                     <div className="space-y-2">
                       <div className="text-xs font-semibold text-[#E6DCCB]">
                         {isAr
-                          ? 'تحديد موقع المطعم على الخريطة التفاعلية'
-                          : 'Pin Exact Restaurant Location on Interactive Map'}
+                          ? `تحديد موقع ${biz.entitySingularAr} على الخريطة التفاعلية`
+                          : `Pin Exact ${biz.entitySingularEn} Location on Interactive Map`}
                       </div>
                       <DeliveryMapPicker
                         lang={lang}
@@ -8988,7 +8988,7 @@ export function RestaurantDashboard({
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
                         {isAr
-                          ? 'رابط خرائط Google للمطعم (يُملأ تلقائياً من الخريطة أو يدوياً)'
+                          ? `رابط خرائط Google لـ${biz.entitySingularAr} (يُملأ تلقائياً من الخريطة أو يدوياً)`
                           : 'Google Maps URL'}
                       </label>
                       <input
@@ -9002,12 +9002,12 @@ export function RestaurantDashboard({
                     </div>
                   </div>
 
-                  {/* Public Menu Bottom Reviews & Food Questions Settings */}
+                  {/* Public Reviews & FAQs Settings */}
                   <div className="pt-4 border-t border-[#2D261E] space-y-3">
                     <div className="text-sm font-bold text-[#F5EFE6]">
                       {isAr
-                        ? 'تفاعلات العملاء أسفل المنيو (التقييمات والأسئلة الشائعة حول الأكل)'
-                        : 'Public Menu Customer Reviews & Food FAQs'}
+                        ? `تفاعلات العملاء أسفل ${biz.menuNounAr} (التقييمات و${biz.publicFaqTitleAr})`
+                        : `Public Customer Reviews & ${biz.publicFaqTitleEn}`}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
@@ -9023,8 +9023,8 @@ export function RestaurantDashboard({
                           </span>
                           <span className="block text-[11px] text-[#A89D8D] mt-0.5">
                             {isAr
-                              ? 'تظهر التقييمات أسفل المنيو وتصل إشعاراتها للوحة التحكم.'
-                              : 'Displayed at menu bottom and routed to dashboard.'}
+                              ? `تظهر التقييمات أسفل ${biz.menuNounAr} وتصل إشعاراتها للوحة التحكم.`
+                              : `Displayed at ${biz.menuNounEn.toLowerCase()} bottom and routed to dashboard.`}
                           </span>
                         </span>
                       </label>
@@ -9037,12 +9037,12 @@ export function RestaurantDashboard({
                         />
                         <span>
                           <span className="block font-bold text-[#F5EFE6]">
-                            {isAr ? 'تفعيل الأسئلة الشائعة واستفسارات الأكل' : 'Enable Food FAQs & Customer Questions'}
+                            {isAr ? `تفعيل ${biz.publicFaqTitleAr} واستفسارات العملاء` : `Enable ${biz.publicFaqTitleEn}`}
                           </span>
                           <span className="block text-[11px] text-[#A89D8D] mt-0.5">
                             {isAr
-                              ? 'اسمح للعملاء بالسؤال عن الأكل والرد عليهم من لوحة التحكم.'
-                              : 'Let guests ask about dishes and reply from your dashboard.'}
+                              ? biz.publicFaqSubtitleAr
+                              : biz.publicFaqSubtitleEn}
                           </span>
                         </span>
                       </label>
@@ -9348,7 +9348,7 @@ export function RestaurantDashboard({
                         {isAr ? 'صورة الغلاف خلف الشعار (Banner Cover)' : 'Cover Image Behind Restaurant Logo'}
                       </div>
                       <div className="text-[11px] text-[#A89D8D] mt-0.5">
-                        {isAr ? 'تظهر في أعلى منيو مطعمك مباشرة خلف الشعار.' : 'Displayed behind your restaurant logo at the top of your menu.'}
+                        {isAr ? `تظهر في أعلى ${biz.menuNounAr} مباشرة خلف الشعار.` : `Displayed behind your logo at the top of your ${biz.menuNounEn.toLowerCase()}.`}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -9538,7 +9538,7 @@ export function RestaurantDashboard({
                 >
                   <div>
                     <label className="block text-sm font-bold text-[#F5EFE6] mb-1.5">
-                      {isAr ? 'أوقات عمل المطعم' : 'Restaurant Working Hours'}
+                      {isAr ? `أوقات عمل ${biz.entitySingularAr}` : `${biz.entitySingularEn} Working Hours`}
                     </label>
                     <input
                       type="text"
@@ -9566,7 +9566,7 @@ export function RestaurantDashboard({
                 >
                   <div>
                     <label className="block text-sm font-bold text-[#F5EFE6] mb-1.5">
-                      {isAr ? 'نبذة عن المطعم (تظهر أسفل المنيو)' : 'About Your Restaurant'}
+                      {isAr ? `نبذة عن ${biz.entitySingularAr} (تظهر أسفل ${biz.menuNounAr})` : `About Your ${biz.entitySingularEn}`}
                     </label>
                     <textarea
                       rows={4}
@@ -9574,15 +9574,15 @@ export function RestaurantDashboard({
                       onChange={(e) => setBrandAbout(e.target.value)}
                       placeholder={
                         isAr
-                          ? 'اكتب نبذة مختصرة عن مطعمك، جودة المكونات، وتاريخه...'
-                          : 'Tell visitors about your kitchen, specialties, and hospitality...'
+                          ? `اكتب نبذة مختصرة عن ${biz.entitySingularAr}، جودة المنتجات، وتميّز خدماتك...`
+                          : 'Tell visitors about your brand, quality, and specialties...'
                       }
                       className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                     />
                   </div>
                   <div>
                     <label className="block text-sm font-bold text-[#F5EFE6] mb-1.5">
-                      {isAr ? 'موقع / عنوان المطعم النصي (يظهر أسفل المنيو)' : 'Restaurant Location / Address'}
+                      {isAr ? `موقع / عنوان ${biz.entitySingularAr} النصي (يظهر أسفل ${biz.menuNounAr})` : `${biz.entitySingularEn} Location / Address`}
                     </label>
                     <input
                       type="text"
@@ -9596,8 +9596,8 @@ export function RestaurantDashboard({
                   <div className="space-y-2 pt-2 border-t border-[#2D261E]">
                     <div className="text-sm font-bold text-[#F5EFE6]">
                       {isAr
-                        ? 'تحديد موقع المطعم على الخريطة (GPS) ليشاهده الزبون'
-                        : 'Pin Exact Restaurant Location on Map'}
+                        ? `تحديد موقع ${biz.entitySingularAr} على الخريطة (GPS) ليشاهده الزبون`
+                        : `Pin Exact ${biz.entitySingularEn} Location on Map`}
                     </div>
                     <DeliveryMapPicker
                       lang={lang}
@@ -9618,7 +9618,7 @@ export function RestaurantDashboard({
 
                   <div>
                     <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                      {isAr ? 'رابط خرائط Google للمطعم (يُملأ تلقائياً من الخريطة أو يدوياً)' : 'Google Maps URL'}
+                      {isAr ? `رابط خرائط Google لـ${biz.entitySingularAr} (يُملأ تلقائياً من الخريطة أو يدوياً)` : 'Google Maps URL'}
                     </label>
                     <input
                       type="url"
@@ -9661,7 +9661,7 @@ export function RestaurantDashboard({
                         }`}
                       >
                         <div className="font-bold text-[#D4AF6A]">
-                          {isAr ? 'قبول يدوي من المطعم' : 'Manual Approval (Default)'}
+                          {isAr ? `قبول يدوي من ${biz.entitySingularAr}` : 'Manual Approval (Default)'}
                         </div>
                         <div className="text-[11px] leading-relaxed">
                           {isAr
@@ -9699,7 +9699,7 @@ export function RestaurantDashboard({
                       </div>
                       <p className="text-xs text-[#A89D8D] mt-0.5">
                         {isAr
-                          ? 'اختر كيف تصدر أرقام الطلبات لزبائن مطعمك — كلا الخيارين مفتوحان إلى لا نهاية دون سقف أو تكرار، ومع تحقق إلزامي برقم الهاتف عند التتبع.'
+                          ? `اختر كيف تصدر أرقام الطلبات لعملاء ${biz.entitySingularAr} — كلا الخيارين مفتوحان إلى لا نهاية دون سقف أو تكرار، ومع تحقق إلزامي برقم الهاتف عند التتبع.`
                           : 'Choose how customer order numbers are generated — both modes are unlimited with phone-verified order lookup.'}
                       </p>
                     </div>
@@ -9763,7 +9763,7 @@ export function RestaurantDashboard({
                         />
                       </label>
                       <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
-                        <span>{isAr ? 'استلام من المطعم' : 'Restaurant Pickup'}</span>
+                        <span>{isAr ? biz.pickupLabelAr : biz.pickupLabelEn}</span>
                         <input
                           type="checkbox"
                           checked={allowPickup}
@@ -9864,7 +9864,7 @@ export function RestaurantDashboard({
 
                       <div>
                         <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                          {isAr ? 'عملة المطعم والفاتورة' : 'Restaurant & Invoice Currency'}
+                          {isAr ? `عملة ${biz.entitySingularAr} والفاتورة` : `${biz.entitySingularEn} & Invoice Currency`}
                         </label>
                         <select
                           value={brandCurrency}
@@ -10019,7 +10019,7 @@ export function RestaurantDashboard({
                       <div>
                         <div className="text-sm font-bold text-[#F5EFE6] flex items-center gap-2">
                           <KeyRound className="w-4 h-4 text-[#D4AF6A]" />
-                          <span>{isAr ? 'كود إلغاء الطلبات الخاص بالمطعم' : 'Restaurant Order Cancellation PIN'}</span>
+                          <span>{isAr ? `كود إلغاء الطلبات الخاص بـ${biz.entitySingularAr}` : `${biz.entitySingularEn} Order Cancellation PIN`}</span>
                         </div>
                         <p className="text-xs text-[#A89D8D] mt-0.5">
                           {isOwner
@@ -10027,8 +10027,8 @@ export function RestaurantDashboard({
                               ? 'كود حماية لمنع إلغاء الطلبات بالخطأ. يملكه المالك حصراً ويمكن للمشرفين المخوّلين استخدامه عند إلغاء أي طلب (الافتراضي 0000).'
                               : 'Owner-configured PIN required when you or an authorized supervisor cancel an order (default 0000).'
                             : isAr
-                            ? 'يحدده مالك المطعم حصراً ولا يمكن تعديله من حساب المشرف.'
-                            : 'Configured exclusively by the restaurant owner.'}
+                            ? `يحدده مالك ${biz.entitySingularAr} حصراً ولا يمكن تعديله من حساب المشرف.`
+                            : `Configured exclusively by the ${biz.entitySingularEn.toLowerCase()} owner.`}
                         </p>
                       </div>
                       {!isOwner && (
@@ -10347,8 +10347,8 @@ export function RestaurantDashboard({
                             {isAr ? 'ملاحظة تشغيل ميداني (Static IP): ' : 'Field Tip (Static IP): '}
                           </span>
                           {isAr
-                            ? 'تأكد من تثبيت عناوين IP للطابعات الحرارية على راوتر المطعم (Static IP أو DHCP Reservation)؛ لأن أي تغيير في العنوان بعد انقطاع الكهرباء سيحوّل المهمة إلى failed في سجل الطباعة حتى يُحدّث العنوان.'
-                            : 'Assign Static IPs (or DHCP Reservations) on your restaurant router so power outages never change a printer IP and cause failed jobs.'}
+                            ? 'تأكد من تثبيت عناوين IP للطابعات الحرارية على الراوتر المحلي (Static IP أو DHCP Reservation)؛ لأن أي تغيير في العنوان بعد انقطاع الكهرباء سيحوّل المهمة إلى failed في سجل الطباعة حتى يُحدّث العنوان.'
+                            : 'Assign Static IPs (or DHCP Reservations) on your local router so power outages never change a printer IP and cause failed jobs.'}
                         </div>
                       {kitchenDepartments.length === 0 ? (
                         <div className="p-4 rounded-xl bg-[#090807] border border-dashed border-[#2D261E] text-xs text-[#A89D8D] text-center">
@@ -10961,8 +10961,8 @@ export function RestaurantDashboard({
                           ) : (
                             <div className="text-xs text-[#A89D8D]">
                               {isAr
-                                ? 'اضغط «إنشاء رمز الربط» لتوليد رمز اقتران خاص بمطعمك وباركود أندرويد.'
-                                : 'Click "Create Token" to generate your restaurant pairing code and QR.'}
+                                ? `اضغط «إنشاء رمز الربط» لتوليد رمز اقتران خاص بـ${biz.entitySingularAr} وباركود أندرويد.`
+                                : 'Click "Create Token" to generate your pairing code and QR.'}
                             </div>
                           )}
                         </div>
@@ -11205,7 +11205,7 @@ export function RestaurantDashboard({
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
                             <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
                               <span className="text-[#E6DCCB] font-semibold">
-                                {isAr ? 'إظهار هاتف المطعم' : 'Restaurant Phone'}
+                                {isAr ? `إظهار هاتف ${biz.entitySingularAr}` : `${biz.entitySingularEn} Phone`}
                               </span>
                               <input
                                 type="checkbox"
@@ -11216,7 +11216,7 @@ export function RestaurantDashboard({
                             </label>
                             <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
                               <span className="text-[#E6DCCB] font-semibold">
-                                {isAr ? 'إظهار عنوان المطعم' : 'Restaurant Address'}
+                                {isAr ? `إظهار عنوان ${biz.entitySingularAr}` : `${biz.entitySingularEn} Address`}
                               </span>
                               <input
                                 type="checkbox"
@@ -11260,7 +11260,7 @@ export function RestaurantDashboard({
                             </label>
                             <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
                               <span className="text-[#E6DCCB] font-semibold">
-                                {isAr ? 'إظهار لوغو المطعم على الفاتورة' : 'Show Restaurant Logo'}
+                                {isAr ? `إظهار لوغو ${biz.entitySingularAr} على الفاتورة` : 'Show Logo'}
                               </span>
                               <input
                                 type="checkbox"
@@ -12037,7 +12037,7 @@ export function RestaurantDashboard({
                                             </div>
                                             <p className="text-[11px] text-[#A89D8D] leading-relaxed">
                                               {isAr
-                                                ? 'سيفتح رابط محطة الطباعة مباشرة ومقترناً بمطعمك لطباعة الفواتير تلقائياً عبر USB OTG أو البلوتوث أو Wi-Fi.'
+                                                ? `سيفتح رابط محطة الطباعة مباشرة ومقترناً بـ${biz.entitySingularAr} لطباعة الفواتير تلقائياً عبر USB OTG أو البلوتوث أو Wi-Fi.`
                                                 : 'Opens the pre-paired Android Print Station for automatic USB OTG, Bluetooth, or Wi-Fi printing.'}
                                             </p>
                                             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
@@ -12475,7 +12475,7 @@ export function RestaurantDashboard({
                                     onChange={(e) => setModalShowRestPhone(e.target.checked)}
                                     className="accent-[#D4AF6A]"
                                   />
-                                  <span>{isAr ? 'هاتف المطعم' : 'Store Phone'}</span>
+                                  <span>{isAr ? `هاتف ${biz.entitySingularAr}` : `${biz.entitySingularEn} Phone`}</span>
                                 </label>
                                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                   <input
@@ -12511,7 +12511,7 @@ export function RestaurantDashboard({
                                     onChange={(e) => setModalShowRestLogo(e.target.checked)}
                                     className="accent-[#D4AF6A]"
                                   />
-                                  <span>{isAr ? 'إظهار لوغو المطعم' : 'Restaurant Logo'}</span>
+                                  <span>{isAr ? `إظهار لوغو ${biz.entitySingularAr}` : 'Show Logo'}</span>
                                 </label>
                                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                   <input
@@ -12753,8 +12753,8 @@ export function RestaurantDashboard({
                           ? 'أضف حتى 3 مشرفين باسمهم ورقمهم وإيميلهم وكلمة مرورهم، وتحكم بصلاحيات كل مشرف بشكل كامل أو مخصص. يدخل المشرف بعدها من صفحة تسجيل الدخول (دخول المشرفين).'
                           : 'Add up to 3 supervisors with name, phone, email, password, and granular or full permissions. They sign in via Supervisor Login.'
                         : isAr
-                        ? 'إضافة أو تعديل صلاحيات أو إزالة المشرفين صلاحية حصرية للمالك الأصلي للمطعم فقط.'
-                        : 'Managing supervisors is restricted to the restaurant owner.'}
+                        ? `إضافة أو تعديل صلاحيات أو إزالة المشرفين صلاحية حصرية للمالك الأصلي لـ${biz.entitySingularAr} فقط.`
+                        : `Managing supervisors is restricted to the ${biz.entitySingularEn.toLowerCase()} owner.`}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -13227,12 +13227,12 @@ export function RestaurantDashboard({
               <div className="p-5 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-4">
                 <div>
                   <h3 className="text-sm font-extrabold text-[#F5EFE6]">
-                    {isAr ? 'طاقم ويتر المطعم (Waiters)' : 'Restaurant Waiters'}
+                    {isAr ? (biz.isFoodBusiness ? `طاقم ويتر ${biz.entitySingularAr} (Waiters)` : `فريق عمل ${biz.entitySingularAr}`) : (biz.isFoodBusiness ? `${biz.entitySingularEn} Waiters` : `${biz.entitySingularEn} Staff`)}
                   </h3>
                   <p className="text-xs text-[#A89D8D] mt-0.5">
                     {isAr
-                      ? 'أضف الويتر بالاسم ورقم الهاتف ويُنشأ لكل ويتر كود تعريفي خاص تلقائياً من المنصة.'
-                      : 'Add waiters by name & phone to automatically issue a unique platform waiter code (W-1001, ...).'}
+                      ? (biz.isFoodBusiness ? 'أضف الويتر بالاسم ورقم الهاتف ويُنشأ لكل ويتر كود تعريفي خاص تلقائياً من المنصة.' : 'أضف أعضاء الفريق بالاسم ورقم الهاتف ويُنشأ لكل عضو كود تعريفي خاص تلقائياً من المنصة.')
+                      : 'Add staff members by name & phone to automatically issue a unique platform code.'}
                   </p>
                 </div>
 
@@ -13242,7 +13242,7 @@ export function RestaurantDashboard({
                     required
                     value={waiterName}
                     onChange={(e) => setWaiterName(e.target.value)}
-                    placeholder={isAr ? 'اسم الويتر' : 'Waiter name'}
+                    placeholder={isAr ? (biz.isFoodBusiness ? 'اسم الويتر' : 'اسم الموظف') : (biz.isFoodBusiness ? 'Waiter name' : 'Staff name')}
                     className="bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064]"
                   />
                   <input
@@ -13486,30 +13486,34 @@ export function RestaurantDashboard({
                     titleEn: 'Custom Background & Theme',
                     priceAr: 'مفعل في قائمتك',
                     priceEn: 'Included',
-                    descAr: 'اختر لون خلفية المنيو بالكامل وارفع شعار مطعمك وأضف روابط التواصل الاجتماعي.',
-                    descEn: 'Pick any menu background color, upload your logo, and add social channels.',
+                    descAr: `اختر لون خلفية ${biz.menuNounAr} بالكامل وارفع شعار ${biz.entitySingularAr} وأضف روابط التواصل الاجتماعي.`,
+                    descEn: 'Pick any background color, upload your logo, and add social channels.',
                     onClick: () => openSettingsCard('appearance'),
                   },
                   {
                     icon: QrCode,
-                    titleAr: 'استوديو باركود الطاولات',
-                    titleEn: 'Table QR Code Studio',
+                    titleAr: biz.qrHeadingAr,
+                    titleEn: biz.qrHeadingEn,
                     priceAr: 'مفعل مجاناً',
                     priceEn: 'Included free',
-                    descAr: 'أنشئ رمز QR مخصصاً لكل طاولة مع خيارات التصدير والطباعة الفورية.',
-                    descEn: 'Generate custom scannable table QR cards ready for instant printing.',
+                    descAr: 'أنشئ رمز QR مخصصاً مع خيارات التصدير والطباعة الفورية.',
+                    descEn: 'Generate custom scannable QR cards ready for instant printing.',
                     onClick: () => switchTab('qr'),
                   },
-                  {
-                    icon: Calendar,
-                    titleAr: 'طلبات الحجز المسبق للطاولات',
-                    titleEn: 'Table Pre-Booking',
-                    priceAr: 'التجربة + الاحترافية والأعمال',
-                    priceEn: 'Trial, Pro & Enterprise',
-                    descAr: 'اسمح لزبائنك باختيار الطاولة حسب عدد الكراسي وحجزها مع إشعار فوري للمطعم.',
-                    descEn: 'Let guests pick tables by chair count and reserve ahead with instant alerts.',
-                    onClick: () => switchTab('tables'),
-                  },
+                  ...(biz.showBookingsTab
+                    ? [
+                        {
+                          icon: Calendar,
+                          titleAr: 'طلبات الحجز المسبق للطاولات',
+                          titleEn: 'Table Pre-Booking',
+                          priceAr: 'التجربة + الاحترافية والأعمال',
+                          priceEn: 'Trial, Pro & Enterprise',
+                          descAr: `اسمح لزبائنك باختيار الطاولة حسب عدد الكراسي وحجزها مع إشعار فوري لـ${biz.entitySingularAr}.`,
+                          descEn: 'Let guests pick tables by chair count and reserve ahead with instant alerts.',
+                          onClick: () => switchTab('tables'),
+                        },
+                      ]
+                    : []),
                   {
                     icon: Printer,
                     titleAr: 'الفواتير الحرارية 80mm وتسجيل الطابعات',
@@ -13522,25 +13526,25 @@ export function RestaurantDashboard({
                   },
                   {
                     icon: Palette,
-                    titleAr: 'تخصيص خلفية المنيو وروابطك',
+                    titleAr: `تخصيص خلفية ${biz.menuNounAr} وروابطك`,
                     titleEn: 'Custom Background & Socials',
                     priceAr: 'مفعل مجاناً',
                     priceEn: 'Included free',
-                    descAr: 'اختر لون خلفية منيو مطعمك وأضف خريطة الموقع وبيانات التواصل وروابط السوشيال ميديا.',
-                    descEn: 'Customize menu background hex, restaurant map & connect 6 social platforms.',
+                    descAr: `اختر لون خلفية ${biz.menuNounAr} وأضف خريطة الموقع وبيانات التواصل وروابط السوشيال ميديا.`,
+                    descEn: 'Customize background hex, map pin & connect 6 social platforms.',
                     onClick: () => openSettingsCard('appearance'),
                     comingSoon: false,
                   },
                   {
                     icon: Globe,
-                    titleAr: 'ربط الدومين الخاص بك بالمنيو',
-                    titleEn: 'Connect Custom Domain to Menu',
+                    titleAr: 'ربط الدومين الخاص بك',
+                    titleEn: 'Connect Custom Domain',
                     priceAr: 'قريباً · قيد التطوير',
                     priceEn: 'Coming Soon · Under Development',
                     descAr:
-                      'اربط نطاقك الخاص (مثل menu.yourrestaurant.com) لعرض منيو مطعمك مباشرة بدلاً من الرابط الافتراضي. هذه الميزة قيد التطوير حالياً وتحتاج وقتاً لتتوفر قريباً.',
+                      `اربط نطاقك الخاص (مثل shop.yourbrand.com) لعرض ${biz.menuNounAr} مباشرة بدلاً من الرابط الافتراضي. هذه الميزة قيد التطوير حالياً وتحتاج وقتاً لتتوفر قريباً.`,
                     descEn:
-                      'Point your own custom domain (e.g. menu.yourrestaurant.com) directly to your restaurant menu. Currently under development and launching soon.',
+                      'Point your own custom domain directly to your public page. Currently under development and launching soon.',
                     onClick: () => setCustomDomainNoticeOpen((p) => !p),
                     comingSoon: true,
                   },
@@ -13678,8 +13682,8 @@ export function RestaurantDashboard({
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <p className="text-xs text-[#A89D8D]">
                   {isAr
-                    ? 'عند الاشتراك في أي باقة تختفي عبارة «طُوّر بواسطة Menu Plus» من أسفل قائمة مطعمك تلقائياً.'
-                    : 'Subscribing to any plan automatically removes "Powered by Menu Plus" from your public menu.'}
+                    ? `عند الاشتراك في أي باقة تختفي عبارة «طُوّر بواسطة Menu Plus» من أسفل ${biz.menuNounAr} تلقائياً.`
+                    : 'Subscribing to any plan automatically removes "Powered by Menu Plus" from your public page.'}
                 </p>
 
                 <div className="inline-flex p-1 bg-[#12100E] border border-[#2D261E] rounded-xl">
@@ -13898,8 +13902,8 @@ export function RestaurantDashboard({
                 </h2>
                 <p className="text-xs text-[#A89D8D] max-w-2xl">
                   {isAr
-                    ? 'شروحات مصورة وخطوات عملية لكل ما يخص إعداد مطعمك، لون الخلفية، كود QR، وإدارة الطلبات في Menu Plus.'
-                    : 'Step-by-step guides for configuring your restaurant, menu background, QR codes, and subscriptions.'}
+                    ? `شروحات مصورة وخطوات عملية لكل ما يخص إعداد ${biz.entitySingularAr}، لون الخلفية، كود QR، وإدارة الطلبات في Menu Plus.`
+                    : `Step-by-step guides for configuring your ${biz.entitySingularEn.toLowerCase()}, background theme, QR codes, and subscriptions.`}
                 </p>
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="relative flex-1 min-w-[220px] max-w-xl">
@@ -14209,15 +14213,15 @@ export function RestaurantDashboard({
                     </h3>
                     <p className="text-xs text-[#A89D8D] mt-0.5">
                       {isAr
-                        ? 'أضف رد المطعم أو تحكم في إظهار/إخفاء أي تقييم.'
-                        : 'Reply to guests or toggle visibility on the public menu.'}
+                        ? `أضف رد ${biz.entitySingularAr} أو تحكم في إظهار/إخفاء أي تقييم.`
+                        : 'Reply to guests or toggle visibility on the public page.'}
                     </p>
                   </div>
 
                   {reviews.length === 0 ? (
                     <div className="p-6 rounded-xl bg-[#191612] border border-[#2D261E] text-center text-xs text-[#8E8272]">
                       {isAr
-                        ? 'لا توجد تقييمات عملاء حتى الآن. سيظهر هنا أي تقييم يرسله الزبون من أسفل المنيو.'
+                        ? `لا توجد تقييمات عملاء حتى الآن. سيظهر هنا أي تقييم يرسله العميل من أسفل ${biz.menuNounAr}.`
                         : 'No customer reviews yet.'}
                     </div>
                   ) : (
@@ -14236,7 +14240,7 @@ export function RestaurantDashboard({
                                   <span>{rv.customerName}</span>
                                   {!rv.visible && (
                                     <span className="px-2 py-0.5 rounded bg-neutral-800 text-[10px] text-[#A89D8D]">
-                                      {isAr ? 'مخفي من المنيو' : 'Hidden'}
+                                      {isAr ? 'مخفي' : 'Hidden'}
                                     </span>
                                   )}
                                 </div>
@@ -14269,7 +14273,7 @@ export function RestaurantDashboard({
                                   }))
                                 }
                                 placeholder={
-                                  isAr ? 'اكتب رد المطعم على العميل (اختياري)...' : 'Write owner reply...'
+                                  isAr ? `اكتب رد ${biz.entitySingularAr} على العميل (اختياري)...` : 'Write owner reply...'
                                 }
                                 className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                               />
@@ -14290,10 +14294,10 @@ export function RestaurantDashboard({
                                 >
                                   {rv.visible
                                     ? isAr
-                                      ? 'إخفاء من المنيو'
+                                      ? 'إخفاء'
                                       : 'Hide'
                                     : isAr
-                                    ? 'إظهار في المنيو'
+                                    ? 'إظهار'
                                     : 'Show'}
                                 </button>
                                 <button
@@ -14313,16 +14317,16 @@ export function RestaurantDashboard({
                   )}
                 </div>
 
-                {/* Owner Add Food FAQ + Published FAQs */}
+                {/* Owner Add FAQ + Published FAQs */}
                 <div className="p-5 sm:p-6 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-5">
                   <div>
                     <h3 className="text-base font-extrabold text-[#F5EFE6]">
-                      {isAr ? 'الأسئلة الشائعة حول الأكل' : 'Food FAQs Manager'}
+                      {isAr ? biz.publicFaqTitleAr : biz.publicFaqTitleEn}
                     </h3>
                     <p className="text-xs text-[#A89D8D] mt-0.5">
                       {isAr
-                        ? 'أضف أسئلة متكررة حول مكونات الأطباق أو الحلال أو التوصيل لتظهر أسفل المنيو.'
-                        : 'Publish FAQs about ingredients, halal, allergens, or preparation.'}
+                        ? biz.publicFaqSubtitleAr
+                        : biz.publicFaqSubtitleEn}
                     </p>
                   </div>
 
@@ -14331,7 +14335,7 @@ export function RestaurantDashboard({
                     className="p-4 rounded-xl bg-[#191612] border border-[#2D261E] space-y-3"
                   >
                     <div className="text-xs font-bold text-[#D4AF6A]">
-                      {isAr ? 'إضافة سؤال وإجابة جديدين' : 'Add New Food FAQ'}
+                      {isAr ? 'إضافة سؤال وإجابة جديدين' : 'Add New FAQ'}
                     </div>
                     <input
                       type="text"
@@ -14614,7 +14618,7 @@ export function RestaurantDashboard({
                 disabled={newRestBusy}
                 className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF6A] text-[#090807] text-sm font-bold hover:bg-[#DFBE7D] disabled:opacity-60"
               >
-                {newRestBusy ? '...' : isAr ? 'إنشاء المطعم والانتقال إليه' : 'Create Restaurant'}
+                {newRestBusy ? '...' : isAr ? 'إنشاء النشاط التجاري والانتقال إليه' : 'Create Business'}
               </button>
             </form>
           </div>
@@ -15263,7 +15267,7 @@ export function RestaurantDashboard({
                   <span>{isAr ? 'تغيير كود إلغاء الطلبات' : 'Change Cancellation PIN'}</span>
                 </div>
                 <h3 className="text-base font-extrabold text-[#F5EFE6]">
-                  {isAr ? 'إعادة تعيين كود الإلغاء للمطعم' : 'Reset Restaurant Cancel PIN'}
+                  {isAr ? `إعادة تعيين كود الإلغاء لـ${biz.entitySingularAr}` : `Reset ${biz.entitySingularEn} Cancel PIN`}
                 </h3>
               </div>
               <button
@@ -15420,7 +15424,7 @@ export function RestaurantDashboard({
 
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-[#F5EFE6]">
-                {isAr ? 'كود إلغاء الطلبات للمطعم *' : 'Restaurant Cancellation Code *'}
+                {isAr ? `كود إلغاء الطلبات لـ${biz.entitySingularAr} *` : `${biz.entitySingularEn} Cancellation Code *`}
               </label>
               <input
                 type="password"

@@ -144,6 +144,26 @@ export interface BusinessCategoryLocale {
   publicReminderSentEn: string;
   publicNotFoundAr: string;
   publicNotFoundEn: string;
+
+  /** Unified dynamic public contact, GPS, WhatsApp, QR & tracking strings */
+  openMapLabelAr: string;
+  openMapLabelEn: string;
+  contactFollowTitleAr: string;
+  contactFollowTitleEn: string;
+  whatsappBtnAr: string;
+  whatsappBtnEn: string;
+  whatsappChatTitleAr: string;
+  whatsappChatTitleEn: string;
+  remindEntityAr: string;
+  remindEntityEn: string;
+  qrHeadingAr: string;
+  qrHeadingEn: string;
+  qrSubtitleAr: string;
+  qrSubtitleEn: string;
+  driverLabelAr: string;
+  driverLabelEn: string;
+  menuNounAr: string;
+  menuNounEn: string;
 }
 
 interface SectorSeed {
@@ -357,6 +377,24 @@ function buildLocale(s: SectorSeed): BusinessCategoryLocale {
     publicReminderSentEn: `Order reminder sent to ${s.entitySingularEn.toLowerCase()} dashboard.`,
     publicNotFoundAr: `يرجى التأكد من الرابط أو مسح رمز QR الخاص بـ${s.entitySingularAr}.`,
     publicNotFoundEn: 'Please verify the link or scan the QR code again.',
+    openMapLabelAr: `فتح موقع ${s.entitySingularAr} على الخريطة (GPS)`,
+    openMapLabelEn: `Open ${s.entitySingularEn} on Maps (GPS)`,
+    contactFollowTitleAr: `للتواصل مع ${s.entitySingularAr} ومتابعة حساباتنا`,
+    contactFollowTitleEn: `Contact ${s.entitySingularEn} & Follow Us`,
+    whatsappBtnAr: `واتساب ${s.entitySingularAr} (للتواصل)`,
+    whatsappBtnEn: `${s.entitySingularEn} WhatsApp`,
+    whatsappChatTitleAr: `واتساب ${s.entitySingularAr} للاستفسار والتواصل (اختياري)`,
+    whatsappChatTitleEn: `Optional ${s.entitySingularEn} Chat (WhatsApp)`,
+    remindEntityAr: `تذكير ${s.entitySingularAr}`,
+    remindEntityEn: `Remind ${s.entitySingularEn}`,
+    qrHeadingAr: isFood ? 'باركود المنيو للطلب والمشاركة' : 'باركود الصفحة للطلب والمشاركة',
+    qrHeadingEn: isFood ? 'Menu QR Code' : 'Catalog QR Code',
+    qrSubtitleAr: `امسح باركود ${isFood ? 'المنيو' : 'الصفحة'} أو شارك الرابط للوصول السريع إلى ${s.catalogTabAr} والطلب مباشرة.`,
+    qrSubtitleEn: `Scan the QR code or share the link to browse ${s.catalogTabEn.toLowerCase()} and order directly.`,
+    driverLabelAr: `مندوب ${s.entitySingularAr}`,
+    driverLabelEn: `${s.entitySingularEn} Courier`,
+    menuNounAr: isFood ? 'المنيو' : 'الكتالوج',
+    menuNounEn: isFood ? 'Menu' : 'Catalog',
   };
 }
 
@@ -1324,6 +1362,106 @@ export const BUSINESS_CATEGORY_LABELS: Record<BusinessActivityType, BusinessCate
     askPlaceholderEn: 'e.g. Does the service include warranty and earliest slot?',
     askButtonAr: 'إرسال الاستفسار',
     askButtonEn: 'Send Inquiry',
+  }),
+
+  flowers_gifts: buildLocale({
+    id: 'flowers_gifts',
+    labelAr: 'زهور وهدايا',
+    labelEn: 'Flowers & Gifts',
+    isFoodBusiness: false,
+    showBookingsTab: false,
+    showKitchenDepartments: false,
+    dashboardTitleAr: 'لوحة الزهور والهدايا',
+    dashboardTitleEn: 'Flowers & Gifts Dashboard',
+    entitySingularAr: 'متجر الزهور',
+    entitySingularEn: 'Flower Shop',
+    ordersTabAr: 'طلبات الباقات والهدايا',
+    ordersTabEn: 'Bouquet & Gift Orders',
+    catalogTabAr: 'الباقات والهدايا',
+    catalogTabEn: 'Bouquets & Gifts',
+    catalogGroupAr: 'الباقات والكتالوج',
+    catalogGroupEn: 'Flowers & Catalog',
+    reviewsTabAr: 'تقييمات العملاء',
+    reviewsTabEn: 'Customer Reviews',
+    itemPluralAr: 'باقات وهدايا',
+    itemPluralEn: 'gifts',
+    previewMenuAr: 'معاينة متجر الهدايا',
+    previewMenuEn: 'Preview Shop',
+    publicHeaderBadgeEn: 'Menu Plus Flowers & Gifts',
+    publicSearchAr: 'ابحث عن باقة ورد أو هدية...',
+    publicSearchEn: 'Search bouquets or gifts...',
+    publicPrimarySwitchAr: 'الباقات والطلب',
+    publicPrimarySwitchEn: 'Shop Gifts',
+    pickupLabelAr: 'استلام من المتجر',
+    pickupLabelEn: 'Store Pickup',
+    inBranchLabelAr: 'داخل المعرض',
+    inBranchLabelEn: 'In Boutique',
+    reviewsSubtitleAr: 'آراء العملاء في تنسيق الزهور والتغليف وسرعة التوصيل.',
+    reviewsSubtitleEn: 'Customer feedback on arrangements, wrapping & delivery.',
+    reviewPlaceholderAr: 'اكتب رأيك في التنسيق وجودة الورد والتغليف...',
+    reviewPlaceholderEn: 'Share your thoughts on freshness & wrapping...',
+    faqTitleAr: 'أسئلة شائعة حول الزهور والهدايا',
+    faqTitleEn: 'Flowers & Gifts FAQs',
+    faqSubtitleAr: 'إجابات حول بطاقات الإهداء والتوصيل في نفس اليوم.',
+    faqSubtitleEn: 'Answers about gift notes and same-day delivery.',
+    askTitleAr: 'اسأل عن الباقة أو التغليف',
+    askTitleEn: 'Ask About This Gift',
+    askPlaceholderAr: 'مثال: هل يتوفر التوصيل اليوم مع بطاقة إهداء؟',
+    askPlaceholderEn: 'e.g. Is same-day delivery with a gift card available?',
+    askButtonAr: 'إرسال السؤال',
+    askButtonEn: 'Send Question',
+  }),
+
+  home_decor: buildLocale({
+    id: 'home_decor',
+    labelAr: 'ديكور ومفروشات',
+    labelEn: 'Home Decor & Furniture',
+    isFoodBusiness: false,
+    showBookingsTab: true,
+    showKitchenDepartments: false,
+    dashboardTitleAr: 'لوحة الديكور والمفروشات',
+    dashboardTitleEn: 'Home Decor Dashboard',
+    entitySingularAr: 'معرض الديكور',
+    entitySingularEn: 'Decor Showroom',
+    ordersTabAr: 'طلبات الديكور والأثاث',
+    ordersTabEn: 'Decor Orders',
+    catalogTabAr: 'القطع والمفروشات',
+    catalogTabEn: 'Furniture & Decor',
+    catalogGroupAr: 'المعروضات والكتالوج',
+    catalogGroupEn: 'Showroom Catalog',
+    bookingsTabAr: 'مواعيد الاستشارة والمعاينة',
+    bookingsTabEn: 'Design Consultations',
+    reviewsTabAr: 'تقييمات المعرض',
+    reviewsTabEn: 'Showroom Reviews',
+    itemPluralAr: 'قطع ديكور',
+    itemPluralEn: 'pieces',
+    previewMenuAr: 'معاينة المعرض',
+    previewMenuEn: 'Preview Showroom',
+    publicHeaderBadgeEn: 'Menu Plus Home Decor',
+    publicSearchAr: 'ابحث عن قطعة أثاث أو ديكور...',
+    publicSearchEn: 'Search furniture or decor...',
+    publicPrimarySwitchAr: 'المعروضات والطلب',
+    publicPrimarySwitchEn: 'Browse Decor',
+    publicBookingSwitchAr: 'حجز معاينة',
+    publicBookingSwitchEn: 'Book Visit',
+    pickupLabelAr: 'استلام من المعرض',
+    pickupLabelEn: 'Showroom Pickup',
+    inBranchLabelAr: 'داخل المعرض',
+    inBranchLabelEn: 'In Showroom',
+    reviewsSubtitleAr: 'آراء العملاء في جودة الخامات والتشطيب والتوصيل والتركيب.',
+    reviewsSubtitleEn: 'Customer feedback on craftsmanship, finish & installation.',
+    reviewPlaceholderAr: 'اكتب رأيك في الخامات والشكل وجودة التوصيل...',
+    reviewPlaceholderEn: 'Share your feedback on materials & delivery...',
+    faqTitleAr: 'أسئلة شائعة حول المقاسات والتركيب',
+    faqTitleEn: 'Sizing & Delivery FAQs',
+    faqSubtitleAr: 'إجابات حول المقاسات والألوان وخدمة التركيب والضمان.',
+    faqSubtitleEn: 'Answers on dimensions, finishes, installation & warranty.',
+    askTitleAr: 'اسأل عن القطعة أو المقاسات',
+    askTitleEn: 'Ask About This Piece',
+    askPlaceholderAr: 'مثال: هل يتوفر بمقاس أو لون آخر؟ وهل يشمل التركيب؟',
+    askPlaceholderEn: 'e.g. Available in custom colors or sizes?',
+    askButtonAr: 'إرسال السؤال',
+    askButtonEn: 'Send Question',
   }),
 
   // === Neutral safe fallback for legacy or unspecified accounts ===

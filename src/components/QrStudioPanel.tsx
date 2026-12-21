@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, Download, ExternalLink, Lock, Printer } from 'lucide-react';
 import type { Language, Restaurant } from '../types';
+import { getBusinessLocale } from '../lib/businessLabels';
 
 interface QrStudioPanelProps {
   restaurant: Restaurant;
@@ -81,18 +82,19 @@ export function QrStudioPanel({
   };
 
   const isAr = lang === 'ar';
+  const biz = getBusinessLocale(restaurant.businessType);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <div className="lg:col-span-6 space-y-5 bg-[#12100E] border border-[#2D261E] rounded-2xl p-6 no-print">
         <div>
           <h2 className="text-xl font-bold text-[#F5EFE6]">
-            {isAr ? 'استوديو كود QR ورابط المنيو' : 'QR & Direct Menu Link Studio'}
+            {isAr ? `استوديو كود QR ورابط ${biz.menuNounAr}` : `QR & Direct ${biz.menuNounEn} Link Studio`}
           </h2>
           <p className="mt-1 text-xs text-[#A89D8D]">
             {isAr
-              ? 'صمّم باركود المنيو الرقمي الخاص بمطعمك واطبعه على الطاولات بدقة عالية.'
-              : 'Generate high-contrast scannable QR codes tailored for your dining tables.'}
+              ? `صمّم باركود ${biz.menuNounAr} الرقمي الخاص بـ${biz.entitySingularAr} وشاركه أو اطبعه بدقة عالية.`
+              : `Generate high-contrast scannable QR codes tailored for your ${biz.entitySingularEn.toLowerCase()}.`}
           </p>
         </div>
 
@@ -108,8 +110,8 @@ export function QrStudioPanel({
             </div>
             <p className="text-[11px] text-amber-100/80 leading-relaxed">
               {isAr
-                ? 'تصاميمك ورابط مطعمك محفوظة كما هي ولن تُحذف، وسيعود الاستوديو والمنيو الكامل للعمل تلقائياً فور تجديد اشتراكك.'
-                : 'Your restaurant link and QR setup remain preserved. Renew to unlock PNG downloads, card printing, and your full menu.'}
+                ? `تصاميمك ورابط ${biz.entitySingularAr} محفوظة كما هي ولن تُحذف، وسيعود الاستوديو والصفحة الكاملة للعمل تلقائياً فور تجديد اشتراكك.`
+                : `Your ${biz.entitySingularEn.toLowerCase()} link and QR setup remain preserved. Renew to unlock PNG downloads, card printing, and your full page.`}
             </p>
             {onOpenBilling && (
               <button
@@ -268,7 +270,7 @@ export function QrStudioPanel({
                 cardTheme === 'obsidian' ? 'text-[#A89D8D]' : 'text-[#6B7280]'
               }`}
             >
-              {isAr ? 'الرابط المباشر لقائمة هذا المطعم:' : 'Direct Live Menu URL:'}
+              {isAr ? `الرابط المباشر لصفحة ${biz.entitySingularAr}:` : `Direct Live ${biz.entitySingularEn} URL:`}
             </div>
             <div
               dir="ltr"
