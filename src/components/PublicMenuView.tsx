@@ -434,7 +434,7 @@ export function PublicMenuView({
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'تعذر تحميل المنيو.');
+        setError(err instanceof Error ? err.message : 'تعذر تحميل الصفحة.');
       })
       .finally(() => {
         if (active) setLoading(false);

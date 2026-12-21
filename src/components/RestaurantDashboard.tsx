@@ -2861,11 +2861,11 @@ export function RestaurantDashboard({
       showNotice(
         rv.visible
           ? isAr
-            ? 'تم إخفاء التقييم من المنيو العام.'
-            : 'Review hidden from public menu.'
+            ? `تم إخفاء التقييم من ${biz.menuNounAr} العام.`
+            : `Review hidden from public ${biz.menuNounEn.toLowerCase()}.`
           : isAr
-          ? 'تم إظهار التقييم في المنيو العام.'
-          : 'Review shown on public menu.'
+          ? `تم إظهار التقييم في ${biz.menuNounAr} العام.`
+          : `Review shown on public ${biz.menuNounEn.toLowerCase()}.`
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر تحديث التقييم.');
@@ -2902,7 +2902,7 @@ export function RestaurantDashboard({
       setFaqQuestionInput('');
       setFaqAnswerInput('');
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تمت إضافة السؤال الشائع ونشره أسفل المنيو.' : 'Food FAQ published.');
+      showNotice(isAr ? `تمت إضافة السؤال الشائع ونشره أسفل ${biz.menuNounAr}.` : 'FAQ published.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر إضافة السؤال.');
     } finally {
@@ -2922,7 +2922,7 @@ export function RestaurantDashboard({
     try {
       await updateRestaurantFaq(token, restaurant.id, faqId, { answer: answerText, visible: true });
       await onRefresh(restaurant.id);
-      showNotice(isAr ? 'تم حفظ الإجابة ونشرها أسفل المنيو.' : 'FAQ answer saved and published.');
+      showNotice(isAr ? `تم حفظ الإجابة ونشرها أسفل ${biz.menuNounAr}.` : 'FAQ answer saved and published.');
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'تعذر حفظ الإجابة.');
     } finally {
@@ -4412,11 +4412,11 @@ export function RestaurantDashboard({
 
   // Help Center items matching Screenshot 2
   const quickStartGuides = [
-    { num: '1', ar: 'سجّل وأنشئ قائمتك', en: 'Register & Create Menu', mins: '3', action: () => switchTab('overview') },
+    { num: '1', ar: 'سجّل وأنشئ صفحتك', en: `Register & Create ${biz.menuNounEn}`, mins: '3', action: () => switchTab('overview') },
     { num: '2', ar: 'جولة في لوحة التحكم', en: 'Dashboard Overview', mins: '3', action: () => switchTab('overview') },
-    { num: '3', ar: 'أضف أول قسم وأول صنف', en: 'Add Category & Dish', mins: '4', action: () => switchTab('menu') },
-    { num: '4', ar: 'خصّص لون خلفية المنيو وروابطك', en: 'Customize Background & Socials', mins: '2', action: () => openSettingsCard('appearance') },
-    { num: '5', ar: 'أضف الطاولات واطبع كود QR', en: 'Add Tables & Print QR', mins: '2', action: () => switchTab('qr') },
+    { num: '3', ar: 'أضف أول قسم وأول صنف', en: biz.isFoodBusiness ? 'Add Category & Dish' : 'Add Category & Item', mins: '4', action: () => switchTab('menu') },
+    { num: '4', ar: `خصّص لون خلفية ${biz.menuNounAr} وروابطك`, en: 'Customize Background & Socials', mins: '2', action: () => openSettingsCard('appearance') },
+    { num: '5', ar: biz.showBookingsTab ? 'أضف الطاولات واطبع كود QR' : 'اطبع كود QR للمشاركة', en: biz.showBookingsTab ? 'Add Tables & Print QR' : 'Print QR Code', mins: '2', action: () => switchTab('qr') },
     { num: '6', ar: `أضف بيانات التواصل وخريطة ${biz.entitySingularAr}`, en: 'Add Contact Info & Map Pin', mins: '3', action: () => openSettingsCard('basics') },
   ];
 
@@ -4440,16 +4440,16 @@ export function RestaurantDashboard({
       aEn: 'Every new business starts with a 7-day free trial (up to 15 items, 5 categories, 2 tables). Paid plans: Starter (30 items / 7 categories / 5 tables), Pro (75 items / 9 categories / 7 tables), and Enterprise Monthly/Annual (unlimited items, categories & tables). All saved items stay preserved.',
     },
     {
-      qAr: 'متى تختفي عبارة «طُوّر بواسطة Menu Plus» من أسفل المنيو؟',
+      qAr: `متى تختفي عبارة «طُوّر بواسطة Menu Plus» من أسفل ${biz.menuNounAr}؟`,
       qEn: 'When is "Powered by Menu Plus" hidden?',
       aAr: 'تظهر العبارة فقط خلال الفترة التجريبية المجانية، وتختفي تلقائياً وفوراً بمجرد الاشتراك في أي باقة شهرية أو سنوية.',
       aEn: 'It displays only during the 7-day free trial and is automatically hidden as soon as any paid plan is active.',
     },
     {
-      qAr: 'هل يحتاج الزبون إلى تنزيل تطبيق لفتح المنيو؟',
+      qAr: `هل يحتاج الزبون إلى تنزيل تطبيق لفتح ${biz.menuNounAr}؟`,
       qEn: 'Does a customer need to download an app?',
-      aAr: 'لا أبداً. يفتح المنيو مباشرة في متصفح الجوال عبر كاميرا الهاتف عند مسح رمز QR، ويدعم التصفح والطلب وحجز الطاولات فوراً.',
-      aEn: 'No app required. Scanning the QR code opens your live mobile menu instantly in any browser.',
+      aAr: `لا أبداً. يفتح ${biz.menuNounAr} مباشرة في متصفح الجوال عبر كاميرا الهاتف عند مسح رمز QR، ويدعم التصفح والطلب فوراً.`,
+      aEn: `No app required. Scanning the QR code opens your live mobile ${biz.menuNounEn.toLowerCase()} instantly in any browser.`,
     },
     {
       qAr: 'كيف أربط حسابي في Firebase وبوابة الدفع PayPal؟',
@@ -5308,7 +5308,7 @@ export function RestaurantDashboard({
                         {isAr ? 'الباركود + الرابط تحته' : 'QR Code & Link'}
                       </div>
                       <div className="text-[11px] text-[#A89D8D] mt-0.5">
-                        {isAr ? 'طباعة الباركود مع رابط المنيو' : 'Print QR card with direct link'}
+                        {isAr ? `طباعة الباركود مع رابط ${biz.menuNounAr}` : 'Print QR card with direct link'}
                       </div>
                     </button>
                   </div>
@@ -5656,7 +5656,7 @@ export function RestaurantDashboard({
                         </h2>
                         <p className="text-xs text-[#A89D8D] mt-0.5">
                           {isAr
-                            ? 'تفصيل يومي لعدد الطلبات الفعّالة، الخصومات، وصافي المبيعات لكل يوم في المنيو.'
+                            ? `تفصيل يومي لعدد الطلبات الفعّالة، الخصومات، وصافي المبيعات لكل يوم في ${biz.entitySingularAr}.`
                             : 'Daily breakdown of valid orders, discounts, and net sales per date.'}
                         </p>
                       </div>
@@ -6337,7 +6337,7 @@ export function RestaurantDashboard({
                 <div className="p-3.5 rounded-2xl bg-[#12100E] border border-[#2D261E] flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-0.5 text-xs">
                     <div className="font-bold text-[#F5EFE6]">
-                      {isAr ? 'نظام قبول الطلبات من المنيو' : 'Customer Order Acceptance Mode'}
+                      {isAr ? `نظام قبول الطلبات من ${biz.menuNounAr}` : 'Customer Order Acceptance Mode'}
                     </div>
                     <div className="text-[11px] text-[#A89D8D]">
                       {orderAcceptanceMode === 'auto'
@@ -6498,15 +6498,15 @@ export function RestaurantDashboard({
                   <Receipt className="w-8 h-8 text-[#7A7064] mx-auto" />
                   <p className="text-sm text-[#A89D8D]">
                     {isAr
-                      ? 'لا توجد طلبات واردة بعد. عندما يطلب أي عميل من المنيو العام سيظهر طلبه وإشعاره هنا فوراً.'
-                      : 'No orders yet. Customer orders placed from your public menu appear here automatically.'}
+                      ? `لا توجد طلبات واردة بعد. عندما يطلب أي عميل من ${biz.menuNounAr} العام سيظهر طلبه وإشعاره هنا فوراً.`
+                      : `No orders yet. Customer orders placed from your public ${biz.menuNounEn.toLowerCase()} appear here automatically.`}
                   </p>
                   <button
                     type="button"
                     onClick={() => onOpenPublicMenu(restaurant.slug)}
                     className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-bold hover:bg-[#E2C285]"
                   >
-                    {isAr ? 'جرّب تقديم طلب من المنيو العام' : 'Test Customer Order Flow'}
+                    {isAr ? `جرّب تقديم طلب من ${biz.menuNounAr} العام` : 'Test Customer Order Flow'}
                   </button>
                 </div>
               ) : (
@@ -7811,13 +7811,13 @@ export function RestaurantDashboard({
                       <div>
                         <div className="text-xs font-extrabold text-[#F5EFE6]">
                           {isAr
-                            ? `ترتيب عرض الأقسام في المنيو (من 1 الأول إلى ${sortedCategories.length} الأخير)`
-                            : `Menu Category Display Order (1 First → ${sortedCategories.length} Last)`}
+                            ? `ترتيب عرض الأقسام في ${biz.menuNounAr} (من 1 الأول إلى ${sortedCategories.length} الأخير)`
+                            : `Category Display Order (1 First → ${sortedCategories.length} Last)`}
                         </div>
                         <p className="text-[11px] text-[#A89D8D]">
                           {isAr
                             ? 'اختر رقم كل قسم (1 = أول قسم يظهر للزبون، ...، والأخير في القائمة) أو بدّل بالأسهم ويُحفظ فوراً وبشكل دائم.'
-                            : 'Pick each category position (1..N) or nudge up/down; saved permanently to database & public menu.'}
+                            : 'Pick each category position (1..N) or nudge up/down; saved permanently to database & live page.'}
                         </p>
                       </div>
                     </div>
@@ -7865,11 +7865,11 @@ export function RestaurantDashboard({
                                 <div className="text-[10px] text-[#A89D8D]">
                                   {pos === 1
                                     ? isAr
-                                      ? 'الأول في المنيو'
+                                      ? `الأول في ${biz.menuNounAr}`
                                       : 'First'
                                     : pos === sortedCategories.length
                                     ? isAr
-                                      ? 'الأخير في المنيو'
+                                      ? `الأخير في ${biz.menuNounAr}`
                                       : 'Last'
                                     : isAr
                                     ? `الترتيب رقم ${pos}`
@@ -8188,7 +8188,7 @@ export function RestaurantDashboard({
                               >
                                 {item.available
                                   ? isAr
-                                    ? 'ظاهر بالمنيو'
+                                    ? `ظاهر بـ${biz.menuNounAr}`
                                     : 'Visible'
                                   : isAr
                                   ? 'موقوف مؤقتاً'
@@ -8272,13 +8272,13 @@ export function RestaurantDashboard({
                       <thead>
                         <tr className="border-b border-[#2D261E] bg-[#191612] text-xs text-[#A89D8D]">
                           <th className="py-3 px-4 font-semibold text-start">
-                            {isAr ? 'الصنف والوصف' : 'Dish & Description'}
+                            {isAr ? 'الصنف والوصف' : biz.isFoodBusiness ? 'Dish & Description' : 'Item & Description'}
                           </th>
                           <th className="py-3 px-4 font-semibold text-start">
                             {isAr ? 'القسم' : 'Category'}
                           </th>
                           <th className="py-3 px-4 font-semibold text-start">
-                            {isAr ? 'الترتيب بالقسم' : 'Dish Order'}
+                            {isAr ? 'الترتيب بالقسم' : 'Display Order'}
                           </th>
                           <th className="py-3 px-4 font-semibold text-start">
                             {isAr ? 'السعر والخصم' : 'Price & Discount'}
@@ -8457,8 +8457,8 @@ export function RestaurantDashboard({
                                     >
                                       {item.available
                                         ? isAr
-                                          ? 'ظاهر بالمنيو'
-                                          : 'On Menu'
+                                          ? `ظاهر بـ${biz.menuNounAr}`
+                                          : 'Visible'
                                         : isAr
                                         ? 'متوقف'
                                         : 'Paused'}
@@ -8782,7 +8782,7 @@ export function RestaurantDashboard({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-                        {isAr ? 'عملة المنيو (50 عملة عربية وعالمية)' : 'Menu Currency (50 Currencies)'}
+                        {isAr ? `عملة ${biz.menuNounAr} (50 عملة عربية وعالمية)` : `${biz.menuNounEn} Currency (50 Currencies)`}
                       </label>
                       <select
                         value={brandCurrency}
@@ -8827,8 +8827,8 @@ export function RestaurantDashboard({
                       </h3>
                       <p className="text-xs text-[#A89D8D] mt-0.5">
                         {isAr
-                          ? 'أدخل الرابط الكامل أو اسم المستخدم (@username) ليظهر مباشرة لزبائنك أسفل المنيو.'
-                          : 'Enter full URL or @handle to display clickable links at the bottom of your public menu.'}
+                          ? `أدخل الرابط الكامل أو اسم المستخدم (@username) ليظهر مباشرة لزبائنك أسفل ${biz.menuNounAr}.`
+                          : `Enter full URL or @handle to display clickable links at the bottom of your ${biz.menuNounEn.toLowerCase()}.`}
                       </p>
                     </div>
 
@@ -9266,7 +9266,7 @@ export function RestaurantDashboard({
                 >
                   <div>
                     <h3 className="text-lg font-bold text-[#F5EFE6]">
-                      {isAr ? 'تخصيص الغلاف والألوان الكاملة للمنيو' : 'Cover Image & Custom 4-Layer Menu Colors'}
+                      {isAr ? `تخصيص الغلاف والألوان الكاملة لـ${biz.menuNounAr}` : `Cover Image & Custom 4-Layer ${biz.menuNounEn} Colors`}
                     </h3>
                     <p className="text-xs text-[#A89D8D] mt-1">
                       {isAr
@@ -9406,8 +9406,8 @@ export function RestaurantDashboard({
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {[
                       {
-                        labelAr: '1. لون خلفية المنيو',
-                        labelEn: '1. Menu Background Color',
+                        labelAr: `1. لون خلفية ${biz.menuNounAr}`,
+                        labelEn: `1. ${biz.menuNounEn} Background Color`,
                         value: brandBgColor,
                         fallback: '#090807',
                         setter: setBrandBgColor,
@@ -9415,7 +9415,7 @@ export function RestaurantDashboard({
                       },
                       {
                         labelAr: '2. لون الكلمات والعناوين',
-                        labelEn: '2. Headings & Dish Titles Color',
+                        labelEn: biz.isFoodBusiness ? '2. Headings & Dish Titles Color' : '2. Headings & Item Titles Color',
                         value: brandTextColor,
                         fallback: '#F5EFE6',
                         setter: setBrandTextColor,
@@ -9486,7 +9486,7 @@ export function RestaurantDashboard({
 
                   <div>
                     <span className="block text-xs font-semibold text-[#E6DCCB] mb-2">
-                      {isAr ? 'لون الأزرار والشارات في المنيو' : 'Accent Color Theme'}
+                      {isAr ? `لون الأزرار والشارات في ${biz.menuNounAr}` : 'Accent Color Theme'}
                     </span>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       {(
@@ -9648,7 +9648,7 @@ export function RestaurantDashboard({
                 >
                   <div className="space-y-3">
                     <div className="text-sm font-bold text-[#F5EFE6]">
-                      {isAr ? 'نظام قبول الطلبات الواردة من المنيو' : 'Incoming Order Acceptance Policy'}
+                      {isAr ? `نظام قبول الطلبات الواردة من ${biz.menuNounAr}` : 'Incoming Order Acceptance Policy'}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <button
@@ -9750,7 +9750,7 @@ export function RestaurantDashboard({
 
                   <div className="space-y-3">
                     <div className="text-sm font-bold text-[#F5EFE6]">
-                      {isAr ? 'طرق استلام الطلبات المفعّلة في المنيو' : 'Active Fulfillment Modes'}
+                      {isAr ? `طرق استلام الطلبات المفعّلة في ${biz.menuNounAr}` : 'Active Fulfillment Modes'}
                     </div>
                     <div className="space-y-3 text-xs text-[#E6DCCB]">
                       <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#191612] border border-[#2D261E] cursor-pointer">
@@ -10323,8 +10323,8 @@ export function RestaurantDashboard({
                           return (
                             <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-[11px] font-bold text-emerald-300">
                               {isAr
-                                ? '✓ جميع فئات المنيو مرتبطة بأقسام الطابعات — سيتم فرز كل طلب تلقائياً حسب القسم.'
-                                : '✓ All menu categories are linked to kitchen departments.'}
+                                ? `✓ جميع فئات ${biz.menuNounAr} مرتبطة بأقسام الطابعات — سيتم فرز كل طلب تلقائياً حسب القسم.`
+                                : `✓ All ${biz.menuNounEn.toLowerCase()} categories are linked to printer departments.`}
                             </div>
                           );
                         }
@@ -10353,8 +10353,10 @@ export function RestaurantDashboard({
                       {kitchenDepartments.length === 0 ? (
                         <div className="p-4 rounded-xl bg-[#090807] border border-dashed border-[#2D261E] text-xs text-[#A89D8D] text-center">
                           {isAr
-                            ? 'لم يتم تعريف أقسام مطبخ مخصصة بعد. استخدم أزرار «الإضافة السريعة» أعلاه (ساخن، مشاوي، فرن، عصائر، كاشير...) ثم اربط فئات المنيو أو الأصناف واضغط «حفظ أقسام المطبخ».'
-                            : 'No kitchen departments defined yet. Use Quick Add above, link categories or dishes, and click Save Departments.'}
+                            ? biz.showKitchenDepartments
+                              ? 'لم يتم تعريف أقسام مطبخ مخصصة بعد. استخدم أزرار «الإضافة السريعة» أعلاه (ساخن، مشاوي، فرن، عصائر، كاشير...) ثم اربط الفئات أو الأصناف واضغط حفظ.'
+                              : `لم يتم تعريف أقسام طابعات مخصصة بعد. أضف قسماً ثم اربط فئات ${biz.menuNounAr} أو الأصناف واضغط حفظ.`
+                            : 'No printer departments defined yet. Add a department above, link categories or items, and click Save.'}
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -10612,8 +10614,8 @@ export function RestaurantDashboard({
                                 <div className="space-y-1.5 pt-2 border-t border-[#2D261E]">
                                   <div className="text-[11px] font-semibold text-[#A89D8D]">
                                     {isAr
-                                      ? 'فئات المنيو الموجهة لهذا القسم:'
-                                      : 'Menu Categories Routed Here:'}
+                                      ? `فئات ${biz.menuNounAr} الموجهة لهذا القسم:`
+                                      : 'Categories Routed Here:'}
                                   </div>
                                   <div className="flex flex-wrap gap-1.5">
                                     {categories.map((cat) => {
@@ -12745,7 +12747,7 @@ export function RestaurantDashboard({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-extrabold text-[#F5EFE6]">
-                      {isAr ? 'المشرفون على المنيو والطلبات (حتى 3 مشرفين مع المالك)' : 'Menu Supervisors (Up to 3 + Owner)'}
+                      {isAr ? `المشرفون على ${biz.menuNounAr} والطلبات (حتى 3 مشرفين مع المالك)` : `${biz.menuNounEn} Supervisors (Up to 3 + Owner)`}
                     </h3>
                     <p className="text-xs text-[#A89D8D] mt-0.5">
                       {isOwner
@@ -13398,7 +13400,7 @@ export function RestaurantDashboard({
                           </div>
                           <div className="text-[#A89D8D]">
                             {isAr
-                              ? 'تحديد كل الصلاحيات أو تخصيص المنيو والطلبات والطاولات والطابعات.'
+                              ? `تحديد كل الصلاحيات أو تخصيص ${biz.menuNounAr} والطلبات${biz.showBookingsTab ? ' والطاولات' : ''} والطابعات.`
                               : 'Full control or toggle individual permissions anytime.'}
                           </div>
                         </div>
@@ -13616,13 +13618,13 @@ export function RestaurantDashboard({
                   <div>
                     <div className="font-extrabold text-amber-100">
                       {isAr
-                        ? 'ربط الدومين الخاص بك بالمنيو — قريباً (قيد التطوير)'
-                        : 'Custom Menu Domain — Coming Soon (Under Development)'}
+                        ? `ربط الدومين الخاص بك بـ${biz.menuNounAr} — قريباً (قيد التطوير)`
+                        : `Custom ${biz.menuNounEn} Domain — Coming Soon (Under Development)`}
                     </div>
                     <p className="mt-1 text-amber-200/90">
                       {isAr
-                        ? 'نعمل حالياً على تجهيز الربط التلقائي للدومينات وشهادات SSL لكل مطعم. ستتوفر هذه الميزة قريباً في هذا القسم.'
-                        : 'Automatic custom domain & SSL provisioning per restaurant is currently under development and will be available here soon.'}
+                        ? 'نعمل حالياً على تجهيز الربط التلقائي للدومينات وشهادات SSL لكل نشاط تجاري. ستتوفر هذه الميزة قريباً في هذا القسم.'
+                        : 'Automatic custom domain & SSL provisioning per business is currently under development and will be available here soon.'}
                     </p>
                   </div>
                   <button
@@ -14081,7 +14083,7 @@ export function RestaurantDashboard({
                     onClick={() => onOpenPublicMenu(restaurant.slug)}
                     className="px-4 py-2 rounded-xl bg-[#D4AF6A] text-[#090807] text-xs font-extrabold hover:bg-[#E2C285]"
                   >
-                    {isAr ? 'معاينة أسفل المنيو' : 'Preview on Live Menu'}
+                    {isAr ? `معاينة أسفل ${biz.menuNounAr}` : `Preview on Live ${biz.menuNounEn}`}
                   </button>
                 </div>
               </div>
@@ -14115,7 +14117,7 @@ export function RestaurantDashboard({
                 </div>
                 <div className="p-4 rounded-2xl bg-[#12100E] border border-[#2D261E] space-y-1">
                   <div className="text-xs text-[#A89D8D]">
-                    {isAr ? 'الأسئلة المنشورة أسفل المنيو' : 'Published Food FAQs'}
+                    {isAr ? `الأسئلة المنشورة أسفل ${biz.menuNounAr}` : 'Published FAQs'}
                   </div>
                   <div className="text-2xl font-extrabold font-mono-tabular text-emerald-400">
                     {foodFaqs.filter((q) => q.answered && q.visible).length}
@@ -14137,8 +14139,8 @@ export function RestaurantDashboard({
                     </h3>
                     <span className="text-[11px] text-[#A89D8D]">
                       {isAr
-                        ? 'اكتب الإجابة واضغط نشر لتظهر فوراً أسفل المنيو'
-                        : 'Reply to publish directly at the bottom of your menu'}
+                        ? `اكتب الإجابة واضغط نشر لتظهر فوراً أسفل ${biz.menuNounAr}`
+                        : `Reply to publish directly at the bottom of your ${biz.menuNounEn.toLowerCase()}`}
                     </span>
                   </div>
 
@@ -14170,8 +14172,8 @@ export function RestaurantDashboard({
                               }
                               placeholder={
                                 isAr
-                                  ? 'اكتب إجابة واضحة للعميل (ستُعرض مع السؤال أسفل المنيو)...'
-                                  : 'Write a clear answer to publish on your menu...'
+                                  ? `اكتب إجابة واضحة للعميل (ستُعرض مع السؤال أسفل ${biz.menuNounAr})...`
+                                  : `Write a clear answer to publish on your ${biz.menuNounEn.toLowerCase()}...`
                               }
                               className="w-full bg-[#12100E] border border-[#2D261E] rounded-xl px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#7A7064] focus:outline-none focus:border-[#D4AF6A]"
                             />
@@ -14185,7 +14187,7 @@ export function RestaurantDashboard({
                                 {busy
                                   ? '...'
                                   : isAr
-                                  ? 'حفظ ونشر الإجابة أسفل المنيو'
+                                  ? `حفظ ونشر الإجابة أسفل ${biz.menuNounAr}`
                                   : 'Save & Publish Answer'}
                               </button>
                               <button
@@ -14371,7 +14373,7 @@ export function RestaurantDashboard({
                       {faqCreateBusy
                         ? '...'
                         : isAr
-                        ? 'إضافة ونشر أسفل المنيو'
+                        ? `إضافة ونشر أسفل ${biz.menuNounAr}`
                         : 'Add & Publish FAQ'}
                     </button>
                   </form>
@@ -14432,10 +14434,10 @@ export function RestaurantDashboard({
                                 >
                                   {fq.visible
                                     ? isAr
-                                      ? 'إخفاء من المنيو'
+                                      ? `إخفاء من ${biz.menuNounAr}`
                                       : 'Hide'
                                     : isAr
-                                    ? 'إظهار في المنيو'
+                                    ? `إظهار في ${biz.menuNounAr}`
                                     : 'Show'}
                                 </button>
                                 <button
@@ -14585,7 +14587,7 @@ export function RestaurantDashboard({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#E6DCCB] mb-1">
-                    {isAr ? 'لون خلفية المنيو' : 'Menu Bg Color'}
+                    {isAr ? `لون خلفية ${biz.menuNounAr}` : 'Background Color'}
                   </label>
                   <div className="flex items-center gap-2">
                     <input
@@ -14635,10 +14637,10 @@ export function RestaurantDashboard({
                 {editingItem
                   ? isAr
                     ? 'تعديل بيانات الصنف'
-                    : 'Edit Menu Item'
+                    : `Edit ${biz.isFoodBusiness ? 'Menu Item' : 'Item'}`
                   : isAr
-                  ? 'إضافة صنف جديد للمنيو'
-                  : 'Add New Dish'}
+                  ? `إضافة صنف جديد لـ${biz.menuNounAr}`
+                  : biz.isFoodBusiness ? 'Add New Dish' : 'Add New Item'}
               </h3>
               <button
                 type="button"
@@ -14784,7 +14786,7 @@ export function RestaurantDashboard({
                     className="w-full bg-[#191612] border border-[#2D261E] rounded-xl px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#D4AF6A]"
                   >
                     <option value="">
-                      {isAr ? 'تلقائي حسب تصنيف المنيو' : 'Auto (inherit from category)'}
+                      {isAr ? `تلقائي حسب تصنيف ${biz.menuNounAr}` : 'Auto (inherit from category)'}
                     </option>
                     {kitchenDepartments
                       .filter((d) => !d.isCashier)
@@ -14901,8 +14903,8 @@ export function RestaurantDashboard({
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <span className="text-xs font-semibold text-[#E6DCCB]">
                     {isAr
-                      ? 'صور الطبق (يمكنك اختيار أو رفع أكثر من صورة لتتقلّب تلقائياً في المنيو)'
-                      : 'Dish Photos (select or upload multiple photos to auto-rotate in the menu)'}
+                      ? `صور الصنف (يمكنك اختيار أو رفع أكثر من صورة لتتقلّب تلقائياً في ${biz.menuNounAr})`
+                      : `${biz.isFoodBusiness ? 'Dish' : 'Item'} Photos (select or upload multiple photos to auto-rotate in the ${biz.menuNounEn.toLowerCase()})`}
                   </span>
                   <span className="text-[11px] font-mono-tabular text-[#D4AF6A] font-bold">
                     {itemImages.length} / 8
@@ -15646,8 +15648,8 @@ export function RestaurantDashboard({
             </div>
             <p className="text-xs text-[#E6DCCB] leading-relaxed">
               {isAr
-                ? 'لضمان عدم ضياع أي صنف بالخطأ، لن يُحذف هذا الطبق إلا بعد تأكيدك هنا.'
-                : 'To prevent accidental menu loss, this dish will only be deleted after your confirmation.'}
+                ? 'لضمان عدم ضياع أي صنف بالخطأ، لن يُحذف هذا الصنف إلا بعد تأكيدك هنا.'
+                : `To prevent accidental loss, this ${biz.isFoodBusiness ? 'dish' : 'item'} will only be deleted after your confirmation.`}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button

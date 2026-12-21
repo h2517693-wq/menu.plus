@@ -171,7 +171,7 @@ export function QrStudioPanel({
 
           <div>
             <span className="block text-xs font-semibold text-[#E6DCCB] mb-1.5">
-              {isAr ? 'الرابط المباشر للمنيو' : 'Direct Menu Link'}
+              {isAr ? `الرابط المباشر لـ${biz.menuNounAr}` : `Direct ${biz.menuNounEn} Link`}
             </span>
             <div className="flex items-center gap-2">
               <input
@@ -210,7 +210,7 @@ export function QrStudioPanel({
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-[#2D261E] bg-[#191612] text-[#F5EFE6] text-xs font-semibold hover:border-[#D4AF6A] transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Printer className="w-4 h-4 text-[#D4AF6A]" />
-            <span>{isAr ? 'طباعة البطاقة' : 'Print Table Card'}</span>
+            <span>{isAr ? 'طباعة البطاقة' : biz.showBookingsTab ? 'Print Table Card' : 'Print QR Card'}</span>
           </button>
           <button
             type="button"
@@ -218,7 +218,7 @@ export function QrStudioPanel({
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-[#D4AF6A] text-xs font-bold hover:underline whitespace-nowrap"
           >
             <ExternalLink className="w-4 h-4" />
-            <span>{isAr ? 'فتح المنيو العام' : 'Open Live Menu'}</span>
+            <span>{isAr ? `فتح ${biz.menuNounAr} العام` : `Open Live ${biz.menuNounEn}`}</span>
           </button>
         </div>
       </div>
